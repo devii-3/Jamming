@@ -51,7 +51,13 @@
         }
 
         const PORT = process.env.PORT || 3000;
-        const APP_URL = process.env.APP_URL || `http://localhost:${PORT}`;
+        const APP_URL = (
+        process.env.RENDER_EXTERNAL_URL ||
+        process.env.BASE_URL ||
+        process.env.CLIENT_URL ||
+        process.env.APP_URL ||
+        ""
+        ).replace(/\/$/, "");
 
         function isValidSafeHttpUrl(raw) {
         if (typeof raw !== "string") return false;
@@ -179,7 +185,10 @@
             {
                 clientID: process.env.GOOGLE_CLIENT_ID,
                 clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-                callbackURL: `${APP_URL}/api/auth/google/callback`,
+                callbackURL: APP_URL
+                ? `${APP_URL}/api/auth/google/callback`
+                : "/api/auth/google/callback",
+                proxy: true,
             },
             async (_accessToken, _refreshToken, profile, done) => {
                 try {
@@ -205,7 +214,10 @@
             {
                 clientID: process.env.GITHUB_CLIENT_ID,
                 clientSecret: process.env.GITHUB_CLIENT_SECRET,
-                callbackURL: `${APP_URL}/api/auth/github/callback`,
+                callbackURL: APP_URL
+                ? `${APP_URL}/api/auth/github/callback`
+                : "/api/auth/github/callback",
+                proxy: true,
                 scope: ["user:email"],
             },
             async (_accessToken, _refreshToken, profile, done) => {
@@ -235,7 +247,10 @@
                 keyID: process.env.APPLE_KEY_ID,
                 privateKeyLocation: process.env.APPLE_PRIVATE_KEY_LOCATION,
                 privateKeyString: process.env.APPLE_PRIVATE_KEY_STRING,
-                callbackURL: `${APP_URL}/api/auth/apple/callback`,
+                callbackURL: APP_URL
+                ? `${APP_URL}/api/auth/apple/callback`
+                : "/api/auth/apple/callback",
+                proxy: true,
                 passReqToCallback: true,
             },
             async (req, _accessToken, _refreshToken, idToken, profile, done) => {
@@ -377,6 +392,15 @@
         });
 
         // 3. OAuth Redirects & Callbacks (Google, GitHub, Apple)
+        const getGoogleRedirectUri = (req) => {
+        const origin =
+            process.env.RENDER_EXTERNAL_URL ||
+            process.env.BASE_URL ||
+            process.env.CLIENT_URL ||
+            `${req.protocol}://${req.get("host")}`;
+        return `${origin.replace(/\/$/, "")}/api/auth/google/callback`;
+        };
+
         function sendOAuthPopupResult(res, user) {
         const payload = JSON.stringify(formatUserResponse(user)).replace(/</g, "\\u003c");
         res.send(`
@@ -398,12 +422,16 @@
         `);
         }
 
-        function handleOAuthCallback(strategy, enabled, label) {
+        function handleOAuthCallback(strategy, enabled, label, getCallbackUrl) {
         return (req, res, next) => {
             if (!enabled) {
             return res.status(501).send(`${label} OAuth is not configured.`);
             }
-            passport.authenticate(strategy, { session: false, failureRedirect: "/" })(req, res, (err) => {
+            const authOptions = { session: false, failureRedirect: "/" };
+            if (typeof getCallbackUrl === "function") {
+            authOptions.callbackURL = getCallbackUrl(req);
+            }
+            passport.authenticate(strategy, authOptions)(req, res, (err) => {
             if (err) return next(err);
             if (!req.user) return res.redirect("/");
             sendOAuthPopupResult(res, req.user);
@@ -415,10 +443,17 @@
         if (!googleEnabled) {
             return res.status(501).send("Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in backend/.env");
         }
-        passport.authenticate("google", { scope: ["profile", "email"], session: false })(req, res, next);
+        passport.authenticate("google", {
+            scope: ["profile", "email"],
+            session: false,
+            callbackURL: getGoogleRedirectUri(req),
+        })(req, res, next);
         });
 
-        app.get("/api/auth/google/callback", handleOAuthCallback("google", googleEnabled, "Google"));
+        app.get(
+        "/api/auth/google/callback",
+        handleOAuthCallback("google", googleEnabled, "Google", getGoogleRedirectUri)
+        );
 
         app.get("/api/auth/github", (req, res, next) => {
         if (!githubEnabled) {
@@ -927,15 +962,6 @@
             res.status(500).json({ error: err.message });
         }
         });
-
-            const getGoogleRedirectUri = (req) => {
-                const origin =
-        process.env.RENDER_EXTERNAL_URL ||
-        process.env.BASE_URL ||
-        process.env.CLIENT_URL ||
-        `${req.protocol}://${req.get("host")}`;
-    return `${origin.replace(/\/$/, "")}/api/auth/google/callback`;
-}; 
 
         app.use("/api", (_req, res) => {
         res.status(404).json({ error: "API endpoint not found." });
