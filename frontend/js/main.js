@@ -97,14 +97,22 @@ window.addEventListener("DOMContentLoaded", () => {
   const platformBadge = document.getElementById("platform-badge");
 
   const boxTemplate = document.querySelector(".box-template");
+  const movieSection = document.querySelector(".movie-section");
+  const syncControlsBar = document.getElementById("sync-controls-bar");
+  const syncHoverZone = document.getElementById("sync-bar-hover-zone");
+  const toggleSyncBarBtn = document.getElementById("toggle-sync-bar-btn");
   const modeToggleBtn = document.getElementById("theater-fullscreen-btn");
   const roomChatBox = document.getElementById("room-chat-box");
   const fsHoverZone = document.getElementById("fs-chat-hover-zone");
   let hideChatTimer = null;
   let isMouseInChatBox = false;
+  let isSyncBarHidden = false;
+  let hideSyncBarTimer = null;
+  let suppressSyncReveal = false;
+  let isMouseInSyncBar = false;
 
   // =========================================================================
-  // 1. FULLSCREEN CINEMA MODE & 20% RIGHT-EDGE CHAT HOVER
+  // 1. FULLSCREEN CINEMA MODE, SMOOTH CHAT DRAWER & HIDEABLE SYNC BAR
   // =========================================================================
   function isCinemaActive() {
     return (
@@ -113,26 +121,28 @@ window.addEventListener("DOMContentLoaded", () => {
     );
   }
 
+  function isChatFocused() {
+    return Boolean(roomChatBox && roomChatBox.contains(document.activeElement));
+  }
+
   function showFullscreenChat(autoHideIfUnvisited = false) {
     if (!isCinemaActive() || !boxTemplate) return;
     clearTimeout(hideChatTimer);
     boxTemplate.classList.add("chat-peek");
-    if (autoHideIfUnvisited && !isMouseInChatBox) {
+    if (autoHideIfUnvisited && !isMouseInChatBox && !isChatFocused()) {
       hideChatTimer = setTimeout(() => {
-        const activeEl = document.activeElement;
-        if (isMouseInChatBox || (roomChatBox && roomChatBox.contains(activeEl))) return;
+        if (isMouseInChatBox || isChatFocused()) return;
         boxTemplate?.classList.remove("chat-peek");
       }, 1500);
     }
   }
 
-  function scheduleHideFullscreenChat() {
+  function scheduleHideFullscreenChat(delay = 220) {
     clearTimeout(hideChatTimer);
     hideChatTimer = setTimeout(() => {
-      const activeEl = document.activeElement;
-      if (isMouseInChatBox || (roomChatBox && roomChatBox.contains(activeEl))) return;
+      if (isMouseInChatBox || isChatFocused()) return;
       boxTemplate?.classList.remove("chat-peek");
-    }, 150);
+    }, delay);
   }
 
   async function enterCinemaMode() {
@@ -144,7 +154,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
     boxTemplate.classList.add("cinema-fullscreen");
     modeToggleBtn?.classList.add("active");
-    if (modeToggleBtn) modeToggleBtn.textContent = "EXIT";
+    if (modeToggleBtn) modeToggleBtn.textContent = "Exit";
   }
 
   async function exitCinemaMode() {
@@ -153,9 +163,11 @@ window.addEventListener("DOMContentLoaded", () => {
         await document.exitFullscreen();
       } catch (_) {}
     }
+    clearTimeout(hideChatTimer);
+    isMouseInChatBox = false;
     boxTemplate?.classList.remove("cinema-fullscreen", "chat-peek");
     modeToggleBtn?.classList.remove("active");
-    if (modeToggleBtn) modeToggleBtn.textContent = "MODE";
+    if (modeToggleBtn) modeToggleBtn.textContent = "Mode";
   }
 
   modeToggleBtn?.addEventListener("click", () => {
@@ -165,22 +177,26 @@ window.addEventListener("DOMContentLoaded", () => {
 
   document.addEventListener("fullscreenchange", () => {
     if (!document.fullscreenElement) {
+      clearTimeout(hideChatTimer);
+      isMouseInChatBox = false;
       boxTemplate?.classList.remove("cinema-fullscreen", "chat-peek");
       modeToggleBtn?.classList.remove("active");
       if (modeToggleBtn) modeToggleBtn.textContent = "MODE";
     }
   });
 
-  function hideFullscreenChatNow() {
-    clearTimeout(hideChatTimer);
-    if (roomChatBox && roomChatBox.contains(document.activeElement)) {
-      document.activeElement.blur();
-    }
-    boxTemplate?.classList.remove("chat-peek");
-  }
-
   fsHoverZone?.addEventListener("mouseenter", () => showFullscreenChat(true));
-  fsHoverZone?.addEventListener("mousemove", () => showFullscreenChat(true));
+  fsHoverZone?.addEventListener("mousemove", () => {
+    if (!boxTemplate?.classList.contains("chat-peek")) {
+      showFullscreenChat(true);
+    }
+  });
+  fsHoverZone?.addEventListener("mouseleave", () => {
+    if (!isMouseInChatBox && !isChatFocused()) {
+      scheduleHideFullscreenChat(220);
+    }
+  });
+  fsHoverZone?.addEventListener("click", () => showFullscreenChat(false));
 
   roomChatBox?.addEventListener("mouseenter", () => {
     isMouseInChatBox = true;
@@ -188,11 +204,141 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   roomChatBox?.addEventListener("mouseleave", () => {
     isMouseInChatBox = false;
-    hideFullscreenChatNow();
+    if (!isChatFocused()) {
+      scheduleHideFullscreenChat(220);
+    }
+  });
+  roomChatBox?.addEventListener("focusin", () => {
+    if (!isCinemaActive()) return;
+    clearTimeout(hideChatTimer);
+    boxTemplate?.classList.add("chat-peek");
+  });
+  roomChatBox?.addEventListener("focusout", () => {
+    if (!isCinemaActive()) return;
+    requestAnimationFrame(() => {
+      if (!isChatFocused() && !isMouseInChatBox) {
+        scheduleHideFullscreenChat(220);
+      }
+    });
   });
 
-  chatInput?.addEventListener("blur", () => {
-    if (isCinemaActive()) scheduleHideFullscreenChat();
+  videoStage?.addEventListener("click", () => {
+    if (!isCinemaActive()) return;
+    if (isChatFocused()) document.activeElement.blur();
+    isMouseInChatBox = false;
+    clearTimeout(hideChatTimer);
+    boxTemplate?.classList.remove("chat-peek");
+  });
+
+  chatInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && isCinemaActive() && !document.fullscreenElement) {
+      e.preventDefault();
+      chatInput.blur();
+      isMouseInChatBox = false;
+      clearTimeout(hideChatTimer);
+      boxTemplate?.classList.remove("chat-peek");
+    }
+  });
+
+  function showSyncBarPeek(autoHideIfUnvisited = false) {
+    if (!isSyncBarHidden || !movieSection || !document.body.classList.contains("darkmode")) return;
+    clearTimeout(hideSyncBarTimer);
+    movieSection.classList.add("sync-bar-peek");
+    if (autoHideIfUnvisited && !isMouseInSyncBar && !isDraggingTimeline) {
+      hideSyncBarTimer = setTimeout(() => {
+        if (isMouseInSyncBar || isDraggingTimeline) return;
+        movieSection?.classList.remove("sync-bar-peek");
+      }, 1600);
+    }
+  }
+
+  function scheduleHideSyncBarPeek(delay = 240) {
+    clearTimeout(hideSyncBarTimer);
+    hideSyncBarTimer = setTimeout(() => {
+      if (!isSyncBarHidden || isMouseInSyncBar || isDraggingTimeline) return;
+      movieSection?.classList.remove("sync-bar-peek");
+    }, delay);
+  }
+
+  function setSyncBarHidden(hidden) {
+    isSyncBarHidden = Boolean(hidden);
+    clearTimeout(hideSyncBarTimer);
+    isMouseInSyncBar = false;
+    if (!movieSection) return;
+
+    if (isSyncBarHidden) {
+      suppressSyncReveal = true;
+      setTimeout(() => {
+        suppressSyncReveal = false;
+      }, 240);
+      movieSection.classList.add("sync-bar-hidden");
+      movieSection.classList.remove("sync-bar-peek");
+      if (toggleSyncBarBtn) {
+        toggleSyncBarBtn.textContent = "Show";
+        toggleSyncBarBtn.title = "Show Sync Bar";
+        toggleSyncBarBtn.classList.add("active");
+      }
+    } else {
+      suppressSyncReveal = false;
+      movieSection.classList.remove("sync-bar-hidden", "sync-bar-peek");
+      if (toggleSyncBarBtn) {
+        toggleSyncBarBtn.textContent = "Hide";
+        toggleSyncBarBtn.title = "Hide Sync Bar";
+        toggleSyncBarBtn.classList.remove("active");
+      }
+    }
+  }
+
+  toggleSyncBarBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setSyncBarHidden(!isSyncBarHidden);
+  });
+
+  syncHoverZone?.addEventListener("mouseenter", () => {
+    if (!isSyncBarHidden || suppressSyncReveal) return;
+    showSyncBarPeek(true);
+  });
+  syncHoverZone?.addEventListener("pointerdown", () => {
+    if (!isSyncBarHidden || suppressSyncReveal) return;
+    showSyncBarPeek(true);
+  });
+
+  syncControlsBar?.addEventListener("mouseenter", () => {
+    isMouseInSyncBar = true;
+    if (isSyncBarHidden) clearTimeout(hideSyncBarTimer);
+  });
+  syncControlsBar?.addEventListener("mouseleave", () => {
+    isMouseInSyncBar = false;
+    if (isSyncBarHidden && !isDraggingTimeline) {
+      scheduleHideSyncBarPeek(240);
+    }
+  });
+
+  // Mobile/touch profile dropdown toggle + TV remote / keyboard Enter support
+  document.querySelectorAll(".logo").forEach((logoEl) => {
+    logoEl.addEventListener("click", (e) => {
+      if (e.target.closest(".dropdown-box")) return;
+      e.stopPropagation();
+      const willOpen = !logoEl.classList.contains("open");
+      document.querySelectorAll(".logo.open").forEach((el) => el.classList.remove("open"));
+      if (willOpen) logoEl.classList.add("open");
+    });
+  });
+
+  document.addEventListener("click", (e) => {
+    if (!e.target.closest(".logo")) {
+      document.querySelectorAll(".logo.open").forEach((el) => el.classList.remove("open"));
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Enter" && e.key !== " ") return;
+    const target = e.target;
+    if (!(target instanceof HTMLElement)) return;
+    if (target.matches('[role="button"][tabindex="0"]')) {
+      e.preventDefault();
+      target.click();
+    }
   });
 
   // =========================================================================
@@ -248,6 +394,7 @@ window.addEventListener("DOMContentLoaded", () => {
       socket.emit("leave-room", { roomCode: activeRoomCode, user: currentUser });
     }
     if (isCinemaActive()) exitCinemaMode();
+    setSyncBarHidden(false);
     activeRoomCode = null;
     mediaLoadSeq++;
     pendingSyncState = null;
@@ -1448,12 +1595,15 @@ window.addEventListener("DOMContentLoaded", () => {
 
   timelineSlider?.addEventListener("pointerdown", () => {
     isDraggingTimeline = true;
+    if (isSyncBarHidden) clearTimeout(hideSyncBarTimer);
   });
   timelineSlider?.addEventListener("pointerup", () => {
     isDraggingTimeline = false;
+    if (isSyncBarHidden && !isMouseInSyncBar) scheduleHideSyncBarPeek(350);
   });
   timelineSlider?.addEventListener("pointercancel", () => {
     isDraggingTimeline = false;
+    if (isSyncBarHidden && !isMouseInSyncBar) scheduleHideSyncBarPeek(350);
   });
 
   timelineSlider?.addEventListener("input", () => {
@@ -1465,6 +1615,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   timelineSlider?.addEventListener("change", async () => {
     isDraggingTimeline = false;
+    if (isSyncBarHidden && !isMouseInSyncBar) scheduleHideSyncBarPeek(350);
     if (!activePlayer) return;
     const pct = Number(timelineSlider.value) / 100;
     if (activePlatform === "YOUTUBE" && ytPlayerReady && typeof activePlayer.getDuration === "function") {

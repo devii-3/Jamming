@@ -12,8 +12,24 @@
   --footer: #fff;
 }
 
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
 body {
+  margin: 0;
+  padding: 0;
+  min-height: 100dvh;
+  overflow-x: hidden;
   background-color: var(--white);
+}
+
+:focus-visible {
+  outline: 2px solid #ffd300;
+  outline-offset: 2px;
 }
 
 /* Single Unified Background Blur (Logo Hover or Notification Click) */
@@ -32,6 +48,7 @@ body::before {
 }
 
 body:has(.logo:hover)::before,
+body:has(.logo.open)::before,
 body.blur-active::before {
   opacity: 1;
   visibility: visible;
@@ -47,6 +64,8 @@ nav {
 #login-section {
   position: fixed;
   inset: 0;
+  padding: 16px;
+  overflow-y: auto;
   background: rgba(16, 22, 47, 0.35);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
@@ -70,8 +89,10 @@ nav {
 
 .login-card.custom-auth-card {
   position: relative;
-  width: 360px;
-  padding: 32px 28px;
+  width: min(380px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: clamp(22px, 4vw, 32px) clamp(18px, 4vw, 28px);
   border-radius: 24px;
   text-align: center;
   background: linear-gradient(155deg, rgba(255, 255, 255, 0.16) 0%, rgba(16, 22, 47, 0.85) 100%);
@@ -278,7 +299,7 @@ nav {
 
 /* --- SECTION 1: LOBBY & NAVBAR --- */
 #section-1 {
-  height: 100%;
+  min-height: 100dvh;
   width: 100%;
   margin: 0;
   padding: 0;
@@ -286,9 +307,9 @@ nav {
 }
 
 .navbar {
-  height: 40px;
-  padding: 0;
-  margin: 5px;
+  min-height: 44px;
+  padding: 8px clamp(10px, 2vw, 28px);
+  margin: 0;
   display: flex;
   flex-direction: row;
   justify-content: space-between;
@@ -313,9 +334,13 @@ nav {
   cursor: pointer;
 }
 
+.jamming h4 {
+  margin: 0;
+}
+
 .top,
 .top-2 {
-  gap: 20px;
+  gap: clamp(12px, 2vw, 20px);
   display: flex;
   flex-direction: row;
   align-items: center;
@@ -340,7 +365,7 @@ nav {
   position: absolute;
   top: 40px;
   right: 0;
-  width: 220px;
+  width: min(220px, calc(100vw - 24px));
   padding: 14px;
   text-align: center;
   font-family: "Roboto", sans-serif;
@@ -363,8 +388,8 @@ nav {
 .logo {
   position: relative;
   z-index: 1001;
-  height: 30px;
-  width: 30px;
+  height: 36px;
+  width: 36px;
   font-family: "Roboto", sans-serif;
   font-size: 15px;
   background-color: rgb(245, 244, 236);
@@ -405,13 +430,15 @@ nav {
   flex-shrink: 0;
 }
 
-.logo:hover {
-  width: 73px;
+.logo:hover,
+.logo.open {
+  width: 82px;
   padding-left: 12px;
   transform: scale(0.95);
 }
 
-.logo:hover h4 {
+.logo:hover h4,
+.logo.open h4 {
   max-width: 60px;
   opacity: 1;
   transform: translateX(0);
@@ -440,7 +467,9 @@ nav {
   z-index: 1002;
 }
 
-.logo:hover .dropdown-box {
+.logo:hover .dropdown-box,
+.logo.open .dropdown-box,
+.logo:focus-within .dropdown-box {
   opacity: 1;
   visibility: visible;
   transform: translateY(0);
@@ -465,7 +494,7 @@ nav {
   flex-direction: row;
   position: relative;
   justify-content: space-between;
-  margin: 20px;
+  margin: clamp(12px, 2.5vw, 28px) clamp(14px, 3vw, 36px);
   font-family: "Roboto", sans-serif;
   font-weight: 800;
 }
@@ -474,20 +503,21 @@ nav {
   display: flex;
   gap: 10px;
   color: var(--blue);
-  height: 20px;
+  margin: 0;
 }
 
 nav.box {
-  display: flex;
-  flex-direction: row;
+  display: grid;
+  grid-template-columns: repeat(2, minmax(260px, 460px));
   align-items: center;
   justify-content: center;
-  gap: 200px;
+  gap: clamp(20px, 5vw, 96px);
+  padding: clamp(12px, 3vh, 36px) clamp(16px, 4vw, 48px);
 }
 
 nav.box svg {
-  width: 60px;
-  height: 60px;
+  width: clamp(46px, 5vw, 68px);
+  height: clamp(46px, 5vw, 68px);
   border-radius: 50%;
 }
 
@@ -498,25 +528,32 @@ nav.box svg {
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  height: 300px;
-  width: 500px;
+  gap: 12px;
+  height: clamp(210px, 34vh, 320px);
+  width: 100%;
   font-family: "Roboto", sans-serif;
   background: linear-gradient(145deg, rgba(255, 255, 255, 0.08) 0%, rgba(16, 22, 47, 0.65) 100%);
   backdrop-filter: blur(22px);
   border: 1px solid rgba(255, 255, 255, 0.12);
   color: rgba(255, 255, 255, 0.66);
   cursor: pointer;
-  transition: transform 0.5s ease;
+  transition: transform 0.35s ease, border-color 0.25s ease;
+}
+
+.box-1 h3,
+.box-2 h3 {
+  margin: 0;
+  font-size: clamp(18px, 1.8vw, 24px);
 }
 
 .box-1:hover,
 .box-2:hover {
-  transform: scale(0.95);
+  transform: scale(0.96);
 }
 
 footer {
   color: var(--footer);
-  margin: 60px;
+  margin: clamp(24px, 5vh, 60px) 16px 24px;
   display: flex;
   flex-direction: column;
   justify-content: flex-start;
@@ -526,7 +563,7 @@ footer {
   display: flex;
   justify-content: center;
   align-items: center;
-  font-size: 10px;
+  font-size: 11px;
   color: var(--blue);
 }
 
@@ -536,7 +573,8 @@ footer {
   top: 0;
   left: 0;
   width: 100vw;
-  height: 100vh;
+  height: 100dvh;
+  padding: 16px;
   background: rgba(16, 22, 47, 0.45);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
@@ -558,8 +596,10 @@ footer {
 
 .join-modal-box {
   position: relative;
-  width: 280px;
-  padding: 22px;
+  width: min(320px, calc(100vw - 32px));
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  padding: clamp(18px, 3vw, 24px);
   border-radius: 20px;
   background: rgba(255, 255, 255, 0.14);
   backdrop-filter: blur(22px);
@@ -580,10 +620,9 @@ footer {
 }
 
 .create-room-modal-box {
-  width: 280px;
-  min-height: 365px;
-  padding: 25px;
-  box-sizing: content-box;
+  width: min(340px, calc(100vw - 32px));
+  min-height: auto;
+  padding: clamp(20px, 3vw, 26px);
 }
 
 .join-modal-header {
@@ -810,19 +849,21 @@ footer {
 
 /* --- SECTION 2: ROOM, PLAYER & LIVE CHAT --- */
 #section-2 {
-  height: 100%;
+  min-height: 100dvh;
   width: 100%;
   display: none;
   font-family: "Rubik", sans-serif;
 }
 
 .section-2-navbar {
-  width: calc(100% - 10px);
-  padding: 0;
-  margin: 5px;
+  width: 100%;
+  padding: 8px clamp(10px, 2vw, 24px);
+  margin: 0;
   display: flex;
   flex-direction: row;
+  align-items: center;
   justify-content: space-between;
+  gap: clamp(10px, 1.5vw, 20px);
 }
 
 .jamming-logo svg {
@@ -836,7 +877,10 @@ footer {
 .search-box {
   display: flex;
   align-items: center;
-  gap: 20px;
+  justify-content: center;
+  flex: 1;
+  max-width: 960px;
+  gap: clamp(8px, 1.5vw, 18px);
   min-width: 0;
 }
 
@@ -846,13 +890,16 @@ footer {
   display: flex;
   align-items: center;
   border: 0.5px solid rgba(255, 255, 255, 0.319);
-  height: 30px;
-  width: min(850px, 55vw);
+  height: 32px;
+  flex: 1;
+  max-width: 820px;
+  min-width: 160px;
   border-radius: 10px;
 }
 
 .search input {
   width: 100%;
+  min-width: 0;
   background: transparent;
   border: none;
   outline: none;
@@ -864,17 +911,19 @@ footer {
 .search-img {
   display: flex;
   align-items: center;
+  flex-shrink: 0;
 }
 
 .search-img-2 {
   color: rgba(255, 255, 255, 0.785);
   background-color: #1f2644;
   border-radius: 10px;
-  height: 30px;
-  width: 30px;
+  height: 32px;
+  width: 32px;
   justify-content: center;
   align-items: center;
   display: flex;
+  cursor: pointer;
 }
 
 .search svg {
@@ -885,20 +934,22 @@ footer {
 .room-code-badge {
   background: rgba(114, 129, 188, 0.25);
   border: 1px solid rgba(255, 255, 255, 0.2);
-  padding: 5px 12px;
+  padding: 6px 12px;
   border-radius: 10px;
   font-size: 12px;
   cursor: pointer;
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .box-template {
-  width: calc(100% - 10px);
-  gap: 20px;
-  padding-top: 10px;
-  margin: 5px;
+  width: 100%;
+  gap: clamp(12px, 1.5vw, 22px);
+  padding: 6px clamp(10px, 2vw, 24px) 14px;
+  margin: 0;
   display: flex;
   flex-direction: row;
+  align-items: stretch;
 }
 
 /* Video Player Stage */
@@ -907,18 +958,19 @@ footer {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  border-radius: 5px;
+  border-radius: 10px;
   background-color: #0303036e;
-  height: 600px;
-  width: 82%;
+  height: clamp(460px, calc(100dvh - 82px), 1600px);
+  flex: 1;
+  min-width: 0;
   position: relative;
   overflow: hidden;
 }
 
 .video-stage {
   flex: 1;
+  min-height: 0;
   width: 100%;
-  height: calc(100% - 52px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -957,6 +1009,27 @@ footer {
   pointer-events: none;
 }
 
+/* Hideable Sync Bar Hover Sensor (Bottom of Screen/Player) */
+.sync-bar-hover-zone {
+  display: none;
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 36px;
+  z-index: 92;
+  pointer-events: none;
+}
+
+.movie-section.sync-bar-hidden .sync-bar-hover-zone {
+  display: block;
+  pointer-events: auto;
+}
+
+.movie-section.sync-bar-hidden.sync-bar-peek .sync-bar-hover-zone {
+  pointer-events: none;
+}
+
 /* Unified Multi-Platform Sync Control Bar */
 .movie-box {
   padding: 10px 16px;
@@ -964,9 +1037,43 @@ footer {
   flex-direction: row;
   justify-content: space-between;
   align-items: center;
-  background: rgba(16, 22, 47, 0.9);
+  background: rgba(16, 22, 47, 0.92);
   border-top: 1px solid rgba(255, 255, 255, 0.1);
   gap: 14px;
+  flex-shrink: 0;
+}
+
+.movie-section.sync-bar-hidden .movie-box {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  z-index: 95;
+  opacity: 0;
+  visibility: hidden;
+  transform: translate3d(0, 100%, 0);
+  will-change: transform, opacity;
+  pointer-events: none;
+  transition:
+    transform 0.28s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.22s ease,
+    visibility 0s linear 0.28s;
+}
+
+body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+  background: rgba(16, 22, 47, 0.94);
+  backdrop-filter: blur(12px);
+  -webkit-backdrop-filter: blur(12px);
+  border-top: 1px solid rgba(255, 255, 255, 0.14);
+  color: var(--blue);
+  transition:
+    transform 0.3s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.24s ease,
+    visibility 0s linear 0s;
 }
 
 .movie-play-button {
@@ -1102,27 +1209,33 @@ footer {
 .chat-box {
   position: relative;
   margin: 0;
-  padding: 20px;
+  padding: clamp(12px, 1.4vw, 20px);
   display: flex;
   flex-direction: column;
   justify-content: space-between;
-  border-radius: 8px;
+  border-radius: 10px;
   color: #ffff;
   background-color: #2f375788;
-  width: 18%;
+  width: clamp(290px, 24vw, 400px);
+  height: clamp(460px, calc(100dvh - 82px), 1600px);
+  flex-shrink: 0;
+  min-height: 0;
 }
 
 .call {
   display: flex;
   flex-direction: row;
   justify-content: center;
-  gap: 50px;
+  gap: clamp(18px, 2.5vw, 44px);
+  flex-shrink: 0;
 }
 
 .call img {
   border-radius: 50%;
-  height: 50px;
-  width: 50px;
+  height: 48px;
+  width: 48px;
+  object-fit: cover;
+  flex-shrink: 0;
   cursor: pointer;
 }
 
@@ -1133,17 +1246,27 @@ footer {
   flex-direction: column;
   justify-content: center;
   align-items: center;
+  gap: 4px;
+  min-width: 0;
+}
+
+.call-1 span,
+.call-2 span {
+  max-width: 110px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .messages-container {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   display: flex;
   flex-direction: column;
   gap: 8px;
-  margin: 12px 0;
+  margin: 10px 0;
   padding-right: 4px;
-  max-height: 440px;
   scrollbar-width: none;
   -ms-overflow-style: none;
 }
@@ -1187,7 +1310,8 @@ footer {
   transition: opacity 0.18s ease, background-color 0.18s ease, transform 0.15s ease;
 }
 
-.msg-row:hover .reply-hover-btn {
+.msg-row:hover .reply-hover-btn,
+.msg-row:focus-within .reply-hover-btn {
   opacity: 1;
   pointer-events: auto;
 }
@@ -1205,6 +1329,7 @@ footer {
   font-size: 12px;
   line-height: 1.4;
   word-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
 .msg-bubble.mine {
@@ -1247,12 +1372,12 @@ footer {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 165px;
+  max-width: 100%;
 }
 
 .msg-gif {
   width: 100%;
-  max-width: 190px;
+  max-width: 210px;
   border-radius: 10px;
   margin-top: 2px;
   display: block;
@@ -1273,8 +1398,14 @@ footer {
 .typing-text {
   font-size: 10px;
   opacity: 0.7;
+  height: 14px;
   min-height: 14px;
+  line-height: 14px;
   margin-bottom: 4px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  flex-shrink: 0;
 }
 
 /* Reply Preview Banner */
@@ -1288,6 +1419,7 @@ footer {
   background: rgba(16, 22, 47, 0.75);
   border-left: 3px solid #ffd300;
   font-size: 11px;
+  flex-shrink: 0;
 }
 
 .reply-preview-bar.show {
@@ -1298,6 +1430,7 @@ footer {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  min-width: 0;
 }
 
 .reply-preview-author {
@@ -1311,7 +1444,7 @@ footer {
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  max-width: 190px;
+  max-width: 100%;
 }
 
 .cancel-reply-btn {
@@ -1322,6 +1455,7 @@ footer {
   cursor: pointer;
   padding: 0 4px;
   opacity: 0.75;
+  flex-shrink: 0;
 }
 
 .cancel-reply-btn:hover {
@@ -1335,6 +1469,7 @@ footer {
   justify-content: space-between;
   align-items: center;
   gap: 6px;
+  flex-shrink: 0;
 }
 
 .chat-icon-btn {
@@ -1471,7 +1606,7 @@ footer {
   transform: scale(1.06);
 }
 
-/* --- FULLSCREEN CINEMA MODE & 30% RIGHT-EDGE CHAT DRAWER --- */
+/* --- FULLSCREEN CINEMA MODE & SMOOTH RIGHT-EDGE CHAT DRAWER --- */
 .fs-chat-hover-zone {
   display: none;
 }
@@ -1479,7 +1614,7 @@ footer {
 .box-template:fullscreen,
 .box-template.cinema-fullscreen {
   width: 100vw !important;
-  height: 100vh !important;
+  height: 100dvh !important;
   margin: 0 !important;
   padding: 0 !important;
   gap: 0 !important;
@@ -1507,8 +1642,9 @@ footer {
   position: fixed;
   top: 0;
   right: 0;
-  bottom: 52px;
-  width: 20vw;
+  bottom: 56px;
+  width: min(20vw, 280px);
+  min-width: 56px;
   pointer-events: auto;
   z-index: 90;
 }
@@ -1518,45 +1654,51 @@ footer {
   pointer-events: none;
 }
 
-
-/* Slide in smoothly over 0.5s when hovering right 30% */
-.box-template:fullscreen.chat-peek .chat-box,
-.box-template.cinema-fullscreen.chat-peek .chat-box {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(0);
-  pointer-events: auto;
-  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.3s ease, visibility 0.3s ease;
-}
-
-/* Transparent Floating Chat Drawer (~58% Screen Height) in Fullscreen Mode */
+/* Transparent Floating Chat Drawer in Fullscreen Mode (GPU-isolated for smooth typing) */
 .box-template:fullscreen .chat-box,
 .box-template.cinema-fullscreen .chat-box {
   position: fixed;
   top: auto;
   right: 16px;
-  bottom: 64px;
-  width: 320px;
-  max-width: 30vw;
-  height: 58vh;
-  max-height: 58vh;
+  bottom: 68px;
+  width: min(340px, calc(100vw - 32px));
+  height: min(460px, calc(100dvh - 104px));
+  max-height: calc(100dvh - 104px);
   margin: 0;
   padding: 14px;
   border-radius: 16px;
-  background: rgba(16, 22, 47, 0.12);
-  backdrop-filter: blur(4px);
-  -webkit-backdrop-filter: blur(4px);
+  background: rgba(16, 22, 47, 0.25);
+  backdrop-filter: blur(8px);
+  -webkit-backdrop-filter: blur(8px);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 8px 28px rgba(0, 0, 0, 0.25);
+  box-shadow: none;
   z-index: 100;
   opacity: 0;
   visibility: hidden;
-  transform: translateX(calc(100% + 24px));
+  transform: translate3d(calc(100% + 28px), 0, 0);
+  will-change: transform, opacity;
+  backface-visibility: hidden;
+  contain: layout style;
   pointer-events: none;
-  transition: transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), opacity 0.25s ease, visibility 0.25s ease;
+  transition:
+    transform 0.36s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.28s ease,
+    visibility 0s linear 0.36s;
 }
 
-/* Keep Message Bubbles & Input Readable Against the Transparent Video Background */
+.box-template:fullscreen.chat-peek .chat-box,
+.box-template.cinema-fullscreen.chat-peek .chat-box {
+  opacity: 1;
+  visibility: visible;
+  transform: translate3d(0, 0, 0);
+  pointer-events: auto;
+  transition:
+    transform 0.38s cubic-bezier(0.22, 1, 0.36, 1),
+    opacity 0.28s ease,
+    visibility 0s linear 0s;
+}
+
+/* Keep Message Bubbles & Input Readable Against the Transparent Video Background *//* Keep Message Bubbles & Input Readable Against the Transparent Video Background */
 .box-template:fullscreen .chat-box .msg-bubble.theirs,
 .box-template.cinema-fullscreen .chat-box .msg-bubble.theirs {
   background-color: rgba(16, 22, 47, 0.65);
@@ -1573,16 +1715,377 @@ footer {
   background-color: rgba(16, 22, 47, 0.6);
   color: #ffffff;
 }
-
 .box-template:fullscreen .chat-box .messages-container,
 .box-template.cinema-fullscreen .chat-box .messages-container {
-  max-height: calc(58vh - 125px);
+  flex: 1;
+  min-height: 0;
+  max-height: none;
 }
 
-.box-template:fullscreen.chat-peek .chat-box,
-.box-template.cinema-fullscreen.chat-peek .chat-box {
-  opacity: 1;
-  visibility: visible;
-  transform: translateX(0);
-  pointer-events: auto;
+/* --- RESPONSIVE BREAKPOINTS (TOUCH, TABLET, MOBILE, TV & 4K) --- */
+@media (hover: none) {
+  .reply-hover-btn {
+    opacity: 0.75;
+    pointer-events: auto;
+  }
+}
+
+@media (max-width: 960px) {
+  .box-template {
+    flex-direction: column;
+    padding: 6px 12px 14px;
+    gap: 12px;
+  }
+
+  .movie-section {
+    flex: none;
+    width: 100%;
+    height: clamp(230px, min(52vw, 62dvh), 440px);
+  }
+
+  .chat-box {
+    width: 100%;
+    height: clamp(300px, 44dvh, 460px);
+    padding: 14px;
+  }
+}
+
+@media (max-height: 500px) {
+  .box-template:fullscreen .chat-box .call img,
+  .box-template.cinema-fullscreen .chat-box .call img {
+    width: 34px;
+    height: 34px;
+  }
+}
+
+@media (max-width: 768px) {
+  nav.box {
+    grid-template-columns: 1fr;
+    gap: 16px;
+  }
+
+  .box-1,
+  .box-2 {
+    max-width: 460px;
+    height: clamp(160px, 24vh, 220px);
+    justify-self: center;
+  }
+
+  .section-2-navbar {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px;
+  }
+
+  .jamming-logo {
+    order: 1;
+  }
+
+  .top-2 {
+    order: 2;
+  }
+
+  .search-box {
+    order: 3;
+    flex: 1 0 100%;
+    width: 100%;
+    max-width: none;
+    gap: 8px;
+  }
+
+  .search {
+    min-width: 0;
+    height: 34px;
+  }
+
+  .search-img-2 {
+    height: 34px;
+    width: 34px;
+  }
+
+  .room-code-badge {
+    padding: 7px 10px;
+    font-size: 11px;
+  }
+}
+
+@media (max-width: 600px) {
+  .movie-box {
+    flex-wrap: wrap;
+    padding: 8px 12px;
+    gap: 8px 10px;
+  }
+
+  .timeline-slider {
+    order: 1;
+    flex: 1 0 100%;
+    width: 100%;
+  }
+
+  .movie-play-button {
+    order: 2;
+  }
+
+  .mode-controls-group {
+    order: 3;
+    margin-left: auto;
+  }
+
+  .call {
+    gap: 28px;
+  }
+
+  .call img {
+    width: 40px;
+    height: 40px;
+  }
+
+  .box-template:fullscreen .chat-box,
+  .box-template.cinema-fullscreen .chat-box {
+    left: 10px;
+    right: 10px;
+    bottom: 84px;
+    width: auto;
+    height: min(360px, calc(100dvh - 110px));
+    max-height: calc(100dvh - 110px);
+  }
+}
+
+@media (max-width: 380px) {
+  .social-btn {
+    font-size: 11px;
+    gap: 4px;
+  }
+
+  #player-time-display {
+    min-width: 70px;
+    font-size: 10px;
+  }
+
+  .mode-toggle-btn {
+    padding: 4px 9px;
+  }
+}
+
+/* 1080p+ Smart TVs & Large Displays */
+@media (min-width: 1920px) {
+  .login-card.custom-auth-card {
+    width: 460px;
+    padding: 40px 36px;
+  }
+
+  .custom-auth-card h2 {
+    font-size: 28px;
+  }
+
+  .auth-subtitle,
+  .auth-tab,
+  .auth-input,
+  .social-btn {
+    font-size: 15px;
+  }
+
+  .auth-input,
+  .auth-primary-btn,
+  .social-btn {
+    height: 50px;
+  }
+
+  .navbar svg,
+  .jamming-logo svg {
+    height: 48px;
+  }
+
+  .my-rooms h3 {
+    font-size: 26px;
+  }
+
+  nav.box {
+    grid-template-columns: repeat(2, minmax(420px, 640px));
+    gap: clamp(48px, 5vw, 120px);
+  }
+
+  nav.box svg {
+    width: 82px;
+    height: 82px;
+  }
+
+  .box-1,
+  .box-2 {
+    height: clamp(320px, 38vh, 480px);
+    border-radius: 26px;
+  }
+
+  .box-1 h3,
+  .box-2 h3 {
+    font-size: 28px;
+  }
+
+  .join-modal-box,
+  .create-room-modal-box {
+    width: 420px;
+    padding: 32px;
+  }
+
+  .join-modal-header h3 {
+    font-size: 21px;
+  }
+
+  .num-btn,
+  .action-btn {
+    height: 56px;
+    font-size: 22px;
+  }
+
+  .code-display {
+    height: 54px;
+    font-size: 26px;
+  }
+
+  .join-submit-btn {
+    height: 50px;
+    font-size: 18px;
+  }
+
+  .search {
+    height: 42px;
+    max-width: 1080px;
+  }
+
+  .search input {
+    font-size: 15px;
+  }
+
+  .search-img-2 {
+    height: 42px;
+    width: 42px;
+  }
+
+  .room-code-badge {
+    padding: 9px 16px;
+    font-size: 15px;
+  }
+
+  .movie-section,
+  .chat-box {
+    height: calc(100dvh - 96px);
+  }
+
+  .chat-box {
+    width: clamp(380px, 22vw, 520px);
+    padding: 24px;
+  }
+
+  .call img {
+    width: 60px;
+    height: 60px;
+  }
+
+  .call-1,
+  .call-2,
+  .msg-bubble,
+  .send-msg-input {
+    font-size: 15px;
+  }
+
+  .send-msg-input {
+    height: 40px;
+  }
+
+  .chat-icon-btn {
+    height: 38px;
+    min-width: 38px;
+  }
+
+  .gif-pill-btn {
+    font-size: 12px;
+    padding: 0 10px;
+  }
+
+  .movie-box {
+    padding: 14px 22px;
+    gap: 18px;
+  }
+
+  .sync-ctrl-btn {
+    width: 34px;
+    height: 34px;
+    font-size: 15px;
+  }
+
+  #player-time-display,
+  .mode,
+  .mode-toggle-btn,
+  #platform-badge {
+    font-size: 13px;
+  }
+
+  .mode-toggle-btn,
+  #platform-badge {
+    padding: 6px 14px;
+  }
+
+  .timeline-slider {
+    height: 8px;
+  }
+
+  .timeline-slider::-webkit-slider-runnable-track,
+  .timeline-slider::-webkit-slider-thumb,
+  .timeline-slider::-moz-range-track,
+  .timeline-slider::-moz-range-progress {
+    height: 8px;
+  }
+
+  .box-template:fullscreen .chat-box,
+  .box-template.cinema-fullscreen .chat-box {
+    width: min(440px, 28vw);
+    height: min(620px, calc(100dvh - 130px));
+    bottom: 84px;
+  }
+}
+
+/* 4K TVs & Ultra-Wide Displays */
+@media (min-width: 2560px) {
+  .box-1,
+  .box-2 {
+    height: clamp(380px, 40vh, 560px);
+  }
+
+  .box-1 h3,
+  .box-2 h3 {
+    font-size: 34px;
+  }
+
+  .chat-box {
+    width: clamp(460px, 22vw, 620px);
+  }
+
+  .msg-bubble,
+  .send-msg-input {
+    font-size: 18px;
+  }
+
+  .send-msg-input {
+    height: 46px;
+  }
+
+  .sync-ctrl-btn {
+    width: 40px;
+    height: 40px;
+    font-size: 18px;
+  }
+
+  #player-time-display,
+  .mode,
+  .mode-toggle-btn,
+  #platform-badge {
+    font-size: 15px;
+  }
+
+  .box-template:fullscreen .chat-box,
+  .box-template.cinema-fullscreen .chat-box {
+    width: min(540px, 28vw);
+    height: min(760px, calc(100dvh - 160px));
+    bottom: 96px;
+  }
 }
