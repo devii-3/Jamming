@@ -24,6 +24,7 @@
         dotenv.config({ path: path.resolve(__dirname, "../.env") });
 
         const app = express();
+        app.set("trust proxy", 1);
         const server = http.createServer(app);
         const io = new Server(server, {
         cors: { origin: "*" },
@@ -926,6 +927,15 @@
             res.status(500).json({ error: err.message });
         }
         });
+
+            const getGoogleRedirectUri = (req) => {
+                const origin =
+        process.env.RENDER_EXTERNAL_URL ||
+        process.env.BASE_URL ||
+        process.env.CLIENT_URL ||
+        `${req.protocol}://${req.get("host")}`;
+    return `${origin.replace(/\/$/, "")}/api/auth/google/callback`;
+}; 
 
         app.use("/api", (_req, res) => {
         res.status(404).json({ error: "API endpoint not found." });
