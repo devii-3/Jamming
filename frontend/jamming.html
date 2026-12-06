@@ -7,6 +7,7 @@
   <link
     href="https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600&family=Roboto:wght@300;400;500;700&family=Rubik:wght@300;400;500;600&display=swap"
     rel="stylesheet" />
+    <link rel="icon" type="image/png" href="img/logo.png" />
   <link rel="stylesheet" href="css/style.css" />
   <title>Jamming</title>
 </head>
@@ -30,6 +31,7 @@
       <form id="login-form" class="auth-form active">
         <input type="text" id="login-identifier" class="auth-input" placeholder="Email address or phone number" required />
         <input type="password" id="login-password" class="auth-input" placeholder="Password" required />
+        <button type="button" id="open-forgot-btn" class="forgot-link-btn">Forgot password?</button>
         <button type="submit" class="auth-primary-btn">Sign In</button>
       </form>
 
@@ -44,6 +46,18 @@
         <input type="text" id="reg-identifier" class="auth-input" placeholder="Email address or phone number" required />
         <input type="password" id="reg-password" class="auth-input" placeholder="Create password" minlength="4" required />
         <button type="submit" class="auth-primary-btn">Create Account</button>
+      </form>
+
+      <div id="auth-success-msg" class="auth-success"></div>
+
+      <form id="forgot-form" class="auth-form">
+        <input type="text" id="forgot-identifier" class="auth-input" placeholder="Email address or phone number" required />
+        <div id="forgot-step-2" class="forgot-step-2" style="display: none;">
+          <input type="text" id="forgot-code" class="auth-input" inputmode="numeric" maxlength="6" placeholder="6-digit reset code" autocomplete="one-time-code" />
+          <input type="password" id="forgot-new-password" class="auth-input" placeholder="New password (min 4 characters)" minlength="4" />
+        </div>
+        <button type="submit" id="forgot-submit-btn" class="auth-primary-btn">Send Reset Code</button>
+        <button type="button" id="back-to-login-btn" class="forgot-link-btn">Back to Sign In</button>
       </form>
 
       <div class="auth-divider"><span>Or Continue with</span></div>
@@ -84,17 +98,21 @@
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
               <path d="M12 2C16.9706 2 21 6.04348 21 11.0314V20H3V11.0314C3 6.04348 7.02944 2 12 2ZM9.5 21H14.5C14.5 22.3807 13.3807 23.5 12 23.5C10.6193 23.5 9.5 22.3807 9.5 21Z"></path>
             </svg>
-            <div class="notif-popup">No new messages</div>
+            <div class="notif-popup">
+              <div class="notif-popup-list"></div>
+              <div class="notif-popup-empty">No new notifications</div>
+            </div>
           </div>
 
           <div class="logo" tabindex="0" role="button" aria-label="Account menu">
             <h4 class="user-display-name">Devii</h4>
             <img class="user-display-avatar" src="img/profile.jpg" alt="Profile" />
             <div class="dropdown-box">
-              <div class="menu-item">Home</div>
-              <div class="menu-item">Account</div>
-              <div class="menu-item">Help</div>
-              <div class="menu-item">Settings</div>
+              <div class="dropdown-listening-badge"></div>
+              <div class="menu-item home-trigger">Home</div>
+              <div class="menu-item account-trigger">Account</div>
+              <div class="menu-item help-trigger">Help</div>
+              <div class="menu-item settings-trigger">Settings</div>
               <div class="menu-item logout-trigger">Logout</div>
             </div>
           </div>
@@ -183,10 +201,6 @@
             <span>Saved to your account</span>
           </button>
         </div>
-
-        <button type="button" class="join-submit-btn" id="confirm-create-btn">
-          Create Temporary Room
-        </button>
       </div>
     </div>
 
@@ -223,10 +237,25 @@
       </div>
 
       <div class="top-2">
+        <div class="notification notif-btn" tabindex="0" role="button" aria-label="Notifications">
+          <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
+            <path d="M12 2C16.9706 2 21 6.04348 21 11.0314V20H3V11.0314C3 6.04348 7.02944 2 12 2ZM9.5 21H14.5C14.5 22.3807 13.3807 23.5 12 23.5C10.6193 23.5 9.5 22.3807 9.5 21Z"></path>
+          </svg>
+          <div class="notif-popup">
+            <div class="notif-popup-list"></div>
+            <div class="notif-popup-empty">No new notifications</div>
+          </div>
+        </div>
+
         <div class="logo" tabindex="0" role="button" aria-label="Account menu">
           <h4 class="user-display-name">Devii</h4>
           <img class="user-display-avatar" src="img/profile.jpg" alt="Profile" />
           <div class="dropdown-box">
+            <div class="dropdown-listening-badge"></div>
+            <div class="menu-item home-trigger">Home</div>
+            <div class="menu-item account-trigger">Account</div>
+            <div class="menu-item help-trigger">Help</div>
+            <div class="menu-item settings-trigger">Settings</div>
             <div class="menu-item logout-trigger">Logout</div>
           </div>
         </div>
@@ -246,7 +275,7 @@
 
         <div class="movie-box" id="sync-controls-bar">
           <div class="movie-play-button">
-            <button type="button" id="player-play-pause-btn" class="sync-ctrl-btn" title="Play / Pause">▶</button>
+            <button type="button" id="player-play-pause-btn" class="sync-ctrl-btn" title="Play / Pause" aria-label="Play"><svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true"><polygon points="8.5,5.5 19,12 8.5,18.5" /></svg></button>
             <span id="player-time-display">00:00 / 00:00</span>
           </div>
 
@@ -261,7 +290,11 @@
           />
 
           <div class="mode-controls-group">
-            <div class="mode" id="platform-badge" title="Active Platform">Sync</div>
+            <button type="button" class="mode mode-toggle-btn sync-logo-btn" id="platform-badge" title="Sync" aria-label="Sync">
+              <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
+                <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z" />
+              </svg>
+            </button>
             <button type="button" class="mode mode-toggle-btn" id="toggle-sync-bar-btn" title="Hide Sync Bar">
               Hide
             </button>
@@ -277,15 +310,70 @@
 
       <!-- Right: 2-Person Live Chat Box -->
       <nav class="chat-box" id="room-chat-box">
-        <div class="call" id="room-participants">
-          <div class="call-1">
-            <img id="p1-avatar" src="img/dev.jpg" alt="" />
+        <div class="chat-top-blur" id="chat-top-blur" aria-hidden="true">
+          <div class="chat-top-blur-step chat-top-blur-step-1"></div>
+          <div class="chat-top-blur-step chat-top-blur-step-2"></div>
+          <div class="chat-top-blur-step chat-top-blur-step-3"></div>
+          <div class="chat-top-blur-step chat-top-blur-step-4"></div>
+        </div>
+
+        <div class="chat-top-overlay" id="chat-top-overlay">
+          <div class="call" id="room-participants">
+          <div class="call-1" id="local-call-tile">
+            <div class="call-avatar-wrap">
+              <img id="p1-avatar" src="img/dev.jpg" alt="" />
+              <video id="local-video" class="call-video local-video" autoplay muted playsinline></video>
+              <span class="call-mic-badge" id="local-mic-badge" title="Microphone Muted" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
+                  <path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/>
+                </svg>
+              </span>
+            </div>
             <span id="p1-name">You</span>
+            <span id="p1-listening-badge" class="room-listening-badge"></span>
           </div>
-          <div class="call-2">
-            <img id="p2-avatar" src="img/yuss.jpg" alt="" style="opacity:0.35;" />
+          <div class="call-2" id="remote-call-tile">
+            <div class="call-avatar-wrap">
+              <img id="p2-avatar" src="img/yuss.jpg" alt="" style="opacity:0.35;" />
+              <video id="remote-video" class="call-video remote-video" autoplay playsinline></video>
+              <span class="call-mic-badge" id="remote-mic-badge" title="Microphone Muted" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor">
+                  <path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/>
+                </svg>
+              </span>
+            </div>
             <span id="p2-name">Waiting...</span>
+            <span id="p2-listening-badge" class="room-listening-badge"></span>
           </div>
+        </div>
+
+        <div class="call-controls-bar" id="call-controls-bar">
+          <button type="button" id="video-call-toggle-btn" class="call-ctrl-btn call-media-tile" title="Turn On Camera" aria-label="Turn On Camera" aria-pressed="false">
+            <svg class="video-icon-on" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/>
+            </svg>
+            <svg class="video-icon-off" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M21 6.5l-4 4V7c0-.55-.45-1-1-1H9.82L21 17.18V6.5zM3.27 2L2 3.27 4.73 6H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z"/>
+            </svg>
+            <span class="call-tile-caret" aria-hidden="true">&#9650;</span>
+          </button>
+          <button type="button" id="mic-toggle-btn" class="call-ctrl-btn call-media-tile muted" title="Turn On Microphone" aria-label="Turn On Microphone" aria-pressed="false">
+            <svg class="mic-icon-on" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/>
+            </svg>
+            <svg class="mic-icon-off" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/>
+            </svg>
+            <span class="call-tile-caret" aria-hidden="true">&#9650;</span>
+          </button>
+          <button type="button" id="show-video-bubbles-btn" class="call-ctrl-btn call-restore-video-btn" title="Show Hidden Video" aria-label="Show Video" hidden>
+            <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+              <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/>
+            </svg>
+            <span>Show Video</span>
+          </button>
+        </div>
+        <div id="call-status-msg" class="call-status-msg" role="status" aria-live="polite"></div>
         </div>
 
         <div class="messages-container" id="messages-container"></div>
@@ -325,8 +413,899 @@
           <!-- <button type="submit" class="send-btn" title="Send">&#10148;</button>   -->
         </form>
       </nav>
+
+      <!-- Floating Restore Pill for Hidden Video Bubbles (Cinema Fullscreen Mode) -->
+      <button type="button" id="restore-bubbles-pill" class="restore-bubbles-pill" title="Show Hidden Video" aria-label="Show Video" hidden>
+        <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+          <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/>
+        </svg>
+        <span>Show Video</span>
+      </button>
+
+      <!-- Centered Draggable Video Call Bubbles (Cinema Fullscreen Mode) -->
+      <div id="cinema-bubbles-container" class="cinema-bubbles-container">
+        <div id="cinema-call-bubble" class="cinema-call-bubble" aria-label="Partner video call bubble">
+          <div class="cinema-bubble-media" id="cinema-bubble-media" title="Drag to move">
+            <video id="cinema-remote-video" autoplay playsinline></video>
+            <img id="cinema-remote-avatar" src="img/yuss.jpg" alt="" />
+          </div>
+          <button type="button" id="cinema-cut-call-btn" class="cinema-cut-call-btn" title="Hide Video" aria-label="Hide Video">&times;</button>
+          <span class="call-mic-badge" id="cinema-remote-mic-badge" title="Microphone Muted" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor">
+              <path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/>
+            </svg>
+          </span>
+        </div>
+
+        <div id="cinema-local-bubble" class="cinema-local-bubble" aria-label="Your video call bubble">
+          <div class="cinema-local-media">
+            <video id="cinema-local-video" autoplay muted playsinline></video>
+            <img id="cinema-local-avatar" src="img/dev.jpg" alt="" />
+          </div>
+          <button type="button" id="cinema-local-hide-btn" class="cinema-cut-call-btn cinema-local-hide-btn" title="Hide Video" aria-label="Hide Video">&times;</button>
+          <span class="call-mic-badge" id="cinema-local-mic-badge" title="Microphone Muted" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="11" height="11" fill="currentColor">
+              <path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/>
+            </svg>
+          </span>
+        </div>
+      </div>
     </nav>
   </div>
+
+  <!-- PROFILE VIEW CARD MODAL (Read-Only Popout + Inline Edit Mode when opened via Edit Profile) -->
+  <div id="profile-view-modal" class="profile-view-overlay" aria-hidden="true">
+    <div id="profile-view-card" class="profile-view-card" role="dialog" aria-modal="true" aria-labelledby="profile-view-display-name">
+      <button type="button" id="close-profile-view-btn" class="profile-view-close-btn" title="Close" aria-label="Close">&times;</button>
+
+      <div class="profile-view-banner" aria-hidden="true"></div>
+
+      <div class="profile-view-body">
+        <div class="profile-view-avatar-row">
+          <div class="profile-view-avatar-wrap">
+            <img id="profile-view-avatar" class="profile-view-avatar" src="img/dev.jpg" alt="Profile avatar" />
+            <div id="pv-avatar-overlay" class="pv-avatar-overlay" role="button" title="Change profile picture" aria-label="Change profile picture" tabindex="-1">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                <path d="M9 3L7.17 5H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2h-3.17L15 3H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.65 0-3 1.35-3 3s1.35 3 3 3 3-1.35 3-3-1.35-3-3-3z"/>
+              </svg>
+              <span>Edit</span>
+            </div>
+            <input type="file" id="pv-avatar-input" accept="image/*" hidden />
+
+            <button type="button" id="profile-view-status-dot" class="profile-view-status-dot status-online" title="Online" aria-label="Status: Online" aria-haspopup="menu" aria-expanded="false">
+              <span id="profile-view-status-icon" class="profile-view-status-icon" aria-hidden="true"></span>
+            </button>
+
+            <div id="pv-presence-menu" class="pv-presence-menu" role="menu" aria-label="Select Presence Status" hidden>
+              <button type="button" class="pv-presence-option is-selected" role="menuitemradio" aria-checked="true" data-presence="online">
+                <span class="pv-presence-opt-icon" data-icon="online" aria-hidden="true">
+                  <svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#23a55a"/></svg>
+                </span>
+                <span class="pv-presence-opt-text">
+                  <span class="pv-presence-opt-title">Online</span>
+                </span>
+              </button>
+
+              <div class="pv-presence-divider" role="separator"></div>
+
+              <button type="button" class="pv-presence-option" role="menuitemradio" aria-checked="false" data-presence="idle">
+                <span class="pv-presence-opt-icon" data-icon="idle" aria-hidden="true">
+                  <svg viewBox="0 0 12 12" width="12" height="12"><path d="M6.8 1.1A5 5 0 1 0 10.9 8.2 4.1 4.1 0 0 1 6.8 1.1z" fill="#f0b232"/></svg>
+                </span>
+                <span class="pv-presence-opt-text">
+                  <span class="pv-presence-opt-title">Idle</span>
+                </span>
+              </button>
+
+              <button type="button" class="pv-presence-option" role="menuitemradio" aria-checked="false" data-presence="dnd">
+                <span class="pv-presence-opt-icon" data-icon="dnd" aria-hidden="true">
+                  <svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#f23f43"/><rect x="3" y="5.1" width="6" height="1.8" rx="0.9" fill="#0b0b12"/></svg>
+                </span>
+                <span class="pv-presence-opt-text">
+                  <span class="pv-presence-opt-title">Do Not Disturb</span>
+                  <span class="pv-presence-opt-sub">You will not receive desktop notifications</span>
+                </span>
+              </button>
+
+              <button type="button" class="pv-presence-option" role="menuitemradio" aria-checked="false" data-presence="invisible">
+                <span class="pv-presence-opt-icon" data-icon="invisible" aria-hidden="true">
+                  <svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="#80848e" stroke-width="2"/></svg>
+                </span>
+                <span class="pv-presence-opt-text">
+                  <span class="pv-presence-opt-title">Invisible</span>
+                  <span class="pv-presence-opt-sub">You will appear offline</span>
+                </span>
+              </button>
+            </div>
+          </div>
+
+          <div id="profile-view-status-pill" class="profile-view-status-pill">
+            <span id="profile-view-status-text" class="profile-view-status-text"></span>
+            <input type="text" id="pv-status-input" class="pv-inline-input pv-status-input" maxlength="40" placeholder="What's in your mind..." hidden />
+          </div>
+        </div>
+
+        <div class="profile-view-identity">
+          <div class="pv-inline-field" id="pv-name-field">
+            <h3 id="profile-view-display-name" class="profile-view-display-name">Jammer</h3>
+            <input type="text" id="pv-name-input" class="pv-inline-input pv-name-input" maxlength="60" placeholder="Display Name" hidden />
+          </div>
+          <div id="profile-view-meta-row" class="profile-view-meta-row">
+            <span id="profile-view-username" class="profile-view-username"></span>
+            <span id="profile-view-pronouns-wrap" class="pv-pronouns-wrap">
+              <span id="profile-view-pronouns-sep" class="profile-view-meta-sep" aria-hidden="true">&bull;</span>
+              <span id="profile-view-pronouns" class="profile-view-pronouns"></span>
+              <input type="text" id="pv-pronouns-input" class="pv-inline-input pv-pronouns-input" maxlength="40" placeholder="Add pronouns" hidden />
+            </span>
+            <span id="pv-country-wrap" class="pv-country-wrap">
+              <span id="profile-view-meta-sep" class="profile-view-meta-sep" aria-hidden="true">&bull;</span>
+              <span id="profile-view-country" class="profile-view-country"></span>
+              <input type="text" id="pv-country-input" class="pv-inline-input pv-country-input" maxlength="80" placeholder="Add country" hidden />
+            </span>
+          </div>
+          <div id="pv-genres-wrap" class="pv-genres-wrap">
+            <div id="profile-view-genres" class="profile-view-genres"></div>
+            <input type="text" id="pv-genres-input" class="pv-inline-input pv-genres-input" maxlength="80" placeholder="Add favorite genres (e.g. Lo-Fi, Anime)" hidden />
+          </div>
+          <div id="pv-friend-action-wrap" class="pv-friend-action-wrap" hidden>
+            <button type="button" id="pv-friend-btn" class="pv-friend-btn">Add Friend</button>
+          </div>
+        </div>
+
+        <div id="profile-view-sections" class="profile-view-sections">
+          <div id="profile-view-bio-section" class="profile-view-section">
+            <div class="pv-bio-label-row">
+              <span class="profile-view-section-title">Bio</span>
+              <span id="pv-bio-counter" class="pv-bio-counter" hidden>0 / 160</span>
+            </div>
+            <p id="profile-view-bio" class="profile-view-bio"></p>
+            <textarea id="pv-bio-input" class="pv-inline-textarea" rows="3" maxlength="160" placeholder="Tell people a little about yourself..." hidden></textarea>
+          </div>
+
+          <div id="profile-view-member-section" class="profile-view-section">
+            <span class="profile-view-section-title">Member Since</span>
+            <p id="profile-view-member-since" class="profile-view-member-since"></p>
+          </div>
+
+          <div id="profile-view-spotify-section" class="profile-view-section">
+            <span class="profile-view-section-title profile-view-spotify-heading">
+              <span class="spotify-live-dot" aria-hidden="true"></span>
+              <span>Listening to Spotify</span>
+            </span>
+            <div class="profile-view-spotify-card">
+              <img id="profile-view-spotify-art" class="profile-view-spotify-art" src="" alt="Album art" />
+              <div id="profile-view-spotify-art-placeholder" class="profile-view-spotify-art-placeholder" aria-hidden="true">&#9835;</div>
+              <div class="profile-view-spotify-meta">
+                <a id="profile-view-spotify-song" class="profile-view-spotify-song" href="#" target="_blank" rel="noopener noreferrer"></a>
+                <span id="profile-view-spotify-artist" class="profile-view-spotify-artist"></span>
+              </div>
+            </div>
+          </div>
+
+          <div id="profile-view-connections-section" class="profile-view-section">
+            <span class="profile-view-section-title">Connections</span>
+            <div class="profile-view-connections-list">
+              <a id="profile-view-website-row" class="profile-view-connection-row" href="#" target="_blank" rel="noopener noreferrer">
+                <span class="profile-view-connection-left">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+                    <path d="M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm6.93 6h-3.17a14.4 14.4 0 0 0-1.38-3.56A8.03 8.03 0 0 1 18.93 8zM12 4.04c.83 1.2 1.48 2.53 1.91 3.96h-3.82c.43-1.43 1.08-2.76 1.91-3.96zM4.26 14C4.1 13.36 4 12.69 4 12s.1-1.36.26-2h3.38c-.08.66-.14 1.32-.14 2s.06 1.34.14 2H4.26zm.81 2h3.17a14.4 14.4 0 0 0 1.38 3.56A8.03 8.03 0 0 1 5.07 16zm3.17-8H5.07a8.03 8.03 0 0 1 4.55-3.56A14.4 14.4 0 0 0 8.24 8zM12 19.96c-.83-1.2-1.48-2.53-1.91-3.96h3.82c-.43 1.43-1.08 2.76-1.91 3.96zM14.34 14H9.66c-.09-.66-.16-1.32-.16-2s.07-1.34.16-2h4.68c.09.66.16 1.32.16 2s-.07 1.34-.16 2zm.28 5.56A14.4 14.4 0 0 0 16 16h3.17a8.03 8.03 0 0 1-4.55 3.56zM16.36 14c.08-.66.14-1.32.14-2s-.06-1.34-.14-2h3.38c.16.64.26 1.31.26 2s-.1 1.36-.26 2h-3.38z"/>
+                  </svg>
+                  <span id="profile-view-website-label" class="profile-view-connection-label"></span>
+                  <input type="text" id="pv-website-input" class="pv-inline-input pv-website-input" maxlength="200" placeholder="https://your-site.com" hidden />
+                </span>
+                <span id="profile-view-website-arrow" class="profile-view-ext-arrow" aria-hidden="true">&#8599;</span>
+              </a>
+
+              <a id="profile-view-spotify-conn-row" class="profile-view-connection-row" href="https://open.spotify.com" target="_blank" rel="noopener noreferrer">
+                <span class="profile-view-connection-left">
+                  <svg viewBox="0 0 24 24" width="15" height="15" fill="#1DB954" aria-hidden="true">
+                    <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm4.586 14.424c-.18.295-.563.387-.857.207-2.348-1.435-5.304-1.76-8.785-.964-.335.077-.67-.133-.746-.469-.077-.336.132-.67.469-.746 3.809-.871 7.077-.496 9.713 1.115.293.18.386.563.206.857zm1.224-2.723c-.226.367-.706.482-1.072.257-2.687-1.652-6.785-2.131-9.965-1.166-.413.127-.848-.106-.973-.517-.125-.413.108-.848.52-.973 3.632-1.102 8.147-.568 11.233 1.328.366.226.481.707.257 1.071zm.105-2.835C14.692 8.95 9.375 8.775 6.297 9.71c-.493.15-1.016-.128-1.166-.622-.149-.493.129-1.016.622-1.165 3.532-1.073 9.404-.865 13.115 1.338.445.264.59.838.327 1.282-.264.444-.838.59-1.28.323z"/>
+                  </svg>
+                  <span class="profile-view-connection-label">Spotify</span>
+                </span>
+                <span class="profile-view-ext-arrow" aria-hidden="true">&#8599;</span>
+              </a>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div id="pv-save-bar" class="pv-save-bar" aria-hidden="true">
+        <span id="pv-error-msg" class="pv-error-msg" role="alert"></span>
+        <div class="pv-save-bar-actions">
+          <button type="button" id="pv-cancel-btn" class="pv-cancel-btn">Cancel</button>
+          <button type="button" id="pv-save-btn" class="pv-save-btn">Save</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- SETTINGS MODAL (Two-Column Discord-Inspired Matte Frosted Layout) -->
+  <div id="settings-modal" class="settings-modal-overlay" aria-hidden="true">
+    <div class="settings-modal-shell" role="dialog" aria-modal="true" aria-labelledby="settings-active-title">
+      <!-- Left Sidebar -->
+      <aside class="settings-sidebar" aria-label="Settings Navigation">
+        <div class="settings-mini-profile">
+          <img id="settings-sidebar-avatar" class="settings-mini-avatar user-display-avatar" src="img/dev.jpg" alt="Profile avatar" />
+          <div class="settings-mini-meta">
+            <span id="settings-sidebar-name" class="settings-mini-name user-display-name">Jammer</span>
+            <button type="button" id="settings-edit-profile-btn" class="settings-mini-edit-link">Edit Profile &#9998;</button>
+          </div>
+        </div>
+
+        <div class="settings-search-wrap">
+          <svg class="settings-search-icon" viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true">
+            <path d="M18.031 16.6168L22.3137 20.8995L20.8995 22.3137L16.6168 18.031C15.0769 19.263 13.124 20 11 20C6.032 20 2 15.968 2 11C2 6.032 6.032 2 11 2C15.968 2 20 6.032 20 11C20 13.124 19.263 15.0769 18.031 16.6168ZM16.0247 15.8748C17.2475 14.6146 18 12.8956 18 11C18 7.1325 14.8675 4 11 4C7.1325 4 4 7.1325 4 11C4 14.8675 7.1325 18 11 18C12.8956 18 14.6146 17.2475 15.8748 16.0247L16.0247 15.8748Z"/>
+          </svg>
+          <input type="search" id="settings-search-input" class="settings-search-input" placeholder="Search" autocomplete="off" aria-label="Search settings" />
+        </div>
+
+        <nav class="settings-nav" role="tablist" aria-label="Settings Categories">
+          <button type="button" class="settings-nav-item active" role="tab" aria-selected="true" data-tab="account" data-keywords="user account profile name handle username bio country status delete">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/></svg>
+            <span>User Account</span>
+          </button>
+
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="privacy" data-keywords="privacy data online status room invites listening activity clear local cache">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2L4 5v6.09c0 5.05 3.41 9.76 8 10.91 4.59-1.15 8-5.86 8-10.91V5l-8-3zm0 10.99h6c-.47 3.63-2.66 6.86-6 7.93V13H6V6.3l6-2.25v8.94z"/></svg>
+            <span>Privacy &amp; Data</span>
+          </button>
+
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="notifications" data-keywords="notifications message sound call ring mute badges unread email">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2C16.9706 2 21 6.04348 21 11.0314V20H3V11.0314C3 6.04348 7.02944 2 12 2ZM9.5 21H14.5C14.5 22.3807 13.3807 23.5 12 23.5C10.6193 23.5 9.5 22.3807 9.5 21Z"/></svg>
+            <span>Notifications</span>
+          </button>
+
+          <div class="settings-nav-category" data-category="experience">Experience</div>
+
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="appearance" data-group="experience" data-keywords="appearance wallpaper background glass blur intensity compact chat mode">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 3a9 9 0 1 0 0 18c.83 0 1.5-.67 1.5-1.5 0-.39-.15-.74-.39-1.01-.23-.26-.38-.61-.38-.99 0-.83.67-1.5 1.5-1.5H16a5 5 0 0 0 5-5c0-4.42-4.03-8-9-8zm-5.5 9a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3-4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm5 0a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3zm3 4a1.5 1.5 0 1 1 0-3 1.5 1.5 0 0 1 0 3z"/></svg>
+            <span>Appearance</span>
+          </button>
+
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="voice" data-group="experience" data-keywords="voice video microphone camera echo cancellation noise suppression mute mic on join">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.91-3c-.49 0-.9.36-.98.85C16.52 14.2 14.47 16 12 16s-4.52-1.8-4.93-4.15c-.08-.49-.49-.85-.98-.85-.61 0-1.09.54-1 1.14.49 3 2.89 5.35 5.91 5.78V20c0 .55.45 1 1 1s1-.45 1-1v-2.08c3.02-.43 5.42-2.78 5.91-5.78.1-.6-.39-1.14-1-1.14z"/></svg>
+            <span>Voice &amp; Video</span>
+          </button>
+
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="premium" data-group="experience" data-keywords="premium jamming pro perks badges hd streaming banners">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z"/></svg>
+            <span>Premium</span>
+          </button>
+
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="accessibility" data-group="experience" data-keywords="accessibility reduced motion text size high contrast readability">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2a2 2 0 1 1 0 4 2 2 0 0 1 0-4zm9 7h-6v13h-2v-6h-2v6H9V9H3V7h18v2z"/></svg>
+            <span>Accessibility</span>
+          </button>
+
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="language" data-group="experience" data-keywords="language time 24 hour clock timestamps locale">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12.87 15.07l-2.54-2.51.03-.03A17.52 17.52 0 0 0 14.07 6H17V4h-7V2H8v2H1v2h11.17C11.5 7.92 10.44 9.75 9 11.35 8.07 10.32 7.3 9.19 6.69 8h-2c.73 1.63 1.73 3.17 2.98 4.56l-5.09 5.02L4 19l5-5 3.11 3.11.76-2.04zM18.5 10h-2L12 22h2l1.12-3h4.75L21 22h2l-4.5-12zm-2.62 7l1.62-4.33L19.12 17h-3.24z"/></svg>
+            <span>Language &amp; Time</span>
+          </button>
+
+          <div class="settings-nav-divider" data-divider="connections"></div>
+
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="connections" data-keywords="connections spotify website social link music playing">
+            <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M3.9 12c0-1.71 1.39-3.1 3.1-3.1h4V7H7c-2.76 0-5 2.24-5 5s2.24 5 5 5h4v-1.9H7c-1.71 0-3.1-1.39-3.1-3.1zM8 13h8v-2H8v2zm9-6h-4v1.9h4c1.71 0 3.1 1.39 3.1 3.1s-1.39 3.1-3.1 3.1h-4V17h4c2.76 0 5-2.24 5-5s-2.24-5-5-5z"/></svg>
+            <span>Connections</span>
+          </button>
+
+          <p id="settings-search-empty" class="settings-search-empty" style="display: none;">No matching settings</p>
+        </nav>
+      </aside>
+
+      <!-- Right Content Pane -->
+      <div class="settings-content-pane">
+        <div class="settings-topbar">
+          <h3 id="settings-active-title" class="settings-active-title">User Account</h3>
+          <button type="button" id="close-settings-btn" class="account-close-btn" title="Close" aria-label="Close">&times;</button>
+        </div>
+
+        <div class="settings-body-scroll">
+          <!-- TAB 1: USER ACCOUNT (Discord-style Minimal Account Info & Security) -->
+          <section class="settings-tab-panel active" data-panel="account" role="tabpanel">
+            <div class="ua-section">
+              <h4 class="ua-section-title">Account Info</h4>
+              <div class="ua-card">
+                <div class="ua-info-row">
+                  <div class="ua-row-meta-wrap">
+                    <span class="ua-row-label">Username</span>
+                    <span id="ua-username-value" class="ua-row-value">Not set</span>
+                  </div>
+                  <button type="button" id="ua-edit-username-btn" class="ua-edit-btn">Edit</button>
+                </div>
+
+                <div class="ua-info-row">
+                  <div class="ua-row-meta-wrap">
+                    <span class="ua-row-label">Email</span>
+                    <div class="ua-value-with-toggle">
+                      <span id="ua-email-value" class="ua-row-value">Not added</span>
+                      <button type="button" id="ua-toggle-email-btn" class="ua-reveal-btn" style="display: none;">Reveal</button>
+                    </div>
+                  </div>
+                  <button type="button" id="ua-edit-email-btn" class="ua-edit-btn">Edit</button>
+                </div>
+
+                <div class="ua-info-row">
+                  <div class="ua-row-meta-wrap">
+                    <span class="ua-row-label">Phone Number</span>
+                    <div class="ua-value-with-toggle">
+                      <span id="ua-phone-value" class="ua-row-value">Not added</span>
+                      <button type="button" id="ua-toggle-phone-btn" class="ua-reveal-btn" style="display: none;">Reveal</button>
+                    </div>
+                  </div>
+                  <button type="button" id="ua-edit-phone-btn" class="ua-edit-btn">Edit</button>
+                </div>
+              </div>
+            </div>
+
+            <div class="ua-divider"></div>
+
+            <div class="ua-section">
+              <h4 class="ua-section-title">Password &amp; Security</h4>
+              <div class="ua-card">
+                <div class="ua-info-row">
+                  <div class="ua-row-meta-wrap">
+                    <span class="ua-row-label">Password</span>
+                    <span id="ua-password-mask" class="ua-row-value ua-row-muted">&bull;&bull;&bull;&bull;&bull;&bull;&bull;&bull;</span>
+                  </div>
+                  <button type="button" id="ua-edit-password-btn" class="ua-edit-btn">Edit</button>
+                </div>
+
+                <div id="ua-mfa-row" class="ua-info-row ua-clickable-row" role="button" tabindex="0">
+                  <div class="ua-row-meta-wrap">
+                    <span class="ua-row-label">Multi-Factor Authentication</span>
+                  </div>
+                  <div class="ua-row-right-group">
+                    <span id="ua-mfa-status" class="ua-status-text">Disabled</span>
+                    <span class="ua-chevron" aria-hidden="true">&rsaquo;</span>
+                  </div>
+                </div>
+
+                <div id="ua-devices-row" class="ua-info-row ua-clickable-row" role="button" tabindex="0">
+                  <div class="ua-row-meta-wrap">
+                    <span class="ua-row-label">Logged-in Devices</span>
+                  </div>
+                  <div class="ua-row-right-group">
+                    <span id="ua-devices-count" class="ua-status-text">1 device</span>
+                    <span class="ua-chevron" aria-hidden="true">&rsaquo;</span>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="ua-divider"></div>
+
+            <div class="ua-section ua-delete-section">
+              <h4 class="ua-section-title">Delete Your Account</h4>
+              <p class="ua-delete-desc">
+                Permanently removing your account deletes your profile, rooms, and chat data. This action cannot be undone.
+              </p>
+              <button type="button" id="delete-account-btn" class="account-delete-btn">Delete Account</button>
+            </div>
+          </section>
+
+          <!-- TAB 2: PRIVACY & DATA -->
+          <section class="settings-tab-panel" data-panel="privacy" role="tabpanel">
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Show Online Status</span>
+                <p class="settings-row-desc">Let others see when you're online or in a room.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-show-online" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Allow Room Invites</span>
+                <p class="settings-row-desc">Allow friends and participants to send room join requests.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-allow-invites" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Share Listening Activity</span>
+                <p class="settings-row-desc">Display your live Spotify track on your profile card and room badge.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-share-listening" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-row settings-row-action">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Clear Local Cache</span>
+                <p class="settings-row-desc">Reset saved UI preferences and temporary wallpaper cache without signing out.</p>
+                <span id="clear-cache-status" class="settings-inline-status" aria-live="polite"></span>
+              </div>
+              <button type="button" id="clear-local-cache-btn" class="settings-action-pill-btn">Clear Local Cache</button>
+            </div>
+          </section>
+
+          <!-- TAB 3: NOTIFICATIONS -->
+          <section class="settings-tab-panel" data-panel="notifications" role="tabpanel">
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">New Message Sound</span>
+                <p class="settings-row-desc">
+                  Play a soft chime when a new chat message arrives.
+                  <button type="button" id="preview-msg-sound-btn" class="settings-inline-link-btn">Preview Sound</button>
+                </p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-msg-sound" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Incoming Call / Ring Sound</span>
+                <p class="settings-row-desc">
+                  Play a chime when someone starts a video or voice call.
+                  <button type="button" id="preview-call-sound-btn" class="settings-inline-link-btn">Preview Sound</button>
+                </p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-call-sound" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Disable All Notification Sounds</span>
+                <p class="settings-row-desc">Mute all chat and call audio effects across Jamming.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-mute-sounds" />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-subsection-heading">Badges</div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Enable Unread Message Badge</span>
+                <p class="settings-row-desc">Show an unread dot indicator when new activity arrives.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-unread-badge" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-subsection-heading">Email</div>
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Email Notifications</span>
+                <p class="settings-row-desc">Receive room invites and important account security alerts by email.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-email-notifs" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+          </section>
+
+          <!-- TAB 4: EXPERIENCE - APPEARANCE -->
+          <section class="settings-tab-panel" data-panel="appearance" role="tabpanel">
+            <div class="settings-row settings-row-action">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Wallpaper Control</span>
+                <p class="settings-row-desc">Cycle immediately to a fresh dark abstract background wallpaper.</p>
+              </div>
+              <button type="button" id="settings-change-bg-btn" class="settings-action-pill-btn">Change Background Now</button>
+            </div>
+
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-header-inline">
+                <div class="settings-row-info">
+                  <span class="settings-row-title">Glass Blur Intensity</span>
+                  <p class="settings-row-desc">Adjust frosted glass blur intensity across panels and modals.</p>
+                </div>
+                <span id="setting-blur-value" class="settings-range-badge">28px</span>
+              </div>
+              <input type="range" id="setting-blur-slider" class="settings-range-input" min="12" max="36" step="1" value="28" />
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Compact Chat Mode</span>
+                <p class="settings-row-desc">Use tighter vertical message spacing inside watch-party chat.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-compact-chat" />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+          </section>
+
+          <!-- TAB 5: EXPERIENCE - VOICE & VIDEO -->
+          <section class="settings-tab-panel" data-panel="voice" role="tabpanel">
+            <div class="settings-row settings-row-stack">
+              <label for="setting-mic-select" class="settings-row-title">Microphone</label>
+              <p class="settings-row-desc">Choose your preferred audio input device for voice &amp; video calls.</p>
+              <select id="setting-mic-select" class="account-input account-select">
+                <option value="">System Default Microphone</option>
+              </select>
+            </div>
+
+            <div class="settings-row settings-row-stack">
+              <label for="setting-cam-select" class="settings-row-title">Camera</label>
+              <p class="settings-row-desc">Choose your preferred camera device when joining a call.</p>
+              <select id="setting-cam-select" class="account-input account-select">
+                <option value="">System Default Camera</option>
+              </select>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Echo Cancellation</span>
+                <p class="settings-row-desc">Reduce audio feedback from speakers during watch-party calls.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-echo-cancel" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Noise Suppression</span>
+                <p class="settings-row-desc">Filter background keyboard and room noise from your microphone.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-noise-suppression" checked />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Mute Mic on Join</span>
+                <p class="settings-row-desc">Automatically start calls with your microphone muted.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-mute-on-join" />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+          </section>
+
+          <!-- TAB 6: EXPERIENCE - PREMIUM -->
+          <section class="settings-tab-panel" data-panel="premium" role="tabpanel">
+            <div class="settings-premium-card">
+              <div class="settings-premium-top">
+                <div>
+                  <span class="settings-premium-eyebrow">JAMMING MEMBERSHIP</span>
+                  <h4 class="settings-premium-title">Jamming Pro</h4>
+                </div>
+                <span class="settings-premium-badge">Coming Soon</span>
+              </div>
+              <p class="settings-premium-subtitle">
+                Elevate watch parties with deeper personalization and crisp synced streaming.
+              </p>
+              <ul class="settings-premium-perks">
+                <li>Custom animated profile banners &amp; ambient themes</li>
+                <li>HD watch-party streaming &amp; priority room hosting</li>
+                <li>Exclusive Jamming Pro profile badges</li>
+              </ul>
+              <div class="settings-premium-actions">
+                <button type="button" id="explore-perks-btn" class="settings-premium-btn">Explore Perks</button>
+                <span id="premium-perks-status" class="settings-inline-status" aria-live="polite"></span>
+              </div>
+            </div>
+          </section>
+
+          <!-- TAB 7: EXPERIENCE - ACCESSIBILITY -->
+          <section class="settings-tab-panel" data-panel="accessibility" role="tabpanel">
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">Reduced Motion</span>
+                <p class="settings-row-desc">Disable hover lifts, background fades, and modal transitions.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-reduced-motion" />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+
+            <div class="settings-row settings-row-stack">
+              <div class="settings-row-header-inline">
+                <div class="settings-row-info">
+                  <span class="settings-row-title">Text Size</span>
+                  <p class="settings-row-desc">Scale readable chat and interface typography (`Small`, `Default`, `Large`).</p>
+                </div>
+                <span id="setting-text-size-label" class="settings-range-badge">Default</span>
+              </div>
+              <input type="range" id="setting-text-size" class="settings-range-input" min="0" max="2" step="1" value="1" />
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">High Contrast Text</span>
+                <p class="settings-row-desc">Boost muted text and label opacity for sharper contrast.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-high-contrast" />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+          </section>
+
+          <!-- TAB 8: EXPERIENCE - LANGUAGE & TIME -->
+          <section class="settings-tab-panel" data-panel="language" role="tabpanel">
+            <div class="settings-row settings-row-stack">
+              <label for="setting-language" class="settings-row-title">Language</label>
+              <p class="settings-row-desc">Choose your preferred display language for Jamming.</p>
+              <select id="setting-language" class="account-input account-select">
+                <option value="en">English</option>
+                <option value="hi">Hindi</option>
+                <option value="es">Spanish</option>
+                <option value="ja">Japanese</option>
+                <option value="fr">French</option>
+                <option value="de">German</option>
+              </select>
+            </div>
+
+            <div class="settings-row">
+              <div class="settings-row-info">
+                <span class="settings-row-title">24-Hour Clock</span>
+                <p class="settings-row-desc">Switch chat message timestamps between 12-hour AM/PM and 24-hour format.</p>
+              </div>
+              <label class="settings-switch">
+                <input type="checkbox" id="setting-24h-clock" />
+                <span class="settings-switch-slider"></span>
+              </label>
+            </div>
+          </section>
+
+          <!-- TAB 9: CONNECTIONS -->
+          <section class="settings-tab-panel" data-panel="connections" role="tabpanel">
+            <div class="account-spotify-card" id="spotify-account-card">
+              <div class="account-spotify-header">
+                <div class="account-spotify-brand">
+                  <svg viewBox="0 0 24 24" width="18" height="18" fill="#1DB954" aria-hidden="true">
+                    <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm4.586 14.424c-.18.295-.563.387-.857.207-2.348-1.435-5.304-1.76-8.785-.964-.335.077-.67-.133-.746-.469-.077-.336.132-.67.469-.746 3.809-.871 7.077-.496 9.713 1.115.293.18.386.563.206.857zm1.224-2.723c-.226.367-.706.482-1.072.257-2.687-1.652-6.785-2.131-9.965-1.166-.413.127-.848-.106-.973-.517-.125-.413.108-.848.52-.973 3.632-1.102 8.147-.568 11.233 1.328.366.226.481.707.257 1.071zm.105-2.835C14.692 8.95 9.375 8.775 6.297 9.71c-.493.15-1.016-.128-1.166-.622-.149-.493.129-1.016.622-1.165 3.532-1.073 9.404-.865 13.115 1.338.445.264.59.838.327 1.282-.264.444-.838.59-1.28.323z"/>
+                  </svg>
+                  <span class="account-spotify-title">Connected Accounts — Spotify</span>
+                </div>
+                <span class="spotify-status-badge" id="spotify-status-badge">Disconnected</span>
+              </div>
+
+              <div id="spotify-disconnected-view" class="spotify-disconnected-view">
+                <span class="spotify-helper-text">Show your live Currently Playing track on Jamming.</span>
+                <button type="button" id="connect-spotify-btn" class="spotify-connect-btn">Connect Spotify</button>
+              </div>
+
+              <div id="spotify-connected-view" class="spotify-connected-view" style="display: none;">
+                <div id="spotify-now-playing-card" class="spotify-now-playing-card">
+                  <img id="spotify-album-art" class="spotify-album-art" src="" alt="Album art" style="display: none;" />
+                  <div id="spotify-art-placeholder" class="spotify-art-placeholder" aria-hidden="true">&#9835;</div>
+                  <div class="spotify-track-meta">
+                    <span class="spotify-mini-label">Listening to...</span>
+                    <a id="spotify-song-link" class="spotify-track-title" href="#" target="_blank" rel="noopener noreferrer">Not playing anything right now</a>
+                    <span id="spotify-track-artist" class="spotify-track-artist"></span>
+                  </div>
+                </div>
+                <button type="button" id="disconnect-spotify-btn" class="spotify-disconnect-btn">Disconnect</button>
+              </div>
+
+              <p id="spotify-error-msg" class="spotify-error-msg" role="alert"></p>
+            </div>
+
+            <div class="settings-website-conn-card" id="settings-website-conn-card">
+              <div class="settings-website-conn-meta">
+                <span class="settings-row-title">Website / Social Link</span>
+                <a id="settings-website-link" class="settings-website-link" href="#" target="_blank" rel="noopener noreferrer" style="display: none;"></a>
+                <span id="settings-website-empty" class="settings-row-desc">No link configured yet.</span>
+              </div>
+              <button type="button" id="settings-website-edit-btn" class="settings-action-pill-btn">Edit Link</button>
+            </div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- MINI MATTE-GLASS PROMPT (For Account Info Edits, Password, MFA & Devices) -->
+  <div id="ua-mini-modal" class="ua-mini-overlay" aria-hidden="true">
+    <div class="ua-mini-box" role="dialog" aria-modal="true" aria-labelledby="ua-mini-title">
+      <div class="account-modal-header">
+        <h3 id="ua-mini-title">Edit Field</h3>
+        <button type="button" id="close-ua-mini-btn" class="account-close-btn" title="Close" aria-label="Close">&times;</button>
+      </div>
+
+      <p id="ua-mini-subtitle" class="ua-mini-subtitle"></p>
+
+      <form id="ua-mini-form" class="ua-mini-form">
+        <div id="ua-mini-single-field" class="account-field" style="display: none;">
+          <label for="ua-mini-input" id="ua-mini-label" class="account-label">Value</label>
+          <input type="text" id="ua-mini-input" class="account-input" autocomplete="off" />
+        </div>
+
+        <div id="ua-mini-password-fields" class="ua-mini-stack" style="display: none;">
+          <div class="account-field" id="ua-curr-pass-wrap">
+            <label for="ua-curr-password" class="account-label">Current Password</label>
+            <input type="password" id="ua-curr-password" class="account-input" autocomplete="current-password" />
+          </div>
+          <div class="account-field">
+            <label for="ua-new-password" class="account-label">New Password</label>
+            <input type="password" id="ua-new-password" class="account-input" minlength="4" autocomplete="new-password" />
+          </div>
+          <div class="account-field">
+            <label for="ua-confirm-password" class="account-label">Confirm New Password</label>
+            <input type="password" id="ua-confirm-password" class="account-input" minlength="4" autocomplete="new-password" />
+          </div>
+        </div>
+
+        <div id="ua-mini-mfa-view" class="ua-mini-stack" style="display: none;">
+          <div class="ua-mini-status-box">
+            <span class="ua-row-label">Authenticator / Two-Step Status</span>
+            <strong id="ua-mini-mfa-badge" class="ua-mini-mfa-badge">Disabled</strong>
+          </div>
+          <p class="settings-row-desc">Enable multi-factor protection to add an extra verification check when signing in from new devices.</p>
+        </div>
+
+        <div id="ua-mini-devices-view" class="ua-mini-stack" style="display: none;">
+          <div class="ua-device-item">
+            <div class="ua-device-info">
+              <strong id="ua-device-name" class="ua-device-title">Current Browser Session</strong>
+              <span id="ua-device-meta" class="ua-device-meta">Active now</span>
+            </div>
+            <span class="ua-device-pill">Active</span>
+          </div>
+        </div>
+
+        <p id="ua-mini-error" class="account-error-msg" role="alert"></p>
+
+        <div class="delete-confirm-footer" id="ua-mini-footer">
+          <button type="button" id="ua-mini-cancel-btn" class="account-cancel-btn">Cancel</button>
+          <button type="submit" id="ua-mini-save-btn" class="account-save-btn">Save</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- DELETE ACCOUNT CONFIRMATION MODAL -->
+  <div id="delete-confirm-modal" class="delete-confirm-overlay" aria-hidden="true">
+    <div class="delete-confirm-box" role="dialog" aria-modal="true" aria-labelledby="delete-confirm-title">
+      <div class="account-modal-header">
+        <h3 id="delete-confirm-title">Delete Account</h3>
+        <button type="button" id="close-delete-confirm-btn" class="account-close-btn" title="Close" aria-label="Close">&times;</button>
+      </div>
+      <p class="delete-confirm-warning">
+        This permanently deletes your account, profile settings, saved rooms, and chat data from the database. This action cannot be undone.
+      </p>
+      <div class="account-field">
+        <label for="delete-confirm-input" class="account-label">
+          Type <strong>"Delete my account"</strong> to confirm
+        </label>
+        <input
+          type="text"
+          id="delete-confirm-input"
+          class="account-input delete-confirm-input"
+          placeholder="delete my account"
+          autocomplete="off"
+        />
+      </div>
+      <p id="delete-confirm-error" class="account-error-msg" role="alert"></p>
+      <div class="delete-confirm-footer">
+        <button type="button" id="delete-confirm-cancel-btn" class="account-cancel-btn">Cancel</button>
+        <button type="button" id="delete-confirm-submit-btn" class="delete-confirm-submit-btn" disabled>Permanently Delete</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- HELP & SUPPORT MODAL -->
+  <div id="help-modal" class="help-modal-overlay" aria-hidden="true">
+    <div class="help-modal-box" role="dialog" aria-modal="true" aria-labelledby="help-modal-title">
+      <div class="help-modal-header">
+        <h3 id="help-modal-title">Help &amp; Support</h3>
+        <button type="button" id="close-help-modal-btn" class="account-close-btn" title="Close" aria-label="Close">&times;</button>
+      </div>
+
+      <div class="help-modal-body">
+        <!-- Quick Guide -->
+        <section class="help-section">
+          <h4 class="help-section-title">Quick Guide</h4>
+          <ul class="help-guide-list">
+            <li>Click <strong>Create a Room</strong> or <strong>Join Rooms</strong> from the lobby with a 6-digit code to enter a private watch party.</li>
+            <li>Paste any YouTube, Vimeo, Dailymotion, Twitch, SoundCloud, Google Drive, or direct <code>.mp4</code>/<code>.webm</code> link into the top bar and press <strong>Enter</strong>.</li>
+            <li>Playback stays synced in real time across everyone in the room—use the chat box and bottom-right call controls to talk together.</li>
+          </ul>
+        </section>
+
+        <!-- Keyboard Shortcuts -->
+        <section class="help-section">
+          <h4 class="help-section-title">Keyboard Shortcuts</h4>
+          <div class="help-shortcuts-grid">
+            <div class="help-shortcut-item">
+              <kbd class="help-kbd">Enter</kbd>
+              <span>Send chat message or load pasted video link</span>
+            </div>
+            <div class="help-shortcut-item">
+              <kbd class="help-kbd">F</kbd>
+              <span>Toggle fullscreen theater mode in a room</span>
+            </div>
+            <div class="help-shortcut-item">
+              <kbd class="help-kbd">Esc</kbd>
+              <span>Close active modal or exit fullscreen view</span>
+            </div>
+            <div class="help-shortcut-item">
+              <kbd class="help-kbd">Space</kbd>
+              <span>Activate focused controls or toggle buttons</span>
+            </div>
+          </div>
+        </section>
+
+        <!-- Quick FAQ -->
+        <section class="help-section">
+          <h4 class="help-section-title">Quick FAQ</h4>
+          <div class="help-faq-list">
+            <div class="help-faq-item">
+              <button type="button" class="help-faq-trigger" aria-expanded="false">
+                <span>Video not syncing?</span>
+                <span class="help-faq-chevron" aria-hidden="true">+</span>
+              </button>
+              <div class="help-faq-panel" hidden>
+                <p>Ensure everyone has loaded the exact same link, pause briefly, or click the sync button on the player bar to snap playback timestamps back together.</p>
+              </div>
+            </div>
+
+            <div class="help-faq-item">
+              <button type="button" class="help-faq-trigger" aria-expanded="false">
+                <span>How to connect Spotify?</span>
+                <span class="help-faq-chevron" aria-hidden="true">+</span>
+              </button>
+              <div class="help-faq-panel" hidden>
+                <p>Open <strong>Settings &rarr; Connections</strong> and click <strong>Connect Spotify</strong> to display your live track on your profile and room cards.</p>
+              </div>
+            </div>
+
+            <div class="help-faq-item">
+              <button type="button" class="help-faq-trigger" aria-expanded="false">
+                <span>How to edit my profile?</span>
+                <span class="help-faq-chevron" aria-hidden="true">+</span>
+              </button>
+              <div class="help-faq-panel" hidden>
+                <p>Open <strong>Settings</strong> and click <strong>Edit Profile &#9998;</strong> at the top-left. Click any field on your card to edit in place, then hit <strong>Save</strong>.</p>
+              </div>
+            </div>
+          </div>
+        </section>
+
+        <!-- Report a Bug / Feedback -->
+        <section class="help-section help-section-last">
+          <h4 class="help-section-title">Report a Bug / Contact</h4>
+          <form id="help-feedback-form" class="help-feedback-form">
+            <textarea
+              id="help-feedback-input"
+              class="help-feedback-textarea"
+              rows="3"
+              maxlength="500"
+              placeholder="Share feedback, report a bug, or tell us what feels broken..."
+            ></textarea>
+            <div class="help-feedback-footer">
+              <span id="help-feedback-toast" class="help-feedback-toast" role="status" aria-live="polite"></span>
+              <button type="submit" id="help-feedback-submit-btn" class="help-feedback-submit-btn">Send Feedback</button>
+            </div>
+          </form>
+        </section>
+      </div>
+    </div>
+  </div>
+
+  <div id="jamming-global-toast" class="jamming-global-toast" role="status" aria-live="polite" hidden></div>
 
   <script src="/socket.io/socket.io.js"></script>
   <script src="js/darkmode.js"></script>

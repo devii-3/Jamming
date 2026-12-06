@@ -3,6 +3,10 @@
 
     notifBtns.forEach((btn) => {
         btn.addEventListener("click", (e) => {
+        if (e.target.closest(".notif-popup")) {
+            e.stopPropagation();
+            return;
+        }
         e.stopPropagation();
         const popup = btn.querySelector(".notif-popup");
         if (!popup) return;

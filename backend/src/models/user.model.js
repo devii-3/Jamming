@@ -46,6 +46,92 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: "img/dev.jpg",
     },
+    username: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    country: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    status: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    presence: {
+      type: String,
+      enum: ["online", "idle", "dnd", "invisible"],
+      default: "online",
+    },
+    website: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    favoriteGenre: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    bio: {
+      type: String,
+      default: "",
+      trim: true,
+      maxlength: 160,
+    },
+    pronouns: {
+      type: String,
+      default: "",
+      trim: true,
+      maxlength: 40,
+    },
+    mfaEnabled: {
+      type: Boolean,
+      default: false,
+    },
+    spotifyAccessToken: {
+      type: String,
+      default: "",
+    },
+    spotifyRefreshToken: {
+      type: String,
+      default: "",
+    },
+    spotifyTokenExpiresAt: {
+      type: Date,
+      default: null,
+    },
+    resetCodeHash: {
+      type: String,
+      default: "",
+    },
+    resetCodeExpires: {
+      type: Date,
+      default: null,
+    },
+    friends: {
+      type: [String],
+      default: [],
+    },
+    sentFriendRequests: {
+      type: [String],
+      default: [],
+    },
+    friendRequests: {
+      type: [
+        {
+          fromUserId: { type: String, required: true },
+          fullName: { type: String, default: "" },
+          username: { type: String, default: "" },
+          profilePic: { type: String, default: "img/dev.jpg" },
+          createdAt: { type: Date, default: Date.now },
+        },
+      ],
+      default: [],
+    },
   },
   { timestamps: true }
 );
