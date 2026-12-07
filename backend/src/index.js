@@ -28,7 +28,14 @@
         app.set("trust proxy", 1);
         const server = http.createServer(app);
         const io = new Server(server, {
-        cors: { origin: "*" },
+        cors: {
+            origin: true,
+            methods: ["GET", "POST"],
+            credentials: true,
+        },
+        transports: ["websocket", "polling"],
+        pingTimeout: 60000,
+        pingInterval: 25000,
         });
 
         const imagekit = new ImageKit({
@@ -353,7 +360,12 @@
         );
         }
 
-        app.use(cors());
+        app.use(
+        cors({
+            origin: true,
+            credentials: true,
+        })
+        );
         app.use(express.json({ limit: "2mb" }));
         app.use(express.urlencoded({ extended: true, limit: "2mb" }));
         app.use(passport.initialize());
@@ -1420,7 +1432,9 @@
             }
             }
 
-            res.json(room);
+            const roomObj = room.toObject ? room.toObject() : { ...room };
+            roomObj.playback = getEffectivePlayback(roomObj);
+            res.json(roomObj);
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
@@ -1441,6 +1455,51 @@
         });
 
         // --- REAL-TIME SOCKET.IO EVENTS ---
+        const roomSyncQueues = new Map();
+        const pendingDisconnectTimers = new Map();
+
+        function enqueueRoomSync(roomCode, task) {
+        const prev = roomSyncQueues.get(roomCode) || Promise.resolve();
+        const next = prev
+            .catch(() => {})
+            .then(task)
+            .finally(() => {
+            if (roomSyncQueues.get(roomCode) === next) {
+                roomSyncQueues.delete(roomCode);
+            }
+            });
+        roomSyncQueues.set(roomCode, next);
+        return next;
+        }
+
+        function getEffectivePlayback(room) {
+        const raw = room?.playback || {};
+        const now = Date.now();
+        const baseTime =
+            typeof raw.currentTime === "number" && Number.isFinite(raw.currentTime) && raw.currentTime >= 0
+            ? raw.currentTime
+            : 0;
+        const isPlaying = Boolean(raw.isPlaying);
+        const updatedAt = typeof raw.updatedAt === "number" ? raw.updatedAt : now;
+        const elapsed = isPlaying ? Math.max(0, (now - updatedAt) / 1000) : 0;
+        return {
+            isPlaying,
+            currentTime: baseTime + elapsed,
+            updatedAt: now,
+            serverTime: now,
+        };
+        }
+
+        function clearPendingDisconnect(roomCode, userId) {
+        if (!roomCode || !userId) return;
+        const key = `${roomCode}:${userId}`;
+        const timer = pendingDisconnectTimers.get(key);
+        if (timer) {
+            clearTimeout(timer);
+            pendingDisconnectTimers.delete(key);
+        }
+        }
+
         async function removeParticipantIfLastSocket(roomCode, user) {
         if (!roomCode || !user?.userId) return;
         const socketsInRoom = await io.in(roomCode).fetchSockets();
@@ -1638,6 +1697,9 @@
             const { roomCode, user, isMicMuted } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim()) return;
             const cleanCode = roomCode.trim();
+            if (user?.userId) {
+                clearPendingDisconnect(cleanCode, user.userId);
+            }
 
             let room = await Room.findOne({ roomCode: cleanCode });
             if (!room) {
@@ -1702,6 +1764,16 @@
                 user: activeCaller.data?.user || null,
                 });
             }
+
+            await enqueueRoomSync(cleanCode, async () => {
+                const latestRoom = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!latestRoom) return;
+                socket.emit("video-state", {
+                roomCode: cleanCode,
+                mediaUrl: latestRoom.mediaUrl || "",
+                playback: getEffectivePlayback(latestRoom),
+                });
+            });
             } catch (err) {
             console.error("join-room error:", err.message);
             }
@@ -1752,8 +1824,7 @@
             socket.to(roomCode.trim()).emit("user-stop-typing");
         });
 
-        socket.on("sync-video", async (payload = {}) => {
-            try {
+        socket.on("sync-video", (payload = {}) => {
             const { roomCode, action, url, currentTime } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim()) return;
             const cleanCode = roomCode.trim();
@@ -1761,32 +1832,73 @@
                 ? currentTime
                 : undefined;
 
-            const updateFields = { "playback.updatedAt": Date.now() };
-            if (action === "load" && typeof url === "string" && url.trim()) {
+            enqueueRoomSync(cleanCode, async () => {
+            try {
+                const now = Date.now();
+                const updateFields = { "playback.updatedAt": now };
+                let nextIsPlaying;
+
+                if (action === "load" && typeof url === "string" && url.trim()) {
                 updateFields.mediaUrl = url.trim();
                 updateFields["playback.isPlaying"] = false;
                 updateFields["playback.currentTime"] = 0;
-            } else if (action === "play") {
+                nextIsPlaying = false;
+                } else if (action === "play") {
                 updateFields["playback.isPlaying"] = true;
                 if (validTime !== undefined) updateFields["playback.currentTime"] = validTime;
-            } else if (action === "pause") {
+                nextIsPlaying = true;
+                } else if (action === "pause") {
                 updateFields["playback.isPlaying"] = false;
                 if (validTime !== undefined) updateFields["playback.currentTime"] = validTime;
-            } else if (action === "seek" && validTime !== undefined) {
+                nextIsPlaying = false;
+                } else if (action === "seek" && validTime !== undefined) {
                 updateFields["playback.currentTime"] = validTime;
-            } else {
+                } else {
                 return;
-            }
+                }
 
-            await Room.findOneAndUpdate({ roomCode: cleanCode }, { $set: updateFields });
-            socket.to(cleanCode).emit("video-synced", {
+                const updatedRoom = await Room.findOneAndUpdate(
+                { roomCode: cleanCode },
+                { $set: updateFields },
+                { returnDocument: "after" }
+                );
+                if (!updatedRoom) return;
+
+                socket.to(cleanCode).emit("video-synced", {
                 action,
                 url: typeof url === "string" ? url.trim() : url,
-                currentTime: validTime,
-            });
+                currentTime: action === "load" ? 0 : validTime,
+                isPlaying: typeof nextIsPlaying === "boolean"
+                    ? nextIsPlaying
+                    : Boolean(updatedRoom.playback?.isPlaying),
+                updatedAt: now,
+                serverTime: now,
+                });
             } catch (err) {
-            console.error("sync-video error:", err.message);
+                console.error("sync-video error:", err.message);
             }
+            });
+        });
+
+        socket.on("request-video-sync", (payload = {}) => {
+            const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode : socket.data?.roomCode;
+            const cleanCode = typeof rawCode === "string" ? rawCode.trim() : "";
+            if (!cleanCode) return;
+
+            enqueueRoomSync(cleanCode, async () => {
+            try {
+                const room = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!room) return;
+                socket.emit("video-state", {
+                roomCode: cleanCode,
+                mediaUrl: room.mediaUrl || "",
+                playback: getEffectivePlayback(room),
+                forceSeek: true,
+                });
+            } catch (err) {
+                console.error("request-video-sync error:", err.message);
+            }
+            });
         });
 
         const getAuthorizedRoomCode = (payload) => {
@@ -1880,6 +1992,7 @@
             const { roomCode, user } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim() || !user?.userId) return;
             const cleanCode = roomCode.trim();
+            clearPendingDisconnect(cleanCode, user.userId);
             socket.to(cleanCode).emit("user-stop-typing");
             socket.data.inCall = false;
             socket.to(cleanCode).emit("webrtc-call-end", {
@@ -1901,12 +2014,30 @@
             if (roomCode && user?.userId) {
                 socket.to(roomCode).emit("user-stop-typing");
                 socket.data.inCall = false;
-                socket.to(roomCode).emit("webrtc-call-end", {
-                from: user.userId,
-                fromSocketId: socket.id,
-                reason: "left",
-                });
-                await removeParticipantIfLastSocket(roomCode, user);
+                socket.data.roomCode = null;
+
+                const key = `${roomCode}:${user.userId}`;
+                clearPendingDisconnect(roomCode, user.userId);
+                const timer = setTimeout(async () => {
+                pendingDisconnectTimers.delete(key);
+                try {
+                    const socketsInRoom = await io.in(roomCode).fetchSockets();
+                    const stillConnected = socketsInRoom.some(
+                    (s) => s.data?.user?.userId === user.userId
+                    );
+                    if (stillConnected) return;
+
+                    io.to(roomCode).emit("webrtc-call-end", {
+                    from: user.userId,
+                    fromSocketId: socket.id,
+                    reason: "left",
+                    });
+                    await removeParticipantIfLastSocket(roomCode, user);
+                } catch (err) {
+                    console.error("delayed disconnect cleanup error:", err.message);
+                }
+                }, 5000);
+                pendingDisconnectTimers.set(key, timer);
             }
             } catch (err) {
             console.error("disconnect error:", err.message);

@@ -1,5 +1,8 @@
 window.addEventListener("DOMContentLoaded", () => {
-  const socket = io();
+  const socket = io(window.location.origin, {
+    transports: ["websocket", "polling"],
+    withCredentials: true,
+  });
 
   let currentUser = null;
   let activeRoomCode = null;
@@ -11,22 +14,83 @@ window.addEventListener("DOMContentLoaded", () => {
   // Player state
   let activePlatform = null;
   let activePlayer = null;
+  let currentMediaUrl = "";
   let ytPlayerReady = false;
+  let vimeoPlayerReady = false;
+  let scPlayerReady = false;
+  let htmlVideoReady = false;
   let playerPollTimer = null;
   let isRemoteSync = false;
   let remoteSyncTimer = null;
   let mediaLoadSeq = 0;
   let pendingSyncState = null;
+  let pendingRemoteEcho = null;
+  let shouldStayPausedUntil = 0;
+  let wantRemotePlaying = false;
+  let autoplayFallbackTimer = null;
+  let autoplayUnmuteBound = false;
+  let wasMutedForAutoplay = false;
   let isDraggingTimeline = false;
   let lastKnownDuration = 0;
+  let lastPolledYouTubeTime = null;
+  let lastKnownScPosSec = null;
   const renderedMessageIds = new Set();
 
-  function suppressRemoteSync(ms = 1200) {
+  function suppressRemoteSync(ms = 1500) {
     isRemoteSync = true;
     clearTimeout(remoteSyncTimer);
     remoteSyncTimer = setTimeout(() => {
       isRemoteSync = false;
     }, ms);
+  }
+
+  function recordRemoteExpectation(action, currentTime) {
+    if (!pendingRemoteEcho || performance.now() > pendingRemoteEcho.expiresAt) {
+      pendingRemoteEcho = {
+        actions: new Set(),
+        targetTime: undefined,
+        expiresAt: performance.now() + 5000,
+      };
+    }
+    pendingRemoteEcho.actions.add(action);
+    if (typeof currentTime === "number" && Number.isFinite(currentTime)) {
+      pendingRemoteEcho.targetTime = currentTime;
+    }
+    pendingRemoteEcho.expiresAt = performance.now() + 5000;
+  }
+
+  function consumeRemoteExpectation(action, currentTime) {
+    if (!pendingRemoteEcho) return false;
+    if (performance.now() > pendingRemoteEcho.expiresAt) {
+      pendingRemoteEcho = null;
+      return false;
+    }
+    if (!pendingRemoteEcho.actions.has(action)) {
+      pendingRemoteEcho = null;
+      return false;
+    }
+    if (
+      action === "seek" &&
+      typeof currentTime === "number" &&
+      typeof pendingRemoteEcho.targetTime === "number" &&
+      Math.abs(currentTime - pendingRemoteEcho.targetTime) > 3
+    ) {
+      return false;
+    }
+    pendingRemoteEcho.actions.delete(action);
+    if (pendingRemoteEcho.actions.size === 0) {
+      pendingRemoteEcho = null;
+    }
+    return true;
+  }
+
+  function clearRemoteSyncLocks() {
+    isRemoteSync = false;
+    clearTimeout(remoteSyncTimer);
+    pendingRemoteEcho = null;
+    shouldStayPausedUntil = 0;
+    wantRemotePlaying = false;
+    clearTimeout(autoplayFallbackTimer);
   }
 
   // --- DOM ELEMENTS: AUTH ---
@@ -1007,6 +1071,7 @@ window.addEventListener("DOMContentLoaded", () => {
     partnerProfileData = null;
     mediaLoadSeq++;
     pendingSyncState = null;
+    currentMediaUrl = "";
     clearTimeout(typingTimeout);
     clearTimeout(copyRoomCodeTimer);
     destroyActivePlayer();
@@ -3613,6 +3678,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (searchInput) searchInput.value = "";
     renderedMessageIds.clear();
     pendingSyncState = null;
+    currentMediaUrl = "";
     clearReplyTarget();
     destroyActivePlayer();
 
@@ -3636,13 +3702,11 @@ window.addEventListener("DOMContentLoaded", () => {
     });
 
     if (room.mediaUrl) {
-      if (searchInput) searchInput.value = room.mediaUrl;
-      let playbackState = room.playback ? { ...room.playback } : null;
-      if (playbackState?.isPlaying && playbackState.updatedAt) {
-        const elapsed = Math.max(0, (Date.now() - playbackState.updatedAt) / 1000);
-        playbackState.currentTime = (playbackState.currentTime || 0) + elapsed;
-      }
-      loadMediaEmbed(room.mediaUrl, false, playbackState);
+      const cleanMediaUrl = String(room.mediaUrl).trim();
+      currentMediaUrl = cleanMediaUrl;
+      if (searchInput) searchInput.value = cleanMediaUrl;
+      const playbackState = room.playback ? makePlaybackSnapshot(room.playback) : null;
+      loadMediaEmbed(cleanMediaUrl, false, playbackState);
     }
   }
 
@@ -4301,13 +4365,13 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!/^https?:\/\//i.test(url)) url = `https://${url}`;
 
     const ytMatch = url.match(
-      /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/|v\/)|youtu\.be\/)([a-zA-Z0-9_-]{11})/
+      /(?:youtube\.com\/(?:watch\?(?:.*&)?v=|embed\/|shorts\/|live\/|v\/)|youtube-nocookie\.com\/embed\/|youtu\.be\/)([a-zA-Z0-9_-]{11})/
     );
     if (ytMatch) {
       return {
         platform: "YOUTUBE",
         id: ytMatch[1],
-        embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}?enablejsapi=1&autoplay=1&rel=0`,
+        embedUrl: `https://www.youtube.com/embed/${ytMatch[1]}?enablejsapi=1&origin=${encodeURIComponent(window.location.origin)}&autoplay=1&rel=0`,
         url,
       };
     }
@@ -4378,7 +4442,7 @@ window.addEventListener("DOMContentLoaded", () => {
     return { platform: "RESOLVE", url };
   }
 
-  function waitForYouTubePlayer(timeoutMs = 4000) {
+  function waitForYouTubePlayer(timeoutMs = 10000) {
     if (window.YT?.Player) return Promise.resolve(true);
     return new Promise((resolve) => {
       const deadline = Date.now() + timeoutMs;
@@ -4392,6 +4456,12 @@ window.addEventListener("DOMContentLoaded", () => {
         resolve(ok);
       };
 
+      if (typeof window.YT?.ready === "function") {
+        try {
+          window.YT.ready(() => finish(Boolean(window.YT?.Player)));
+        } catch (_) {}
+      }
+
       window.onYouTubeIframeAPIReady = () => {
         if (typeof prevReady === "function") {
           try { prevReady(); } catch (_) {}
@@ -4404,6 +4474,156 @@ window.addEventListener("DOMContentLoaded", () => {
         else if (Date.now() >= deadline) finish(false);
       }, 100);
     });
+  }
+
+  function makePlaybackSnapshot(raw = {}) {
+    const isPlaying = typeof raw?.isPlaying === "boolean" ? raw.isPlaying : undefined;
+    let currentTime =
+      typeof raw?.currentTime === "number" && Number.isFinite(raw.currentTime) && raw.currentTime >= 0
+        ? raw.currentTime
+        : undefined;
+    if (isPlaying === true && typeof currentTime === "number") {
+      if (typeof raw?.serverTime === "number" && typeof raw?.updatedAt === "number") {
+        currentTime += Math.max(0, (raw.serverTime - raw.updatedAt) / 1000);
+      } else if (typeof raw?.updatedAt === "number" && !("serverTime" in raw)) {
+        currentTime += Math.max(0, (Date.now() - raw.updatedAt) / 1000);
+      }
+    }
+    return {
+      isPlaying,
+      currentTime,
+      receivedAtPerf: performance.now(),
+    };
+  }
+
+  function getLiveSnapshotTime(snap) {
+    if (!snap || typeof snap.currentTime !== "number" || !Number.isFinite(snap.currentTime)) {
+      return undefined;
+    }
+    if (snap.isPlaying === true && typeof snap.receivedAtPerf === "number") {
+      return snap.currentTime + Math.max(0, (performance.now() - snap.receivedAtPerf) / 1000);
+    }
+    return snap.currentTime;
+  }
+
+  function updatePendingSyncState(action, currentTime) {
+    const prevTime = getLiveSnapshotTime(pendingSyncState);
+    const nextPlaying =
+      action === "play"
+        ? true
+        : action === "pause"
+        ? false
+        : pendingSyncState?.isPlaying;
+    const nextTime =
+      typeof currentTime === "number" && Number.isFinite(currentTime) && currentTime >= 0
+        ? currentTime
+        : prevTime;
+    pendingSyncState = {
+      isPlaying: nextPlaying,
+      currentTime: nextTime,
+      receivedAtPerf: performance.now(),
+    };
+  }
+
+  function isActivePlayerReady() {
+    if (!activePlayer) return false;
+    if (activePlatform === "YOUTUBE") return ytPlayerReady;
+    if (activePlatform === "VIMEO") return vimeoPlayerReady;
+    if (activePlatform === "SOUNDCLOUD") return scPlayerReady;
+    if (activePlayer instanceof HTMLVideoElement) return htmlVideoReady || activePlayer.readyState >= 1;
+    return true;
+  }
+
+  function bindAutoplayUnmuteOnInteraction() {
+    if (autoplayUnmuteBound) return;
+    autoplayUnmuteBound = true;
+    const unmute = () => {
+      autoplayUnmuteBound = false;
+      if (!wasMutedForAutoplay || !activePlayer) return;
+      wasMutedForAutoplay = false;
+      try {
+        if (activePlatform === "YOUTUBE" && ytPlayerReady && activePlayer.isMuted?.()) {
+          activePlayer.unMute?.();
+        } else if (activePlatform === "VIMEO" && vimeoPlayerReady) {
+          activePlayer.getMuted?.().then((m) => {
+            if (m) activePlayer.setMuted?.(false).catch(() => {});
+          }).catch(() => {});
+        } else if (activePlayer instanceof HTMLVideoElement && activePlayer.muted) {
+          activePlayer.muted = false;
+        }
+      } catch (_) {}
+    };
+    document.addEventListener("pointerdown", unmute, { once: true });
+    document.addEventListener("keydown", unmute, { once: true });
+  }
+
+  function scheduleYouTubeAutoplayFallback(seq) {
+    clearTimeout(autoplayFallbackTimer);
+    autoplayFallbackTimer = setTimeout(() => {
+      if (
+        seq !== mediaLoadSeq ||
+        !wantRemotePlaying ||
+        activePlatform !== "YOUTUBE" ||
+        !ytPlayerReady ||
+        !activePlayer ||
+        typeof activePlayer.getPlayerState !== "function"
+      ) {
+        return;
+      }
+      const st = activePlayer.getPlayerState();
+      if (
+        st !== YT.PlayerState.PLAYING &&
+        st !== YT.PlayerState.BUFFERING &&
+        !activePlayer.isMuted?.()
+      ) {
+        wasMutedForAutoplay = true;
+        suppressRemoteSync(1200);
+        recordRemoteExpectation("play");
+        activePlayer.mute?.();
+        activePlayer.playVideo?.();
+        showGlobalToast("Autoplay muted by browser — click anywhere to unmute", 4000);
+        bindAutoplayUnmuteOnInteraction();
+      }
+    }, 1200);
+  }
+
+  async function safePlayHtmlVideo(video, seq) {
+    if (!video) return;
+    try {
+      await video.play();
+    } catch (err) {
+      if (seq !== mediaLoadSeq || activePlayer !== video) return;
+      if (err?.name === "NotAllowedError" && !video.muted) {
+        wasMutedForAutoplay = true;
+        video.muted = true;
+        try {
+          await video.play();
+          showGlobalToast("Autoplay muted by browser — click anywhere to unmute", 4000);
+          bindAutoplayUnmuteOnInteraction();
+        } catch (_) {}
+      }
+    }
+  }
+
+  async function safePlayVimeo(vimeo, seq) {
+    if (!vimeo) return;
+    try {
+      await vimeo.play();
+    } catch (err) {
+      if (seq !== mediaLoadSeq || activePlayer !== vimeo) return;
+      if (err?.name === "NotAllowedError") {
+        try {
+          const alreadyMuted = await vimeo.getMuted().catch(() => false);
+          if (!alreadyMuted) {
+            wasMutedForAutoplay = true;
+            await vimeo.setMuted(true);
+            await vimeo.play();
+            showGlobalToast("Autoplay muted by browser — click anywhere to unmute", 4000);
+            bindAutoplayUnmuteOnInteraction();
+          }
+        } catch (_) {}
+      }
+    }
   }
 
   function formatSeconds(sec) {
@@ -4422,6 +4642,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function emitSync(action, currentTime) {
+    if (consumeRemoteExpectation(action, currentTime)) return;
     if (isRemoteSync || !activeRoomCode) return;
     const safeTime = Number.isFinite(currentTime) && currentTime >= 0 ? currentTime : undefined;
     socket.emit("sync-video", { roomCode: activeRoomCode, action, currentTime: safeTime });
@@ -4429,8 +4650,15 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function teardownCurrentPlayer() {
     clearInterval(playerPollTimer);
+    clearRemoteSyncLocks();
     ytPlayerReady = false;
+    vimeoPlayerReady = false;
+    scPlayerReady = false;
+    htmlVideoReady = false;
+    wasMutedForAutoplay = false;
     lastKnownDuration = 0;
+    lastPolledYouTubeTime = null;
+    lastKnownScPosSec = null;
     if (activePlatform === "YOUTUBE" && activePlayer?.destroy) {
       try { activePlayer.destroy(); } catch (_) {}
     }
@@ -4471,6 +4699,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function destroyActivePlayer() {
     teardownCurrentPlayer();
+    currentMediaUrl = "";
     if (videoStage) {
       videoStage.innerHTML = `<p class="video-placeholder">Paste any video or stream link above & press Enter</p>`;
     }
@@ -4480,56 +4709,157 @@ window.addEventListener("DOMContentLoaded", () => {
     if (timelineSlider) timelineSlider.value = 0;
   }
 
-  async function applyRemoteSync({ action, currentTime }) {
-    if (!activePlayer) return;
-    suppressRemoteSync(1200);
+  async function applyRemoteSync({ action, currentTime, seekThreshold }) {
+    if (!activePlayer || !isActivePlayerReady()) {
+      if (action === "play" || action === "pause" || action === "seek") {
+        updatePendingSyncState(action, currentTime);
+      }
+      return;
+    }
+
+    const seq = mediaLoadSeq;
+    const defaultThreshold = action === "play" ? 1 : action === "seek" ? 0.5 : 0.35;
+    const threshold = typeof seekThreshold === "number" ? seekThreshold : defaultThreshold;
+    suppressRemoteSync(1500);
 
     try {
       if (activePlatform === "YOUTUBE") {
-        if (!ytPlayerReady) {
-          pendingSyncState = {
-            currentTime: typeof currentTime === "number" ? currentTime : pendingSyncState?.currentTime,
-            isPlaying: action === "play" ? true : action === "pause" ? false : pendingSyncState?.isPlaying,
-          };
-          return;
-        }
-        if (typeof currentTime === "number" && typeof activePlayer.getCurrentTime === "function") {
-          if (Math.abs(activePlayer.getCurrentTime() - currentTime) > 1) {
+        const cur = typeof activePlayer.getCurrentTime === "function" ? activePlayer.getCurrentTime() : null;
+        const playerState =
+          typeof activePlayer.getPlayerState === "function" ? activePlayer.getPlayerState() : null;
+        const needSeek =
+          typeof currentTime === "number" && (cur === null || Math.abs(cur - currentTime) > threshold);
+
+        if (action === "play") {
+          wantRemotePlaying = true;
+          shouldStayPausedUntil = 0;
+          if (needSeek) {
+            recordRemoteExpectation("seek", currentTime);
+            lastPolledYouTubeTime = currentTime;
             activePlayer.seekTo(currentTime, true);
           }
-        }
-        if (action === "play" && typeof activePlayer.playVideo === "function") activePlayer.playVideo();
-        if (action === "pause" && typeof activePlayer.pauseVideo === "function") activePlayer.pauseVideo();
-      } else if (activePlatform === "VIMEO") {
-        if (typeof currentTime === "number") {
-          const cur = await activePlayer.getCurrentTime().catch(() => null);
-          if (cur === null || Math.abs(cur - currentTime) > 0.75) {
-            await activePlayer.setCurrentTime(currentTime).catch(() => {});
+          if (needSeek || playerState !== YT.PlayerState.PLAYING) {
+            recordRemoteExpectation("play", currentTime);
+          }
+          if (typeof activePlayer.playVideo === "function") activePlayer.playVideo();
+          setPlayPauseIcon(true);
+          scheduleYouTubeAutoplayFallback(seq);
+        } else if (action === "pause") {
+          wantRemotePlaying = false;
+          clearTimeout(autoplayFallbackTimer);
+          shouldStayPausedUntil = performance.now() + 2000;
+          if (needSeek) {
+            recordRemoteExpectation("seek", currentTime);
+            lastPolledYouTubeTime = currentTime;
+            activePlayer.seekTo(currentTime, true);
+          }
+          if (needSeek || playerState !== YT.PlayerState.PAUSED) {
+            recordRemoteExpectation("pause", currentTime);
+          }
+          if (typeof activePlayer.pauseVideo === "function") activePlayer.pauseVideo();
+          setPlayPauseIcon(false);
+        } else if (action === "seek" && needSeek) {
+          const wasPlaying = playerState === YT.PlayerState.PLAYING;
+          if (!wasPlaying) {
+            shouldStayPausedUntil = performance.now() + 2000;
+          }
+          recordRemoteExpectation("seek", currentTime);
+          if (wasPlaying) recordRemoteExpectation("play", currentTime);
+          lastPolledYouTubeTime = currentTime;
+          activePlayer.seekTo(currentTime, true);
+          if (!wasPlaying && typeof activePlayer.pauseVideo === "function") {
+            activePlayer.pauseVideo();
           }
         }
-        if (action === "play") await activePlayer.play().catch(() => {});
-        if (action === "pause") await activePlayer.pause().catch(() => {});
+      } else if (activePlatform === "VIMEO") {
+        const cur = typeof currentTime === "number" ? await activePlayer.getCurrentTime().catch(() => null) : null;
+        const needSeek =
+          typeof currentTime === "number" && (cur === null || Math.abs(cur - currentTime) > threshold);
+        if (needSeek) {
+          recordRemoteExpectation("seek", currentTime);
+          await activePlayer.setCurrentTime(currentTime).catch(() => {});
+        }
+        if (action === "play") {
+          wantRemotePlaying = true;
+          const paused = await activePlayer.getPaused().catch(() => true);
+          if (needSeek || paused) recordRemoteExpectation("play", currentTime);
+          await safePlayVimeo(activePlayer, seq);
+          setPlayPauseIcon(true);
+        } else if (action === "pause") {
+          wantRemotePlaying = false;
+          const paused = await activePlayer.getPaused().catch(() => false);
+          if (needSeek || !paused) recordRemoteExpectation("pause", currentTime);
+          await activePlayer.pause().catch(() => {});
+          setPlayPauseIcon(false);
+        }
       } else if (activePlatform === "SOUNDCLOUD") {
-        if (typeof currentTime === "number") activePlayer.seekTo(currentTime * 1000);
-        if (action === "play") activePlayer.play();
-        if (action === "pause") activePlayer.pause();
+        const needSeek =
+          typeof currentTime === "number" &&
+          (lastKnownScPosSec === null || Math.abs(lastKnownScPosSec - currentTime) > threshold);
+        if (needSeek) {
+          recordRemoteExpectation("seek", currentTime);
+          lastKnownScPosSec = currentTime;
+          activePlayer.seekTo(currentTime * 1000);
+        }
+        if (action === "play") {
+          wantRemotePlaying = true;
+          recordRemoteExpectation("play", currentTime);
+          activePlayer.play();
+          setPlayPauseIcon(true);
+        } else if (action === "pause") {
+          wantRemotePlaying = false;
+          recordRemoteExpectation("pause", currentTime);
+          activePlayer.pause();
+          setPlayPauseIcon(false);
+        }
       } else if (activePlayer instanceof HTMLVideoElement) {
-        if (typeof currentTime === "number" && Math.abs(activePlayer.currentTime - currentTime) > 0.75) {
+        const needSeek =
+          typeof currentTime === "number" && Math.abs(activePlayer.currentTime - currentTime) > threshold;
+        if (needSeek) {
+          recordRemoteExpectation("seek", currentTime);
           activePlayer.currentTime = currentTime;
         }
-        if (action === "play") activePlayer.play().catch(() => {});
-        if (action === "pause") activePlayer.pause();
+        if (action === "play") {
+          wantRemotePlaying = true;
+          if (needSeek || activePlayer.paused) recordRemoteExpectation("play", currentTime);
+          setPlayPauseIcon(true);
+          await safePlayHtmlVideo(activePlayer, seq);
+        } else if (action === "pause") {
+          wantRemotePlaying = false;
+          if (needSeek || !activePlayer.paused) recordRemoteExpectation("pause", currentTime);
+          activePlayer.pause();
+          setPlayPauseIcon(false);
+        }
       }
     } catch (_) {}
+  }
+
+  async function syncPlayerToSnapshot(snap, { forceSeek = false } = {}) {
+    if (!snap) return;
+    const liveTime = getLiveSnapshotTime(snap);
+    const targetAction =
+      snap.isPlaying === true ? "play" : snap.isPlaying === false ? "pause" : "seek";
+    const seekThreshold = forceSeek ? 0.35 : targetAction === "play" ? 1.25 : 0.35;
+    await applyRemoteSync({ action: targetAction, currentTime: liveTime, seekThreshold });
   }
 
   async function loadMediaEmbed(rawUrl, broadcast = true, playbackState = null) {
     let parsed = parseMediaUrl(rawUrl);
     if (!parsed || !videoStage) return;
 
+    const cleanRawUrl = String(rawUrl || "").trim();
+    currentMediaUrl = cleanRawUrl;
     const seq = ++mediaLoadSeq;
     pendingSyncState = playbackState ? { ...playbackState } : null;
     teardownCurrentPlayer();
+
+    if (broadcast && activeRoomCode && cleanRawUrl) {
+      socket.emit("sync-video", {
+        roomCode: activeRoomCode,
+        action: "load",
+        url: cleanRawUrl,
+      });
+    }
 
     // Resolve arbitrary links via backend API
     if (parsed.platform === "RESOLVE") {
@@ -4585,36 +4915,93 @@ window.addEventListener("DOMContentLoaded", () => {
         width: "100%",
         height: "100%",
         videoId: parsed.id,
-        playerVars: { autoplay: shouldAutoPlay ? 1 : 0, rel: 0 },
+        playerVars: {
+          autoplay: shouldAutoPlay ? 1 : 0,
+          enablejsapi: 1,
+          origin: window.location.origin,
+          rel: 0,
+          playsinline: 1,
+        },
         events: {
           onReady: (e) => {
-            if (seq !== mediaLoadSeq) return;
+            if (seq !== mediaLoadSeq || activePlayer !== e.target) return;
             ytPlayerReady = true;
             const stateToApply = pendingSyncState || initialState;
             pendingSyncState = null;
 
             if (stateToApply) {
-              suppressRemoteSync(1200);
-              if (typeof stateToApply.currentTime === "number" && stateToApply.currentTime > 0) {
-                e.target.seekTo(stateToApply.currentTime, true);
-              }
+              const liveTime = getLiveSnapshotTime(stateToApply);
+              suppressRemoteSync(1800);
               if (stateToApply.isPlaying === false) {
+                wantRemotePlaying = false;
+                shouldStayPausedUntil = performance.now() + 2000;
+                if (typeof liveTime === "number" && liveTime > 0) {
+                  recordRemoteExpectation("seek", liveTime);
+                  lastPolledYouTubeTime = liveTime;
+                  e.target.seekTo(liveTime, true);
+                }
+                recordRemoteExpectation("pause", liveTime);
                 e.target.pauseVideo();
                 setPlayPauseIcon(false);
               } else if (stateToApply.isPlaying === true) {
+                wantRemotePlaying = true;
+                shouldStayPausedUntil = 0;
+                if (typeof liveTime === "number" && liveTime > 0) {
+                  recordRemoteExpectation("seek", liveTime);
+                  lastPolledYouTubeTime = liveTime;
+                  e.target.seekTo(liveTime, true);
+                }
+                recordRemoteExpectation("play", liveTime);
                 e.target.playVideo();
                 setPlayPauseIcon(true);
+                scheduleYouTubeAutoplayFallback(seq);
+              } else if (typeof liveTime === "number" && liveTime > 0) {
+                recordRemoteExpectation("seek", liveTime);
+                lastPolledYouTubeTime = liveTime;
+                e.target.seekTo(liveTime, true);
               }
+            } else if (!broadcast) {
+              suppressRemoteSync(2500);
+              recordRemoteExpectation("play", 0);
+              wantRemotePlaying = true;
+              scheduleYouTubeAutoplayFallback(seq);
             }
 
             playerPollTimer = setInterval(() => {
-              if (!activePlayer || typeof activePlayer.getCurrentTime !== "function") return;
-              updateTimelineUI(activePlayer.getCurrentTime(), activePlayer.getDuration());
+              if (
+                seq !== mediaLoadSeq ||
+                !activePlayer ||
+                typeof activePlayer.getCurrentTime !== "function"
+              ) {
+                return;
+              }
+              const cur = activePlayer.getCurrentTime();
+              const dur = activePlayer.getDuration();
+              updateTimelineUI(cur, dur);
+              if (
+                !isRemoteSync &&
+                activePlayer.getPlayerState?.() === YT.PlayerState.PAUSED &&
+                typeof lastPolledYouTubeTime === "number" &&
+                Math.abs(cur - lastPolledYouTubeTime) > 1.5
+              ) {
+                emitSync("seek", cur);
+              }
+              lastPolledYouTubeTime = cur;
             }, 500);
           },
           onStateChange: (e) => {
+            if (seq !== mediaLoadSeq || activePlayer !== e.target) return;
             const t = typeof e.target.getCurrentTime === "function" ? e.target.getCurrentTime() : 0;
+            lastPolledYouTubeTime = t;
             if (e.data === YT.PlayerState.PLAYING) {
+              clearTimeout(autoplayFallbackTimer);
+              if (performance.now() < shouldStayPausedUntil) {
+                suppressRemoteSync(1000);
+                recordRemoteExpectation("pause", t);
+                e.target.pauseVideo?.();
+                setPlayPauseIcon(false);
+                return;
+              }
               setPlayPauseIcon(true);
               emitSync("play", t);
             } else if (e.data === YT.PlayerState.PAUSED) {
@@ -4635,28 +5022,55 @@ window.addEventListener("DOMContentLoaded", () => {
 
       const vimeo = new Vimeo.Player(iframe);
       activePlayer = vimeo;
-      const stateToApply = pendingSyncState || initialState;
-      pendingSyncState = null;
-      if (stateToApply) {
-        suppressRemoteSync(1200);
-        if (typeof stateToApply.currentTime === "number" && stateToApply.currentTime > 0) {
-          vimeo.setCurrentTime(stateToApply.currentTime).catch(() => {});
+      vimeo.ready().then(async () => {
+        if (seq !== mediaLoadSeq || activePlayer !== vimeo) return;
+        vimeoPlayerReady = true;
+        const stateToApply = pendingSyncState || initialState;
+        pendingSyncState = null;
+
+        if (stateToApply) {
+          const liveTime = getLiveSnapshotTime(stateToApply);
+          suppressRemoteSync(1800);
+          if (typeof liveTime === "number" && liveTime > 0) {
+            recordRemoteExpectation("seek", liveTime);
+            await vimeo.setCurrentTime(liveTime).catch(() => {});
+          }
+          if (stateToApply.isPlaying === false) {
+            wantRemotePlaying = false;
+            recordRemoteExpectation("pause", liveTime);
+            await vimeo.pause().catch(() => {});
+            setPlayPauseIcon(false);
+          } else if (stateToApply.isPlaying === true) {
+            wantRemotePlaying = true;
+            recordRemoteExpectation("play", liveTime);
+            await safePlayVimeo(vimeo, seq);
+            setPlayPauseIcon(true);
+          }
+        } else if (!broadcast) {
+          suppressRemoteSync(2500);
+          recordRemoteExpectation("play", 0);
+          wantRemotePlaying = true;
         }
-        if (stateToApply.isPlaying === false) {
-          vimeo.pause().catch(() => {});
-          setPlayPauseIcon(false);
-        }
-      }
+      }).catch(() => {});
+
       vimeo.on("play", async () => {
+        if (seq !== mediaLoadSeq || activePlayer !== vimeo) return;
         setPlayPauseIcon(true);
-        emitSync("play", await vimeo.getCurrentTime());
+        emitSync("play", await vimeo.getCurrentTime().catch(() => 0));
       });
       vimeo.on("pause", async () => {
+        if (seq !== mediaLoadSeq || activePlayer !== vimeo) return;
         setPlayPauseIcon(false);
-        emitSync("pause", await vimeo.getCurrentTime());
+        emitSync("pause", await vimeo.getCurrentTime().catch(() => 0));
       });
-      vimeo.on("seeked", (d) => emitSync("seek", d.seconds));
-      vimeo.on("timeupdate", (d) => updateTimelineUI(d.seconds, d.duration));
+      vimeo.on("seeked", (d) => {
+        if (seq !== mediaLoadSeq || activePlayer !== vimeo) return;
+        emitSync("seek", d.seconds);
+      });
+      vimeo.on("timeupdate", (d) => {
+        if (seq !== mediaLoadSeq || activePlayer !== vimeo) return;
+        updateTimelineUI(d.seconds, d.duration);
+      });
     } else if (parsed.platform === "SOUNDCLOUD" && window.SC?.Widget) {
       const iframe = document.createElement("iframe");
       iframe.src = `https://w.soundcloud.com/player/?url=${encodeURIComponent(parsed.url)}&auto_play=${shouldAutoPlay ? "true" : "false"}`;
@@ -4669,35 +5083,63 @@ window.addEventListener("DOMContentLoaded", () => {
       const sc = SC.Widget(iframe);
       activePlayer = sc;
       sc.bind(SC.Widget.Events.READY, () => {
+        if (seq !== mediaLoadSeq || activePlayer !== sc) return;
+        scPlayerReady = true;
         const stateToApply = pendingSyncState || initialState;
         pendingSyncState = null;
         sc.getDuration((dur) => {
           if (dur > 0) lastKnownDuration = dur / 1000;
         });
         if (stateToApply) {
-          suppressRemoteSync(1200);
-          if (typeof stateToApply.currentTime === "number" && stateToApply.currentTime > 0) {
-            sc.seekTo(stateToApply.currentTime * 1000);
+          const liveTime = getLiveSnapshotTime(stateToApply);
+          suppressRemoteSync(1800);
+          if (typeof liveTime === "number" && liveTime > 0) {
+            recordRemoteExpectation("seek", liveTime);
+            lastKnownScPosSec = liveTime;
+            sc.seekTo(liveTime * 1000);
           }
           if (stateToApply.isPlaying === false) {
+            wantRemotePlaying = false;
+            recordRemoteExpectation("pause", liveTime);
             sc.pause();
             setPlayPauseIcon(false);
+          } else if (stateToApply.isPlaying === true) {
+            wantRemotePlaying = true;
+            recordRemoteExpectation("play", liveTime);
+            sc.play();
+            setPlayPauseIcon(true);
           }
+        } else if (!broadcast) {
+          suppressRemoteSync(2500);
+          recordRemoteExpectation("play", 0);
+          wantRemotePlaying = true;
         }
       });
       sc.bind(SC.Widget.Events.PLAY, () => {
+        if (seq !== mediaLoadSeq || activePlayer !== sc) return;
         setPlayPauseIcon(true);
-        sc.getPosition((ms) => emitSync("play", ms / 1000));
+        sc.getPosition((ms) => {
+          if (seq !== mediaLoadSeq || activePlayer !== sc) return;
+          lastKnownScPosSec = ms / 1000;
+          emitSync("play", lastKnownScPosSec);
+        });
       });
       sc.bind(SC.Widget.Events.PAUSE, () => {
+        if (seq !== mediaLoadSeq || activePlayer !== sc) return;
         setPlayPauseIcon(false);
-        sc.getPosition((ms) => emitSync("pause", ms / 1000));
+        sc.getPosition((ms) => {
+          if (seq !== mediaLoadSeq || activePlayer !== sc) return;
+          lastKnownScPosSec = ms / 1000;
+          emitSync("pause", lastKnownScPosSec);
+        });
       });
       sc.bind(SC.Widget.Events.PLAY_PROGRESS, (d) => {
+        if (seq !== mediaLoadSeq || activePlayer !== sc) return;
+        lastKnownScPosSec = d.currentPosition / 1000;
         if (lastKnownDuration > 0) {
-          updateTimelineUI(d.currentPosition / 1000, lastKnownDuration);
+          updateTimelineUI(lastKnownScPosSec, lastKnownDuration);
         } else {
-          sc.getDuration((dur) => updateTimelineUI(d.currentPosition / 1000, dur / 1000));
+          sc.getDuration((dur) => updateTimelineUI(lastKnownScPosSec, dur / 1000));
         }
       });
     } else if (parsed.platform === "HLS" || parsed.platform === "DIRECT") {
@@ -4705,6 +5147,7 @@ window.addEventListener("DOMContentLoaded", () => {
       video.className = "active-player";
       video.controls = true;
       video.autoplay = shouldAutoPlay;
+      video.playsInline = true;
       video.style.width = "100%";
       video.style.height = "100%";
       videoStage.appendChild(video);
@@ -4722,32 +5165,57 @@ window.addEventListener("DOMContentLoaded", () => {
       video.addEventListener(
         "loadedmetadata",
         () => {
+          if (seq !== mediaLoadSeq || activePlayer !== video) return;
+          htmlVideoReady = true;
           const stateToApply = pendingSyncState || initialState;
           pendingSyncState = null;
-          if (!stateToApply) return;
-          suppressRemoteSync(1200);
-          if (typeof stateToApply.currentTime === "number" && stateToApply.currentTime > 0) {
-            video.currentTime = stateToApply.currentTime;
-          }
-          if (stateToApply.isPlaying === false) {
-            video.pause();
-            setPlayPauseIcon(false);
-          } else if (stateToApply.isPlaying === true) {
-            video.play().catch(() => {});
+          if (stateToApply) {
+            const liveTime = getLiveSnapshotTime(stateToApply);
+            suppressRemoteSync(1800);
+            if (typeof liveTime === "number" && liveTime > 0) {
+              recordRemoteExpectation("seek", liveTime);
+              video.currentTime = liveTime;
+            }
+            if (stateToApply.isPlaying === false) {
+              wantRemotePlaying = false;
+              recordRemoteExpectation("pause", liveTime);
+              video.pause();
+              setPlayPauseIcon(false);
+            } else if (stateToApply.isPlaying === true) {
+              wantRemotePlaying = true;
+              recordRemoteExpectation("play", liveTime);
+              setPlayPauseIcon(true);
+              safePlayHtmlVideo(video, seq);
+            }
+          } else if (!broadcast) {
+            suppressRemoteSync(2500);
+            recordRemoteExpectation("play", 0);
+            wantRemotePlaying = true;
+            safePlayHtmlVideo(video, seq);
+          } else if (shouldAutoPlay) {
+            safePlayHtmlVideo(video, seq);
           }
         },
         { once: true }
       );
       video.addEventListener("play", () => {
+        if (seq !== mediaLoadSeq || activePlayer !== video) return;
         setPlayPauseIcon(true);
         emitSync("play", video.currentTime);
       });
       video.addEventListener("pause", () => {
+        if (seq !== mediaLoadSeq || activePlayer !== video) return;
         setPlayPauseIcon(false);
         emitSync("pause", video.currentTime);
       });
-      video.addEventListener("seeked", () => emitSync("seek", video.currentTime));
-      video.addEventListener("timeupdate", () => updateTimelineUI(video.currentTime, video.duration));
+      video.addEventListener("seeked", () => {
+        if (seq !== mediaLoadSeq || activePlayer !== video) return;
+        emitSync("seek", video.currentTime);
+      });
+      video.addEventListener("timeupdate", () => {
+        if (seq !== mediaLoadSeq || activePlayer !== video) return;
+        updateTimelineUI(video.currentTime, video.duration);
+      });
     } else {
       const iframe = document.createElement("iframe");
       iframe.src = sanitizeSafeUrl(parsed.embedUrl) || sanitizeSafeUrl(parsed.url);
@@ -4758,14 +5226,6 @@ window.addEventListener("DOMContentLoaded", () => {
       iframe.style.border = "0";
       videoStage.appendChild(iframe);
       activePlayer = iframe;
-    }
-
-    if (broadcast && activeRoomCode) {
-      socket.emit("sync-video", {
-        roomCode: activeRoomCode,
-        action: "load",
-        url: rawUrl.trim(),
-      });
     }
   }
 
@@ -4796,6 +5256,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   playPauseBtn?.addEventListener("click", async () => {
     if (!activePlayer) return;
+    clearRemoteSyncLocks();
     if (activePlatform === "YOUTUBE") {
       if (!ytPlayerReady || typeof activePlayer.getPlayerState !== "function") return;
       const state = activePlayer.getPlayerState();
@@ -4811,6 +5272,11 @@ window.addEventListener("DOMContentLoaded", () => {
       if (activePlayer.paused) activePlayer.play().catch(() => {});
       else activePlayer.pause();
     }
+  });
+
+  platformBadge?.addEventListener("click", () => {
+    if (!activeRoomCode) return;
+    socket.emit("request-video-sync", { roomCode: activeRoomCode });
   });
 
   timelineSlider?.addEventListener("pointerdown", () => {
@@ -4837,9 +5303,11 @@ window.addEventListener("DOMContentLoaded", () => {
     isDraggingTimeline = false;
     if (isSyncBarHidden && !isMouseInSyncBar) scheduleHideSyncBarPeek(350);
     if (!activePlayer) return;
+    clearRemoteSyncLocks();
     const pct = Number(timelineSlider.value) / 100;
     if (activePlatform === "YOUTUBE" && ytPlayerReady && typeof activePlayer.getDuration === "function") {
       const target = pct * activePlayer.getDuration();
+      lastPolledYouTubeTime = target;
       activePlayer.seekTo(target, true);
       emitSync("seek", target);
     } else if (activePlatform === "VIMEO") {
@@ -4852,8 +5320,9 @@ window.addEventListener("DOMContentLoaded", () => {
     } else if (activePlatform === "SOUNDCLOUD") {
       activePlayer.getDuration((durMs) => {
         const targetMs = pct * durMs;
+        lastKnownScPosSec = targetMs / 1000;
         activePlayer.seekTo(targetMs);
-        emitSync("seek", targetMs / 1000);
+        emitSync("seek", lastKnownScPosSec);
       });
     } else if (activePlayer instanceof HTMLVideoElement && activePlayer.duration) {
       activePlayer.currentTime = pct * activePlayer.duration;
@@ -4861,24 +5330,60 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   // --- INCOMING PARTNER VIDEO SYNC ---
-  socket.on("video-synced", async ({ action, url, currentTime }) => {
+  socket.on("video-synced", async ({ action, url, currentTime, updatedAt, serverTime } = {}) => {
     if (action === "load" && url) {
       if (searchInput) searchInput.value = url;
       loadMediaEmbed(url, false);
       return;
     }
 
-    if (!activePlayer) {
+    let adjustedTime = currentTime;
+    if (
+      action === "play" &&
+      typeof currentTime === "number" &&
+      typeof serverTime === "number" &&
+      typeof updatedAt === "number"
+    ) {
+      adjustedTime = currentTime + Math.max(0, (serverTime - updatedAt) / 1000);
+    }
+
+    if (!activePlayer || !isActivePlayerReady()) {
       if (action === "play" || action === "pause" || action === "seek") {
-        pendingSyncState = {
-          currentTime: typeof currentTime === "number" ? currentTime : pendingSyncState?.currentTime,
-          isPlaying: action === "play" ? true : action === "pause" ? false : pendingSyncState?.isPlaying,
-        };
+        updatePendingSyncState(action, adjustedTime);
       }
       return;
     }
 
-    await applyRemoteSync({ action, currentTime });
+    await applyRemoteSync({ action, currentTime: adjustedTime });
+  });
+
+  socket.on("video-state", async ({ roomCode, mediaUrl, playback, forceSeek } = {}) => {
+    if (!activeRoomCode || (roomCode && roomCode !== activeRoomCode)) return;
+
+    const cleanUrl = typeof mediaUrl === "string" ? mediaUrl.trim() : "";
+    if (!cleanUrl) {
+      if (currentMediaUrl) {
+        mediaLoadSeq++;
+        pendingSyncState = null;
+        destroyActivePlayer();
+        if (searchInput) searchInput.value = "";
+      }
+      return;
+    }
+
+    const snap = makePlaybackSnapshot(playback);
+    if (cleanUrl !== currentMediaUrl || !activePlayer) {
+      if (searchInput) searchInput.value = cleanUrl;
+      loadMediaEmbed(cleanUrl, false, snap);
+      return;
+    }
+
+    if (!isActivePlayerReady()) {
+      pendingSyncState = snap;
+      return;
+    }
+
+    await syncPlayerToSnapshot(snap, { forceSeek: Boolean(forceSeek) });
   });
 
   // =========================================================================
