@@ -28,6 +28,18 @@ const roomSchema = new mongoose.Schema(
       type: String,
       default: "",
     },
+    mediaType: {
+      type: String,
+      default: "",
+    },
+    localFileName: {
+      type: String,
+      default: "",
+    },
+    localFileBy: {
+      type: String,
+      default: "",
+    },
     playback: {
       isPlaying: { type: Boolean, default: false },
       currentTime: { type: Number, default: 0 },

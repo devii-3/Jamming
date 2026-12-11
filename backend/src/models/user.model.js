@@ -92,6 +92,10 @@ const userSchema = new mongoose.Schema(
       type: Boolean,
       default: false,
     },
+    lastSeenAt: {
+      type: Date,
+      default: null,
+    },
     spotifyAccessToken: {
       type: String,
       default: "",
@@ -113,6 +117,10 @@ const userSchema = new mongoose.Schema(
       default: null,
     },
     friends: {
+      type: [String],
+      default: [],
+    },
+    blockedUsers: {
       type: [String],
       default: [],
     },
