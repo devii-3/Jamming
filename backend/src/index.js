@@ -1150,6 +1150,17 @@
         app.use("/js", express.static(path.join(frontendPath, "js")));
         app.use("/img", express.static(path.join(frontendPath, "img")));
         app.use("/assets", express.static(path.join(frontendPath, "assets")));
+        app.use(
+        "/downloads",
+        express.static(path.join(frontendPath, "downloads"), {
+            setHeaders: (res, filePath) => {
+            if (filePath.toLowerCase().endsWith(".apk")) {
+                res.setHeader("Content-Type", "application/vnd.android.package-archive");
+                res.setHeader("Content-Disposition", 'attachment; filename="Jamming.apk"');
+            }
+            },
+        })
+        );
         app.use(express.static(frontendPath));
 
         // --- CUSTOM JAMMING AUTH ROUTES (SAVED IN MONGODB) ---
@@ -4375,7 +4386,7 @@
         res.status(404).end();
         });
 
-        app.use(["/css", "/js", "/img", "/assets"], (_req, res) => {
+        app.use(["/css", "/js", "/img", "/assets", "/downloads"], (_req, res) => {
         res.status(404).send("Asset not found.");
         });
 

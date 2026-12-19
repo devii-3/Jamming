@@ -306,6 +306,11 @@ window.addEventListener("DOMContentLoaded", () => {
   const section1 = document.getElementById("section-1");
   const section2 = document.getElementById("section-2");
   const sectionSocial = document.getElementById("section-social");
+  const mobileBottomNav = document.getElementById("mobile-bottom-nav");
+  const mobileNavHomeBtn = document.getElementById("mobile-nav-home");
+  const mobileNavSocialBtn = document.getElementById("mobile-nav-social");
+  const mobileNavProfileBtn = document.getElementById("mobile-nav-profile");
+  const settingsHelpBtn = document.getElementById("settings-help-btn");
   const homeLogoBtn = document.getElementById("home-logo-btn");
   const createRoomBtn = document.getElementById("create-room-btn");
   const openJoinModalBtn = document.getElementById("open-join-modal-btn");
@@ -343,6 +348,9 @@ window.addEventListener("DOMContentLoaded", () => {
   const joinSubmitBtn = document.getElementById("join-submit-btn");
 
   const settingsModal = document.getElementById("settings-modal");
+  const settingsModalShell = settingsModal?.querySelector(".settings-modal-shell");
+  const settingsSidebarCloseBtn = document.getElementById("settings-sidebar-close-btn");
+  const settingsBackBtn = document.getElementById("settings-back-btn");
   const closeSettingsBtn = document.getElementById("close-settings-btn");
   const settingsActiveTitle = document.getElementById("settings-active-title");
   const settingsSearchInput = document.getElementById("settings-search-input");
@@ -451,6 +459,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const profileViewModal = document.getElementById("profile-view-modal");
   const profileViewCard = document.getElementById("profile-view-card");
+  const pvSettingsBtn = document.getElementById("pv-settings-btn");
   const closeProfileViewBtn = document.getElementById("close-profile-view-btn");
   const profileViewAvatar = document.getElementById("profile-view-avatar");
   const pvAvatarOverlay = document.getElementById("pv-avatar-overlay");
@@ -781,6 +790,7 @@ window.addEventListener("DOMContentLoaded", () => {
     modeToggleBtn?.classList.add("active");
     if (modeToggleBtn) modeToggleBtn.textContent = "Exit";
     updateCallUI();
+    updateMobileBottomNav();
   }
 
   async function exitCinemaMode() {
@@ -796,6 +806,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (modeToggleBtn) modeToggleBtn.textContent = "Mode";
     resetCinemaBubblePosition();
     updateCallUI();
+    updateMobileBottomNav();
   }
 
   modeToggleBtn?.addEventListener("click", () => {
@@ -813,6 +824,7 @@ window.addEventListener("DOMContentLoaded", () => {
       resetCinemaBubblePosition();
     }
     updateCallUI();
+    updateMobileBottomNav();
   });
 
   fsHoverZone?.addEventListener("mouseenter", () => showFullscreenChat(true));
@@ -1053,180 +1065,157 @@ window.addEventListener("DOMContentLoaded", () => {
     return "/";
   }
 
-  async function syncViewToPath(rawPath, { fromPopState = false, settingsTab = null } = {}) {
-    const seq = ++routeNavSeq;
-    const path = normalizeRoutePath(rawPath);
-    const roomMatch = path.match(/^\/room\/([^/]+)$/);
-    const socialMatch = path.match(/^\/social(?:\/([^/]+))?$/);
+  function updateMobileBottomNav() {
+    if (!mobileBottomNav) return;
+    const isLoggedIn = Boolean(currentUser);
+    const isLoginVisible = Boolean(loginSection?.classList.contains("active"));
+    const isAuthChecking =
+      document.body?.classList.contains("auth-pending") ||
+      document.body?.getAttribute("data-auth-checking") === "true";
+    const isInRoom = Boolean(
+      activeRoomCode || (section2 && getComputedStyle(section2).display !== "none")
+    );
+    const isCinemaFullscreen = Boolean(
+      document.fullscreenElement === boxTemplate ||
+        boxTemplate?.classList.contains("cinema-fullscreen")
+    );
+    const isDmThreadOpen = Boolean(sectionSocial?.classList.contains("dm-chat-open"));
+    const isSocialVisible = Boolean(
+      activeSocialView || (sectionSocial && getComputedStyle(sectionSocial).display !== "none")
+    );
+    const isSettingsOpen = Boolean(settingsModal?.classList.contains("active"));
+    const isSelfAccountOpen = Boolean(
+      profileViewModal?.classList.contains("active") && !profileViewTargetUser
+    );
 
-    if ((path === "/account" || path === "/settings" || roomMatch || socialMatch) && !currentUser) {
-      if (roomMatch && /^\d{6}$/.test(roomMatch[1])) {
-        pendingPostAuthRoute = `/room/${roomMatch[1]}`;
-      } else if (socialMatch) {
-        pendingPostAuthRoute = socialMatch[1] ? `/social/${socialMatch[1]}` : "/social";
-      }
-      activeSocialView = false;
-      activeDmFriendId = null;
-      closeDeleteConfirmModal();
-      closeHelpModal();
-      closeSettingsModal();
-      closeProfileViewModal();
-      closeSocialUserInfoModal?.();
-      createModal?.classList.remove("active");
-      joinModal?.classList.remove("active");
-      if (sectionSocial) sectionSocial.style.display = "none";
-      if (section2) section2.style.display = "none";
-      if (section1) section1.style.display = "block";
-      loginSection?.classList.add("active");
-      if (normalizeRoutePath(window.location.pathname) !== "/") {
-        window.history.replaceState({}, "", "/");
-      }
-      return;
+    const shouldShow =
+      isLoggedIn && !isLoginVisible && !isAuthChecking && !isDmThreadOpen && !isCinemaFullscreen;
+    mobileBottomNav.classList.toggle("is-visible", shouldShow);
+    mobileBottomNav.setAttribute("aria-hidden", shouldShow ? "false" : "true");
+
+    let activeKey = isInRoom ? "" : "home";
+    if (isSelfAccountOpen || isSettingsOpen) {
+      activeKey = "profile";
+    } else if (isSocialVisible) {
+      activeKey = "social";
     }
 
-    if (path === "/" || path === "/home") {
-      closeDeleteConfirmModal();
-      closeHelpModal();
-      closeSettingsModal();
-      closeProfileViewModal();
-      closeSocialUserInfoModal?.();
-      createModal?.classList.remove("active");
-      joinModal?.classList.remove("active");
-      activeSocialView = false;
-      activeDmFriendId = null;
-      if (sectionSocial) {
-        sectionSocial.style.display = "none";
-        sectionSocial.classList.remove("dm-chat-open");
+    [
+      [mobileNavHomeBtn, "home"],
+      [mobileNavSocialBtn, "social"],
+      [mobileNavProfileBtn, "profile"],
+    ].forEach(([btn, key]) => {
+      if (!btn) return;
+      const isActive = key === activeKey;
+      btn.classList.toggle("active", isActive);
+      btn.classList.toggle("is-active", isActive);
+      if (isActive) {
+        btn.setAttribute("aria-current", "page");
+      } else {
+        btn.removeAttribute("aria-current");
       }
+    });
+  }
 
-      if (fromPopState && activeRoomCode) {
-        partnerSpotifyTrack = null;
-        renderSpotifyPresenceIndicators();
-        resetRoomView(true);
+  function closeOpenNotifPopups() {
+    document.querySelectorAll(".notif-popup.show").forEach((p) => p.classList.remove("show"));
+    document.body?.classList.remove("blur-active");
+  }
+
+  mobileNavHomeBtn?.addEventListener("click", () => {
+    closeOpenNotifPopups();
+    if (profileViewModal?.classList.contains("active")) {
+      closeProfileViewModal();
+    }
+    navigateTo("/");
+  });
+
+  mobileNavSocialBtn?.addEventListener("click", () => {
+    closeOpenNotifPopups();
+    if (profileViewModal?.classList.contains("active")) {
+      closeProfileViewModal();
+    }
+    navigateTo("/social");
+  });
+
+  mobileNavProfileBtn?.addEventListener("click", () => {
+    closeOpenNotifPopups();
+    mobileNavProfileBtn.blur();
+    if (profileViewModal?.classList.contains("active") && !profileViewTargetUser) {
+      return;
+    }
+    navigateTo("/account");
+  });
+
+  pvSettingsBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    closeProfileViewModal();
+    navigateTo("/settings");
+  });
+
+  settingsHelpBtn?.addEventListener("click", () => {
+    closeSettingsModal();
+    if (normalizeRoutePath(window.location.pathname) === "/settings") {
+      window.history.replaceState({}, "", getBaseAppPath());
+    }
+    updateMobileBottomNav();
+    openHelpModal();
+  });
+
+  async function syncViewToPath(rawPath, { fromPopState = false, settingsTab = null } = {}) {
+    try {
+      const seq = ++routeNavSeq;
+      const path = normalizeRoutePath(rawPath);
+      const roomMatch = path.match(/^\/room\/([^/]+)$/);
+      const socialMatch = path.match(/^\/social(?:\/([^/]+))?$/);
+
+      if ((path === "/account" || path === "/settings" || roomMatch || socialMatch) && !currentUser) {
+        if (roomMatch && /^\d{6}$/.test(roomMatch[1])) {
+          pendingPostAuthRoute = `/room/${roomMatch[1]}`;
+        } else if (socialMatch) {
+          pendingPostAuthRoute = socialMatch[1] ? `/social/${socialMatch[1]}` : "/social";
+        }
+        activeSocialView = false;
+        activeDmFriendId = null;
+        closeDeleteConfirmModal();
+        closeHelpModal();
+        closeSettingsModal();
+        closeProfileViewModal();
+        closeSocialUserInfoModal?.();
+        createModal?.classList.remove("active");
+        joinModal?.classList.remove("active");
+        if (sectionSocial) sectionSocial.style.display = "none";
+        if (section2) section2.style.display = "none";
+        if (section1) section1.style.display = "block";
+        loginSection?.classList.add("active");
+        if (normalizeRoutePath(window.location.pathname) !== "/") {
+          window.history.replaceState({}, "", "/");
+        }
         return;
       }
 
-      if (!activeRoomCode) {
-        if (section2) section2.style.display = "none";
-        if (section1) section1.style.display = "block";
-      }
-      return;
-    }
-
-    if (path === "/account") {
-      closeDeleteConfirmModal();
-      closeHelpModal();
-      closeSettingsModal();
-      closeSocialUserInfoModal?.();
-      createModal?.classList.remove("active");
-      joinModal?.classList.remove("active");
-
-      if (activeRoomCode) {
-        if (section1) section1.style.display = "none";
-        if (sectionSocial) sectionSocial.style.display = "none";
-        if (section2) section2.style.display = "block";
-      } else if (activeSocialView) {
-        if (section1) section1.style.display = "none";
-        if (section2) section2.style.display = "none";
-        if (sectionSocial) sectionSocial.style.display = "flex";
-      } else {
-        if (section2) section2.style.display = "none";
-        if (sectionSocial) sectionSocial.style.display = "none";
-        if (section1) section1.style.display = "block";
-      }
-
-      const alreadySelfAccountOpen =
-        profileViewModal?.classList.contains("active") && !profileViewTargetUser;
-      if (!alreadySelfAccountOpen) {
-        openProfileViewModal();
-      }
-      return;
-    }
-
-    if (path === "/settings") {
-      closeHelpModal();
-      closeProfileViewModal();
-      closeSocialUserInfoModal?.();
-      createModal?.classList.remove("active");
-      joinModal?.classList.remove("active");
-
-      if (activeRoomCode) {
-        if (section1) section1.style.display = "none";
-        if (sectionSocial) sectionSocial.style.display = "none";
-        if (section2) section2.style.display = "block";
-      } else if (activeSocialView) {
-        if (section1) section1.style.display = "none";
-        if (section2) section2.style.display = "none";
-        if (sectionSocial) sectionSocial.style.display = "flex";
-      } else {
-        if (section2) section2.style.display = "none";
-        if (sectionSocial) sectionSocial.style.display = "none";
-        if (section1) section1.style.display = "block";
-      }
-
-      if (settingsModal?.classList.contains("active")) {
-        if (settingsTab) switchSettingsTab(settingsTab);
-      } else {
-        openAccountSettingsModal("name", settingsTab || "account");
-      }
-      return;
-    }
-
-    if (socialMatch) {
-      closeDeleteConfirmModal();
-      closeHelpModal();
-      closeSettingsModal();
-      closeProfileViewModal();
-      createModal?.classList.remove("active");
-      joinModal?.classList.remove("active");
-
-      if (activeRoomCode) {
-        partnerSpotifyTrack = null;
-        renderSpotifyPresenceIndicators();
-        resetRoomView(true);
-      }
-
-      activeSocialView = true;
-      if (section1) section1.style.display = "none";
-      if (section2) section2.style.display = "none";
-      if (sectionSocial) sectionSocial.style.display = "flex";
-
-      let targetFriendId = null;
-      if (socialMatch[1]) {
-        try {
-          targetFriendId = decodeURIComponent(socialMatch[1]);
-        } catch (_) {
-          targetFriendId = socialMatch[1];
+      if (path === "/" || path === "/home") {
+        closeDeleteConfirmModal();
+        closeHelpModal();
+        closeSettingsModal();
+        closeProfileViewModal();
+        closeSocialUserInfoModal?.();
+        createModal?.classList.remove("active");
+        joinModal?.classList.remove("active");
+        activeSocialView = false;
+        activeDmFriendId = null;
+        if (sectionSocial) {
+          sectionSocial.style.display = "none";
+          sectionSocial.classList.remove("dm-chat-open");
         }
-      }
-      await openSocialView(targetFriendId, {
-        shouldAbort: () => seq !== routeNavSeq,
-      });
-      return;
-    }
 
-    if (roomMatch) {
-      const roomId = roomMatch[1];
-      closeDeleteConfirmModal();
-      closeHelpModal();
-      closeSettingsModal();
-      closeProfileViewModal();
-      closeSocialUserInfoModal?.();
-      createModal?.classList.remove("active");
-      joinModal?.classList.remove("active");
-      activeSocialView = false;
-      activeDmFriendId = null;
-      if (sectionSocial) {
-        sectionSocial.style.display = "none";
-        sectionSocial.classList.remove("dm-chat-open");
-      }
-
-      if (!/^\d{6}$/.test(roomId)) {
-        showGlobalToast("Invalid room code.");
-        const fallbackPath = getBaseAppPath();
-        if (normalizeRoutePath(window.location.pathname) !== fallbackPath) {
-          window.history.replaceState({}, "", fallbackPath);
+        if (fromPopState && activeRoomCode) {
+          partnerSpotifyTrack = null;
+          renderSpotifyPresenceIndicators();
+          resetRoomView(true);
+          return;
         }
+
         if (!activeRoomCode) {
           if (section2) section2.style.display = "none";
           if (section1) section1.style.display = "block";
@@ -1234,17 +1223,117 @@ window.addEventListener("DOMContentLoaded", () => {
         return;
       }
 
-      if (activeRoomCode === roomId) {
-        if (section1) section1.style.display = "none";
-        if (section2) section2.style.display = "block";
+      if (path === "/account") {
+        closeDeleteConfirmModal();
+        closeHelpModal();
+        closeSettingsModal();
+        closeSocialUserInfoModal?.();
+        createModal?.classList.remove("active");
+        joinModal?.classList.remove("active");
+
+        if (activeRoomCode) {
+          if (section1) section1.style.display = "none";
+          if (sectionSocial) sectionSocial.style.display = "none";
+          if (section2) section2.style.display = "block";
+        } else if (activeSocialView) {
+          if (section1) section1.style.display = "none";
+          if (section2) section2.style.display = "none";
+          if (sectionSocial) sectionSocial.style.display = "flex";
+        } else {
+          if (section2) section2.style.display = "none";
+          if (sectionSocial) sectionSocial.style.display = "none";
+          if (section1) section1.style.display = "block";
+        }
+
+        const alreadySelfAccountOpen =
+          profileViewModal?.classList.contains("active") && !profileViewTargetUser;
+        if (!alreadySelfAccountOpen) {
+          openProfileViewModal();
+        }
         return;
       }
 
-      await joinRoomByCode(roomId, null, {
-        shouldAbort: () => seq !== routeNavSeq,
-        onError: (errMsg) => {
-          if (seq !== routeNavSeq) return;
-          showGlobalToast(errMsg || "Unable to join room.");
+      if (path === "/settings") {
+        closeHelpModal();
+        closeProfileViewModal();
+        closeSocialUserInfoModal?.();
+        createModal?.classList.remove("active");
+        joinModal?.classList.remove("active");
+
+        if (activeRoomCode) {
+          if (section1) section1.style.display = "none";
+          if (sectionSocial) sectionSocial.style.display = "none";
+          if (section2) section2.style.display = "block";
+        } else if (activeSocialView) {
+          if (section1) section1.style.display = "none";
+          if (section2) section2.style.display = "none";
+          if (sectionSocial) sectionSocial.style.display = "flex";
+        } else {
+          if (section2) section2.style.display = "none";
+          if (sectionSocial) sectionSocial.style.display = "none";
+          if (section1) section1.style.display = "block";
+        }
+
+        if (settingsModal?.classList.contains("active")) {
+          if (settingsTab) switchSettingsTab(settingsTab);
+        } else {
+          openAccountSettingsModal("name", settingsTab || "account");
+        }
+        return;
+      }
+
+      if (socialMatch) {
+        closeDeleteConfirmModal();
+        closeHelpModal();
+        closeSettingsModal();
+        closeProfileViewModal();
+        createModal?.classList.remove("active");
+        joinModal?.classList.remove("active");
+
+        if (activeRoomCode) {
+          partnerSpotifyTrack = null;
+          renderSpotifyPresenceIndicators();
+          resetRoomView(true);
+        }
+
+        activeSocialView = true;
+        if (section1) section1.style.display = "none";
+        if (section2) section2.style.display = "none";
+        if (sectionSocial) sectionSocial.style.display = "flex";
+        updateMobileBottomNav();
+
+        let targetFriendId = null;
+        if (socialMatch[1]) {
+          try {
+            targetFriendId = decodeURIComponent(socialMatch[1]);
+          } catch (_) {
+            targetFriendId = socialMatch[1];
+          }
+        }
+        await openSocialView(targetFriendId, {
+          shouldAbort: () => seq !== routeNavSeq,
+        });
+        return;
+      }
+
+      if (roomMatch) {
+        const roomId = roomMatch[1];
+        closeDeleteConfirmModal();
+        closeHelpModal();
+        closeSettingsModal();
+        closeProfileViewModal();
+        closeSocialUserInfoModal?.();
+        createModal?.classList.remove("active");
+        joinModal?.classList.remove("active");
+        activeSocialView = false;
+        activeDmFriendId = null;
+        if (sectionSocial) {
+          sectionSocial.style.display = "none";
+          sectionSocial.classList.remove("dm-chat-open");
+        }
+
+        if (!/^\d{6}$/.test(roomId)) {
+          showGlobalToast("Invalid room code.");
           const fallbackPath = getBaseAppPath();
           if (normalizeRoutePath(window.location.pathname) !== fallbackPath) {
             window.history.replaceState({}, "", fallbackPath);
@@ -1253,16 +1342,42 @@ window.addEventListener("DOMContentLoaded", () => {
             if (section2) section2.style.display = "none";
             if (section1) section1.style.display = "block";
           }
-        },
-      });
-      return;
-    }
+          return;
+        }
 
-    const fallbackPath = getBaseAppPath();
-    if (normalizeRoutePath(window.location.pathname) !== fallbackPath) {
-      window.history.replaceState({}, "", fallbackPath);
+        if (activeRoomCode === roomId) {
+          if (section1) section1.style.display = "none";
+          if (section2) section2.style.display = "block";
+          return;
+        }
+
+        await joinRoomByCode(roomId, null, {
+          shouldAbort: () => seq !== routeNavSeq,
+          onError: (errMsg) => {
+            if (seq !== routeNavSeq) return;
+            showGlobalToast(errMsg || "Unable to join room.");
+            const fallbackPath = getBaseAppPath();
+            if (normalizeRoutePath(window.location.pathname) !== fallbackPath) {
+              window.history.replaceState({}, "", fallbackPath);
+            }
+            if (!activeRoomCode) {
+              if (section2) section2.style.display = "none";
+              if (section1) section1.style.display = "block";
+            }
+            updateMobileBottomNav();
+          },
+        });
+        return;
+      }
+
+      const fallbackPath = getBaseAppPath();
+      if (normalizeRoutePath(window.location.pathname) !== fallbackPath) {
+        window.history.replaceState({}, "", fallbackPath);
+      }
+      await syncViewToPath(fallbackPath, { fromPopState });
+    } finally {
+      updateMobileBottomNav();
     }
-    await syncViewToPath(fallbackPath, { fromPopState });
   }
 
   function navigateTo(path, replace = false, options = {}) {
@@ -1831,6 +1946,8 @@ window.addEventListener("DOMContentLoaded", () => {
       const nextRoute = pendingPostAuthRoute;
       pendingPostAuthRoute = null;
       navigateTo(nextRoute);
+    } else {
+      updateMobileBottomNav();
     }
   }
 
@@ -1887,6 +2004,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderSpotifyPresenceIndicators();
     if (section2) section2.style.display = "none";
     if (section1) section1.style.display = "block";
+    updateMobileBottomNav();
   }
 
   function maskEmail(email) {
@@ -2067,17 +2185,25 @@ window.addEventListener("DOMContentLoaded", () => {
       filterSettingsSidebar("");
     }
     switchSettingsTab(initialTab);
+    settingsModalShell?.classList.remove("is-detail-open");
     settingsModal?.classList.add("active");
     settingsModal?.setAttribute("aria-hidden", "false");
+    updateMobileBottomNav();
     setTimeout(() => {
-      closeSettingsBtn?.focus();
+      if (window.matchMedia("(max-width: 600px)").matches) {
+        settingsSidebarCloseBtn?.focus();
+      } else {
+        closeSettingsBtn?.focus();
+      }
     }, 40);
   }
 
   function closeSettingsModal() {
     closeUaMiniModal();
+    settingsModalShell?.classList.remove("is-detail-open");
     settingsModal?.classList.remove("active");
     settingsModal?.setAttribute("aria-hidden", "true");
+    updateMobileBottomNav();
   }
 
   function dismissSettingsModal() {
@@ -2729,8 +2855,10 @@ window.addEventListener("DOMContentLoaded", () => {
     isProfileViewEditing = true;
     initProfileViewDraft();
     populateProfileViewModal();
+    if (pvSettingsBtn) pvSettingsBtn.hidden = false;
     profileViewModal?.classList.add("active");
     profileViewModal?.setAttribute("aria-hidden", "false");
+    updateMobileBottomNav();
     setTimeout(() => closeProfileViewBtn?.focus(), 40);
     if (!currentUser.createdAt) {
       syncCreatedAtIfMissing();
@@ -2767,8 +2895,10 @@ window.addEventListener("DOMContentLoaded", () => {
     closePresenceMenu();
     exitAllProfileViewInlineEditors({ commit: false });
     populateProfileViewModal();
+    if (pvSettingsBtn) pvSettingsBtn.hidden = true;
     profileViewModal?.classList.add("active");
     profileViewModal?.setAttribute("aria-hidden", "false");
+    updateMobileBottomNav();
     setTimeout(() => closeProfileViewBtn?.focus(), 40);
 
     try {
@@ -2798,6 +2928,8 @@ window.addEventListener("DOMContentLoaded", () => {
     if (pvErrorMsg) pvErrorMsg.textContent = "";
     profileViewModal?.classList.remove("active");
     profileViewModal?.setAttribute("aria-hidden", "true");
+    if (pvSettingsBtn) pvSettingsBtn.hidden = true;
+    updateMobileBottomNav();
   }
 
   function dismissProfileViewModal() {
@@ -3153,6 +3285,11 @@ window.addEventListener("DOMContentLoaded", () => {
   applyLivePreferences();
 
   closeSettingsBtn?.addEventListener("click", dismissSettingsModal);
+  settingsSidebarCloseBtn?.addEventListener("click", dismissSettingsModal);
+  settingsBackBtn?.addEventListener("click", () => {
+    settingsModalShell?.classList.remove("is-detail-open");
+    settingsSidebarCloseBtn?.focus();
+  });
   settingsModal?.addEventListener("click", (e) => {
     if (e.target === settingsModal) dismissSettingsModal();
   });
@@ -3160,6 +3297,10 @@ window.addEventListener("DOMContentLoaded", () => {
   settingsNavItems.forEach((btn) => {
     btn.addEventListener("click", () => {
       switchSettingsTab(btn.dataset.tab);
+      if (window.matchMedia("(max-width: 600px)").matches) {
+        settingsModalShell?.classList.add("is-detail-open");
+        closeSettingsBtn?.focus();
+      }
     });
   });
 
@@ -4066,6 +4207,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (normalizeRoutePath(window.location.pathname) !== "/") {
           window.history.replaceState({}, "", "/");
         }
+        updateMobileBottomNav();
       });
     } catch (_) {
       setDeleteConfirmError("Server unreachable. Please try again.");
@@ -4594,6 +4736,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (normalizeRoutePath(window.location.pathname) !== "/") {
         window.history.replaceState({}, "", "/");
       }
+      updateMobileBottomNav();
     });
   });
 
@@ -4835,6 +4978,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (section1) section1.style.display = "none";
     if (section2) section2.style.display = "block";
+    updateMobileBottomNav();
     const targetRoomPath = `/room/${room.roomCode}`;
     if (normalizeRoutePath(window.location.pathname) !== targetRoomPath) {
       window.history.pushState({}, "", targetRoomPath);
@@ -9818,6 +9962,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
     activeDmFriendId = lookupParam === currentUser.userId ? "saved" : lookupParam;
     sectionSocial?.classList.add("dm-chat-open");
+    updateMobileBottomNav();
     if (dmEmptyState) dmEmptyState.hidden = true;
     if (dmChatActive) dmChatActive.hidden = false;
     clearDmReplyTarget();
@@ -9840,6 +9985,7 @@ window.addEventListener("DOMContentLoaded", () => {
           activeDmFriendId = null;
           dmActiveFriend = null;
           sectionSocial?.classList.remove("dm-chat-open");
+          updateMobileBottomNav();
           if (dmEmptyState) dmEmptyState.hidden = false;
           if (dmChatActive) dmChatActive.hidden = true;
           if (normalizeRoutePath(window.location.pathname) !== "/social") {
@@ -9898,6 +10044,7 @@ window.addEventListener("DOMContentLoaded", () => {
         closeSocialUserInfoModal();
         applyDmChatWallpaper(null);
         sectionSocial?.classList.remove("dm-chat-open");
+        updateMobileBottomNav();
         if (dmEmptyState) dmEmptyState.hidden = false;
         if (dmChatActive) dmChatActive.hidden = true;
         renderDmConversationList();
@@ -9934,6 +10081,7 @@ window.addEventListener("DOMContentLoaded", () => {
       sectionSocial.style.display = "none";
       sectionSocial.classList.remove("dm-chat-open");
     }
+    updateMobileBottomNav();
   }
 
   function updateDmConversationSummary(msg) {
@@ -12054,10 +12202,68 @@ window.addEventListener("DOMContentLoaded", () => {
           if (section2) section2.style.display = "none";
           if (section1) section1.style.display = "block";
           loginSection?.classList.add("active");
+          updateMobileBottomNav();
         }
       }
     }
   }
+
+  // PWA Service Worker & APK Download Suggestion Banner (<= 925px)
+  if ("serviceWorker" in navigator) {
+    const registerSw = () => navigator.serviceWorker.register("/sw.js").catch(() => {});
+    if (document.readyState === "complete") registerSw();
+    else window.addEventListener("load", registerSw);
+  }
+
+  const apkSuggestBanner = document.getElementById("apk-suggest-banner");
+  const apkSuggestCloseBtn = document.getElementById("apk-suggest-close-btn");
+  const APK_BANNER_DISMISS_KEY = "jamming_apk_banner_dismissed";
+  const apkBannerMediaQuery = window.matchMedia("(max-width: 925px)");
+
+  function isRunningAsInstalledApp() {
+    try {
+      return (
+        window.matchMedia("(display-mode: standalone)").matches ||
+        document.referrer.startsWith("android-app://")
+      );
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function isApkBannerDismissed() {
+    try {
+      return sessionStorage.getItem(APK_BANNER_DISMISS_KEY) === "1";
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function updateApkSuggestBanner() {
+    if (!apkSuggestBanner) return;
+    const shouldShow =
+      apkBannerMediaQuery.matches &&
+      !isRunningAsInstalledApp() &&
+      !isApkBannerDismissed();
+    apkSuggestBanner.hidden = !shouldShow;
+    apkSuggestBanner.classList.toggle("is-visible", shouldShow);
+    apkSuggestBanner.setAttribute("aria-hidden", shouldShow ? "false" : "true");
+  }
+
+  apkSuggestCloseBtn?.addEventListener("click", () => {
+    try {
+      sessionStorage.setItem(APK_BANNER_DISMISS_KEY, "1");
+    } catch (_) {}
+    updateApkSuggestBanner();
+  });
+
+  if (typeof apkBannerMediaQuery.addEventListener === "function") {
+    apkBannerMediaQuery.addEventListener("change", updateApkSuggestBanner);
+  } else if (typeof apkBannerMediaQuery.addListener === "function") {
+    apkBannerMediaQuery.addListener(updateApkSuggestBanner);
+  }
+
+  updateApkSuggestBanner();
 
   isSection7Initialized = true;
   applyChatPreferences();

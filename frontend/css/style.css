@@ -820,7 +820,7 @@ body[data-auth-checking="true"].auth-protected-route #section-1 {
   transform: scale(0.975);
 }
 
-.my-rooms {
+/* .my-rooms {
   display: flex;
   flex-direction: row;
   position: relative;
@@ -837,7 +837,7 @@ body[data-auth-checking="true"].auth-protected-route #section-1 {
   color: rgba(255, 255, 255, 0.85);
   letter-spacing: 0.4px;
   margin: 0;
-}
+} */
 
 nav.box {
   position: relative;
@@ -858,6 +858,7 @@ nav.box svg {
 
 .box-1,
 .box-2 {
+  margin-top: 120px;
   position: relative;
   overflow: hidden;
   border-radius: 20px;
@@ -876,7 +877,7 @@ nav.box svg {
   );
   backdrop-filter: blur(var(--glass-blur, 28px));
   -webkit-backdrop-filter: blur(var(--glass-blur, 28px));
-  border: 1px solid rgba(255, 255, 255, 0.447);
+  border: 1px solid rgba(255, 255, 255, 0.056);
   border-top-color: rgba(154, 149, 149, 0.303);
   border-left-color: rgba(255, 255, 255, 0.082);
   box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
@@ -911,7 +912,7 @@ nav.box svg {
 
 .box-1:hover,
 .box-2:hover {
-  border-top-color: rgba(255, 255, 255, 0.42);
+  border-top-color: rgba(255, 255, 255, 0.142);
   color: rgba(255, 255, 255, 0.92);
   box-shadow: 0 28px 54px rgba(0, 0, 0, 0.56);
   transform: translateY(-4px);
@@ -948,7 +949,7 @@ footer {
   width: 100vw;
   height: 100dvh;
   padding: 16px;
-  background: rgba(16, 22, 47, 0.45);
+  background: rgba(16, 22, 47, 0.221);
   backdrop-filter: blur(14px);
   -webkit-backdrop-filter: blur(14px);
   display: flex;
@@ -976,13 +977,13 @@ footer {
   border-radius: 20px;
   background: linear-gradient(
     135deg,
-    rgba(255, 255, 255, 0.09) 0%,
+    rgba(64, 63, 84, 0.09) 0%,
     rgba(255, 255, 255, 0.02) 100%
   );
   backdrop-filter: blur(28px);
   -webkit-backdrop-filter: blur(28px);
   border: none;
-  border-top-color: rgba(255, 255, 255, 0.28);
+  border-top-color: rgba(255, 255, 255, 0.188);
   border-left-color: rgba(255, 255, 255, 0.22);
   box-shadow: 0 24px 48px rgba(0, 0, 0, 0.5);
   color: rgba(255, 255, 255, 0.85);
@@ -1160,9 +1161,9 @@ footer {
   padding: 12px 10px;
   border-radius: 14px;
   border: none;
-  border-top-color: rgba(255, 255, 255, 0.28);
-  border-left-color: rgba(255, 255, 255, 0.2);
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%);
+  border-top-color: rgba(225, 224, 246, 0.322);
+  border-left-color: rgba(225, 224, 246, 0.322);
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.122) 0%, rgba(255, 255, 255, 0.02) 100%);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: none;
@@ -1218,16 +1219,16 @@ footer {
 
 /* Join Room Keypad */
 .code-display {
+  border: none;
   width: 100%;
   box-sizing: border-box;
   height: 44px;
   margin-bottom: 16px;
   padding: 0 12px;
   border-radius: 999px;
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%);
+  background: linear-gradient(135deg, rgba(153, 152, 173, 0.233) 0%, rgba(153, 152, 173, 0.233) 100%);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
-  border: 1px solid rgba(255, 255, 255, 0.14);
   border-top-color: rgba(255, 255, 255, 0.28);
   border-left-color: rgba(255, 255, 255, 0.2);
   box-shadow: none;
@@ -1244,8 +1245,6 @@ footer {
 }
 
 .code-display:focus {
-  border-color: rgba(255, 255, 255, 0.55);
-  border-top-color: rgba(255, 255, 255, 0.72);
   box-shadow: none;
 }
 
@@ -1266,10 +1265,8 @@ footer {
 .action-btn {
   height: 46px;
   border-radius: 999px;
-  border: 1px solid rgba(255, 255, 255, 0.14);
-  border-top-color: rgba(255, 255, 255, 0.28);
-  border-left-color: rgba(255, 255, 255, 0.2);
-  background: linear-gradient(135deg, rgba(255, 255, 255, 0.08) 0%, rgba(255, 255, 255, 0.02) 100%);
+  border:none;
+  background: linear-gradient(135deg, rgba(255, 255, 255, 0.175) 0%, rgba(255, 255, 255, 0.02) 100%);
   backdrop-filter: none;
   -webkit-backdrop-filter: none;
   box-shadow: none;
@@ -1303,7 +1300,7 @@ footer {
   height: 42px;
   border-radius: 999px;
   border: none;
-  background: #ffffff;
+  background: #ffffffce;
   box-shadow:
     0 10px 28px rgba(0, 0, 0, 0.4),
     0 6px 20px rgba(255, 255, 255, 0.22),
@@ -1408,7 +1405,7 @@ footer {
   border: none;
   outline: none;
   padding-left: 12px;
-  color: #fff;
+  color: #ffffff93;
   font-size: 12px;
 }
 
@@ -1416,7 +1413,7 @@ footer {
 .search input:-webkit-autofill:hover,
 .search input:-webkit-autofill:focus,
 .search input:-webkit-autofill:active {
-  -webkit-text-fill-color: #ffffff !important;
+  -webkit-text-fill-color: #ffffffc3 !important;
   -webkit-box-shadow: 0 0 0 1000px transparent inset !important;
   transition: background-color 5000s ease-in-out 0s;
 }
@@ -2881,10 +2878,10 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
     inset 0 2px 6px rgba(0, 0, 0, 0.35),
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
   color: rgba(255, 255, 255, 0.85);
-  font-size: 12px;
   transition:
-    box-shadow 300ms ease,
-    background 350ms cubic-bezier(0.25, 1, 0.5, 1);
+  box-shadow 300ms ease,
+  background 350ms cubic-bezier(0.25, 1, 0.5, 1);
+  font-size: 12px;
 }
 
 .search::placeholder,
@@ -3481,28 +3478,6 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
     max-width: 460px;
     height: clamp(160px, 24vh, 220px);
     justify-self: center;
-  }
-
-  .section-2-navbar {
-    flex-wrap: wrap;
-    padding: 8px 12px;
-    gap: 8px;
-  }
-
-  .jamming-logo {
-    order: 1;
-  }
-
-  .top-2 {
-    order: 2;
-  }
-
-  .search-box {
-    order: 3;
-    flex: 1 0 100%;
-    width: 100%;
-    max-width: none;
-    gap: 8px;
   }
 
   .search {
@@ -6942,7 +6917,7 @@ button {
   --social-glass-panel-bg: rgba(12, 14, 22, 0.26);
   --social-glass-dense-bg: rgba(12, 14, 22, 0.45);
   --social-glass-input-bg: rgba(255, 255, 255, 0.04);
-  --social-glass-blur: blur(28px) saturate(150%);
+  --social-glass-blur: blur(34px) saturate(150%);
   --social-glass-dense-blur: blur(32px) saturate(155%);
   --social-glass-border: 1px solid rgba(255, 255, 255, 0.08);
   --social-glass-dense-border: 1px solid rgba(255, 255, 255, 0.08);
@@ -6954,7 +6929,7 @@ button {
     inset 0 1px 0 rgba(255, 255, 255, 0.06);
   width: 100%;
   height: 100dvh;
-  padding: 14px;
+  padding: 5px;
   gap: 14px;
   display: none;
   align-items: stretch;
@@ -8164,6 +8139,7 @@ button {
 
 .dm-composer-pill:focus-within {
   box-shadow: none;
+  border: none;
 }
 
 .dm-composer-icon-btn {
@@ -9798,10 +9774,10 @@ body.compact-chat .dm-bubble {
   width: min(400px, calc(100vw - 24px));
   height: min(480px, calc(100dvh - 84px));
   border-radius: 20px;
-  background: rgba(16, 22, 47, 0.72);
-  backdrop-filter: blur(24px) saturate(180%);
-  -webkit-backdrop-filter: blur(24px) saturate(180%);
-  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.04);
+  backdrop-filter: blur(34px) saturate(180%);
+  -webkit-backdrop-filter: blur(34px) saturate(180%);
+  border: none;
   box-shadow: 0 16px 40px rgba(0, 0, 0, 0.45);
   color: rgba(255, 255, 255, 0.94);
   font-family: "Roboto", "Inter", system-ui, -apple-system, sans-serif;
@@ -10299,9 +10275,9 @@ body.compact-chat .dm-bubble {
   align-items: center;
   justify-content: center;
   padding: 20px;
-  background: rgba(6, 9, 22, 0.48);
+  background: rgba(255, 255, 255, 0.04);
   backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  -webkit-backdrop-filter: blur(34px);
   opacity: 0;
   pointer-events: none;
   transition: opacity 0.22s ease;
@@ -10321,8 +10297,8 @@ body.compact-chat .dm-bubble {
   display: flex;
   flex-direction: column;
   justify-content: flex-end;
-  background: rgba(16, 22, 47, 0.78);
-  border: 1px solid rgba(255, 255, 255, 0.08);
+  background:  rgba(10, 14, 24, 0.28);
+  border: none;
   box-shadow:
     0 24px 60px rgba(0, 0, 0, 0.55),
     inset 0 2px 6px rgba(0, 0, 0, 0.35),
@@ -10420,3 +10396,564 @@ body.reduced-motion #jamming-loader-arc {
     max-width: 165px;
   }
 }
+
+/* ============================================================
+   DEDICATED TABLET & PHONE UI (<= 1024px ONLY)
+   Desktop (> 1024px) layout, styling, and dropdown stay intact.
+   ============================================================ */
+#mobile-bottom-nav,
+.settings-mobile-only,
+.pv-settings-btn {
+  display: none;
+}
+
+@media (max-width: 924px) {
+  /* 1. Flexbox Lobby Layout (#section-1) */
+  body:not(.auth-pending):not([data-auth-checking="true"]) #section-1:not([style*="display: none"]):not([style*="display:none"]) {
+    display: flex !important;
+    flex-direction: column;
+  }
+
+  #section-1 {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+
+  #section-1 .main-navbar {
+    flex: 1;
+    display: flex;
+    flex-direction: column;
+    width: 100%;
+  }
+
+  #section-1 .navbar .logo,
+  #section-2 .top-2 .logo {
+    display: none;
+  }
+
+  #section-2 .top-2 {
+    flex-shrink: 0;
+  }
+
+  #section-2 {
+    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
+  }
+
+  #section-2 .section-2-navbar {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 8px;
+    padding: 8px 12px;
+  }
+
+  #section-2 .jamming-logo {
+    flex-shrink: 0;
+  }
+
+  #section-2 .jamming-logo svg {
+    width: 28px;
+    height: 32px;
+  }
+
+  #section-2 .search-box {
+    flex: 1 1 auto;
+    min-width: 0;
+    max-width: none;
+    gap: 8px;
+    justify-content: flex-start;
+  }
+
+  #section-2 .search {
+    flex: 1 1 0;
+    min-width: 0;
+    height: 34px;
+  }
+
+  #section-2 .search input {
+    min-width: 0;
+    padding-left: 10px;
+    font-size: 12px;
+  }
+
+  #section-2 .search-img-2,
+  #section-2 .local-file-nav-btn {
+    width: 32px;
+    height: 32px;
+    flex-shrink: 0;
+  }
+
+  #section-2 .room-code-badge {
+    padding: 6px 9px;
+    font-size: 11px;
+    flex-shrink: 0;
+    white-space: nowrap;
+  }
+
+  #section-1 nav.box {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    justify-content: center;
+    align-content: center;
+    gap: clamp(16px, 3vw, 28px);
+    flex: 1;
+    width: 100%;
+    padding: 20px clamp(16px, 4vw, 36px);
+  }
+
+  #section-1 nav.box .box-1,
+  #section-1 nav.box .box-2 {
+    margin-top: 0;
+    flex: 1 1 0;
+    min-width: 0;
+    max-width: 420px;
+    height: clamp(170px, 28vh, 260px);
+  }
+
+  #section-1 footer {
+    margin: 16px 16px 8px;
+  }
+
+  /* 2. Floating Bottom Navigation Dock (#mobile-bottom-nav) */
+  #mobile-bottom-nav.is-visible {
+    position: fixed;
+    left: 50%;
+    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%) translateZ(0);
+    z-index: 2180;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    gap: 5px;
+    width: calc(100vw - 70vw);
+    padding: 4px 6px;
+
+
+    background: rgba(255, 255, 255, 0.09);
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
+  box-shadow:
+    inset 0 2px 6px rgba(0, 0, 0, 0.35),
+    inset 0 1px 0 rgba(255, 255, 255, 0.06);
+
+    border-radius: 999px;
+  border-top-color: rgba(255, 255, 255, 0.24);
+  }
+
+  body.auth-pending #mobile-bottom-nav,
+  body[data-auth-checking="true"] #mobile-bottom-nav,
+  body:has(#login-section.active) #mobile-bottom-nav,
+  body:has(#section-social.dm-chat-open) #mobile-bottom-nav,
+  body:has(#section-2 .box-template.cinema-fullscreen) #mobile-bottom-nav,
+  body:has(#section-2 .box-template:fullscreen) #mobile-bottom-nav {
+    display: none !important;
+  }
+
+  .mobile-bottom-nav-btn,
+  .mob-nav-btn {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 2px;
+    min-width: 0;
+    height: 42px;
+    padding: 4px 12px;
+    border: none;
+    border-radius: 999px;
+    background: transparent;
+    color: rgba(245, 244, 236, 0.72);
+    white-space: nowrap;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background 180ms ease, color 180ms ease, box-shadow 180ms ease, transform 150ms ease;
+  }
+
+  .notif-btn svg{
+    height: 24px;
+  }
+
+  .mob-nav-btn svg {
+    width: 25px;
+    height: 25px;
+    flex-shrink: 0;
+  }
+
+  .mobile-nav-avatar {
+    width: 25px;
+    height: 25px;
+    border-radius: 50%;
+    object-fit: cover;
+    flex-shrink: 0;
+    border: 1.5px solid rgba(255, 255, 255, 0.28);
+    transition: border-color 180ms ease;
+  }
+
+  @media (hover: hover) {
+    .mob-nav-btn:hover {
+      color: #ffffff;
+      background: rgba(255, 255, 255, 0.08);
+    }
+  }
+
+  .mob-nav-btn:active {
+    transform: scale(0.96);
+  }
+
+  .mob-nav-btn.active,
+  .mob-nav-btn.is-active {
+    background: rgba(255, 255, 255, 0.14);
+    color: #ffffff;
+    font-weight: 600;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+  }
+
+  .mob-nav-btn.active .mobile-nav-avatar,
+  .mob-nav-btn.is-active .mobile-nav-avatar {
+    border-color: rgba(255, 255, 255, 0.92);
+  }
+
+  #profile-view-modal,
+  .profile-view-overlay {
+    padding-bottom: calc(84px + env(safe-area-inset-bottom, 0px));
+  }
+
+  #profile-view-card {
+    margin: auto;
+  }
+
+  .pv-settings-btn {
+    position: absolute;
+    top: 12px;
+    right: 50px;
+    z-index: 3;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 999px;
+    border: none;
+    background: rgba(6, 6, 14, 0.48);
+    color: rgba(255, 255, 255, 0.85);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    box-shadow:
+      0 4px 12px rgba(0, 0, 0, 0.32),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    -webkit-tap-highlight-color: transparent;
+    transition: background 220ms ease, color 180ms ease, transform 200ms ease;
+  }
+
+  @media (hover: hover) {
+    .pv-settings-btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+      transform: translateY(-1px);
+    }
+  }
+
+  .pv-settings-btn:active {
+    transform: scale(0.95);
+  }
+
+  @media (max-width: 450px) {
+    .mobile-bottom-nav-btn,
+    .mob-nav-btn {
+      padding: 4px 9px;
+    }
+
+    
+  }
+
+  /* 3. Help & Logout inside Settings + Social list bottom padding */
+  .settings-nav-divider.settings-mobile-only {
+    display: block;
+  }
+
+  .settings-nav-action.settings-mobile-only {
+    width: 100%;
+    display: flex;
+    align-items: center;
+    justify-content: flex-start;
+    gap: 10px;
+    padding: 9px 11px;
+    border-radius: 10px;
+    border: none;
+    background: transparent;
+    color: rgba(255, 255, 255, 0.74);
+    cursor: pointer;
+    transition: background 180ms ease, color 180ms ease, box-shadow 180ms ease;
+  }
+
+  .settings-nav-action.settings-mobile-only svg {
+    opacity: 0.72;
+    flex-shrink: 0;
+  }
+
+  .settings-nav-action.settings-mobile-only:hover {
+    background: rgba(255, 255, 255, 0.06);
+    color: #ffffff;
+  }
+
+  .settings-nav-action.settings-mobile-only:hover svg {
+    opacity: 1;
+  }
+
+  .settings-nav-action.settings-nav-action-danger.settings-mobile-only {
+    color: rgba(255, 138, 138, 0.92);
+  }
+
+  .settings-nav-action.settings-nav-action-danger.settings-mobile-only:hover {
+    background: rgba(255, 92, 92, 0.14);
+    color: #ffb3b3;
+  }
+
+  #section-social .dm-conversation-list {
+    padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+@media (max-width: 450px) {
+  #section-1 nav.box {
+    flex-direction: column;
+    flex-wrap: nowrap;
+    gap: 16px;
+  }
+
+  #section-1 nav.box .box-1,
+  #section-1 nav.box .box-2 {
+    flex: 0 0 auto;
+    width: 100%;
+    max-width: 460px;
+    height: clamp(160px, 24vh, 220px);
+  }
+}
+
+#mobile-bottom-nav.is-visible{
+width: calc(100vw - 70vw);
+}
+
+/* ============================================================
+   SETTINGS MODAL: MENU-FIRST FULL-SCREEN VIEW (PHONES <= 600px ONLY)
+   Tablets & desktop (> 600px) remain unchanged.
+   ============================================================ */
+.settings-sidebar-mobile-header,
+.settings-back-btn {
+  display: none;
+}
+
+.settings-topbar-left {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+
+@media (max-width: 600px) {
+  #settings-modal,
+  .settings-modal-overlay {
+    padding: 0;
+  }
+
+  .settings-modal-shell {
+    width: 100%;
+    height: 100vh;
+    height: 100dvh;
+    max-width: none;
+    max-height: none;
+    border-radius: 0;
+    overflow: hidden;
+    flex-direction: column;
+  }
+
+
+  #mobile-bottom-nav.is-visible {
+      width: calc(100vw - 50vw);
+    }
+
+  .settings-sidebar {
+    width: 100%;
+    height: 100%;
+    max-height: none;
+    flex: 1 1 auto;
+    border-right: none;
+    border-bottom: none;
+    padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+
+  .settings-sidebar-mobile-header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 2px 2px 4px;
+    flex-shrink: 0;
+  }
+
+  .settings-sidebar-mobile-title {
+    margin: 0;
+    font-size: 18px;
+    font-weight: 600;
+    color: #ffffff;
+  }
+
+  .settings-content-pane {
+    display: none;
+    width: 100%;
+    height: 100%;
+    flex: 1 1 auto;
+  }
+
+  .settings-modal-shell.is-detail-open .settings-sidebar {
+    display: none;
+  }
+
+  .settings-modal-shell.is-detail-open .settings-content-pane {
+    display: flex;
+  }
+
+  .settings-modal-shell.is-detail-open .settings-back-btn {
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 999px;
+    border: none;
+    background: rgba(255, 255, 255, 0.07);
+    box-shadow:
+      0 4px 12px rgba(0, 0, 0, 0.25),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    color: rgba(255, 255, 255, 0.88);
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex-shrink: 0;
+    cursor: pointer;
+    transition: background 200ms ease, color 200ms ease, transform 150ms ease;
+  }
+
+  .settings-modal-shell.is-detail-open .settings-back-btn:hover {
+    background: rgba(255, 255, 255, 0.13);
+    color: #ffffff;
+  }
+
+  .settings-modal-shell.is-detail-open .settings-back-btn:active {
+    transform: scale(0.95);
+  }
+
+  .settings-topbar {
+    padding: calc(14px + env(safe-area-inset-top, 0px)) 16px 14px;
+  }
+
+  .settings-body-scroll {
+    padding: 16px 16px calc(24px + env(safe-area-inset-bottom, 0px));
+  }
+}
+
+/* ============================================================
+   APK DOWNLOAD SUGGESTION BANNER (<= 925px ONLY)
+   Desktop (> 925px) remains unchanged.
+   ============================================================ */
+#apk-suggest-banner {
+  display: none;
+}
+
+@media (max-width: 925px) {
+  #apk-suggest-banner.is-visible {
+    position: fixed;
+    left: 50%;
+    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
+    transform: translateX(-50%) translateZ(0);
+    z-index: 1900;
+    width: min(440px, calc(100vw - 24px));
+    padding: 10px 10px 10px 12px;
+    border-radius: 16px;
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    background: rgba(16, 22, 47, 0.78);
+    backdrop-filter: blur(24px);
+    -webkit-backdrop-filter: blur(24px);
+    border-top-color: rgba(255, 255, 255, 0.24);
+    box-shadow:
+      0 18px 40px rgba(0, 0, 0, 0.5),
+      inset 0 1px 0 rgba(255, 255, 255, 0.16);
+    color: rgba(245, 244, 236, 0.94);
+    font-family: "Roboto", sans-serif;
+  }
+
+  .apk-suggest-icon {
+    width: 30px;
+    height: 30px;
+    border-radius: 10px;
+    flex-shrink: 0;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    background: rgba(255, 255, 255, 0.1);
+    color: #ffffff;
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
+  }
+
+  .apk-suggest-text {
+    flex: 1 1 auto;
+    min-width: 0;
+    font-size: 12.5px;
+    font-weight: 500;
+    line-height: 1.25;
+    color: rgba(255, 255, 255, 0.92);
+  }
+
+  .apk-suggest-download-btn {
+    flex-shrink: 0;
+    padding: 7px 12px;
+    border-radius: 999px;
+    background: #ffffff;
+    color: #10162f;
+    font-size: 11.5px;
+    font-weight: 700;
+    line-height: 1;
+    text-decoration: none;
+    white-space: nowrap;
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
+    -webkit-tap-highlight-color: transparent;
+    transition: opacity 160ms ease, transform 150ms ease;
+  }
+
+  .apk-suggest-close-btn {
+    width: 26px;
+    height: 26px;
+    padding: 0;
+    flex-shrink: 0;
+    border: none;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: rgba(255, 255, 255, 0.8);
+    font-size: 17px;
+    line-height: 1;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+    transition: background 160ms ease, color 160ms ease, transform 150ms ease;
+  }
+
+  @media (hover: hover) {
+    .apk-suggest-download-btn:hover {
+      opacity: 0.9;
+    }
+
+    .apk-suggest-close-btn:hover {
+      background: rgba(255, 255, 255, 0.16);
+      color: #ffffff;
+    }
+  }
+
+  .apk-suggest-download-btn:active,
+  .apk-suggest-close-btn:active {
+    transform: scale(0.95);
+  }
+}
+
+
