@@ -1,0 +1,8 @@
+[{
+      "relation": ["delegate_permission/common.handle_all_urls"],
+      "target": {
+        "namespace": "android_app",
+        "package_name": "com.onrender.jamming_lsy7.twa",
+        "sha256_cert_fingerprints": ["2F:A4:38:71:A3:9B:3A:1D:7E:16:B2:BD:8E:29:D8:04:FC:07:27:AF:07:6E:71:3D:77:2A:CD:CC:0A:D8:10:74"]
+      }
+    }]
