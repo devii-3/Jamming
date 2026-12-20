@@ -1244,6 +1244,19 @@
             },
         })
         );
+        app.get("/.well-known/assetlinks.json", (_req, res) => {
+        const assetLinksPath = path.join(frontendPath, ".well-known", "assetlinks.json");
+        if (!fs.existsSync(assetLinksPath)) {
+            return res.status(404).json({ error: "assetlinks.json not found." });
+        }
+        res.setHeader("Content-Type", "application/json");
+        res.setHeader("Cache-Control", "no-cache");
+        return res.sendFile(assetLinksPath, { dotfiles: "allow" });
+        });
+        app.use(
+        "/.well-known",
+        express.static(path.join(frontendPath, ".well-known"), { dotfiles: "allow" })
+        );
         app.use(express.static(frontendPath));
 
         // --- CUSTOM JAMMING AUTH ROUTES (SAVED IN MONGODB) ---
