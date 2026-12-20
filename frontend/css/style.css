@@ -64,6 +64,7 @@ button {
   align-items: center;
   justify-content: center;
   text-align: center;
+  line-height: 1;
 }
 
 [hidden] {
@@ -6900,14 +6901,6 @@ body.unread-badges-disabled .notif-unread-badge {
   display: none !important;
 }
 
-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  text-align: center;
-  line-height: 1;
-}
-
 /* =========================================================================
    SECTION SOCIAL: TWO-PANE DIRECT MESSAGING 
    ========================================================================= */
@@ -8332,6 +8325,8 @@ body.compact-chat .dm-bubble {
     max-width: 84%;
   }
 }
+
+
 
 /* ============================================================
    #section-social: Docked Right Call Pane & User Info Card
@@ -10264,6 +10259,12 @@ body.compact-chat .dm-bubble {
   }
 }
 
+@media (min-width: 923px){
+  #mobile-bottom-nav{
+    display: none;
+  }
+}
+
 /* =========================================================================
    REUSABLE FROSTED-GLASS LOADING OVERLAY
    ========================================================================= */
@@ -10401,18 +10402,23 @@ body.reduced-motion #jamming-loader-arc {
    DEDICATED TABLET & PHONE UI (<= 1024px ONLY)
    Desktop (> 1024px) layout, styling, and dropdown stay intact.
    ============================================================ */
-#mobile-bottom-nav,
-.settings-mobile-only,
-.pv-settings-btn {
-  display: none;
-}
 
+
+   
+   
 @media (max-width: 924px) {
   /* 1. Flexbox Lobby Layout (#section-1) */
   body:not(.auth-pending):not([data-auth-checking="true"]) #section-1:not([style*="display: none"]):not([style*="display:none"]) {
     display: flex !important;
     flex-direction: column;
   }
+
+    .mobile-bottom-nav-btn,
+  .mob-nav-btn {
+    font-size: 10px; 
+    font-weight: 500;
+  }
+
 
   #section-1 {
     padding-bottom: calc(96px + env(safe-area-inset-bottom, 0px));
@@ -10432,10 +10438,6 @@ body.reduced-motion #jamming-loader-arc {
 
   #section-2 .top-2 {
     flex-shrink: 0;
-  }
-
-  #section-2 {
-    padding-bottom: calc(76px + env(safe-area-inset-bottom, 0px));
   }
 
   #section-2 .section-2-navbar {
@@ -10518,32 +10520,28 @@ body.reduced-motion #jamming-loader-arc {
   #mobile-bottom-nav.is-visible {
     position: fixed;
     left: 50%;
-    bottom: calc(12px + env(safe-area-inset-bottom, 0px));
+    bottom: calc(25px + env(safe-area-inset-bottom, 0px));
     transform: translateX(-50%) translateZ(0);
     z-index: 2180;
+    pointer-events: auto;
     display: flex;
     align-items: center;
-    justify-content: center;
-    gap: 5px;
-    width: calc(100vw - 70vw);
-    padding: 4px 6px;
-
-
-    background: rgba(255, 255, 255, 0.09);
-  backdrop-filter: none;
-  -webkit-backdrop-filter: none;
-  box-shadow:
-    inset 0 2px 6px rgba(0, 0, 0, 0.35),
-    inset 0 1px 0 rgba(255, 255, 255, 0.06);
-
-    border-radius: 999px;
-  border-top-color: rgba(255, 255, 255, 0.24);
+    justify-content: space-around;
+    width: 300px;
+    height: 60px;
+    padding: 5px;
+    background: rgba(10, 14, 32, 0.78);
+    backdrop-filter: blur(28px) saturate(180%);
+    -webkit-backdrop-filter: blur(28px) saturate(180%);
+    border-radius: 60px;
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18);
   }
 
   body.auth-pending #mobile-bottom-nav,
   body[data-auth-checking="true"] #mobile-bottom-nav,
   body:has(#login-section.active) #mobile-bottom-nav,
   body:has(#section-social.dm-chat-open) #mobile-bottom-nav,
+  body:has(#section-2[style*="block"]) #mobile-bottom-nav,
   body:has(#section-2 .box-template.cinema-fullscreen) #mobile-bottom-nav,
   body:has(#section-2 .box-template:fullscreen) #mobile-bottom-nav {
     display: none !important;
@@ -10551,14 +10549,13 @@ body.reduced-motion #jamming-loader-arc {
 
   .mobile-bottom-nav-btn,
   .mob-nav-btn {
+    width: 70px;
     display: flex;
     flex-direction: column;
     align-items: center;
     justify-content: center;
     gap: 2px;
-    min-width: 0;
-    height: 42px;
-    padding: 4px 12px;
+    padding: 6px;
     border: none;
     border-radius: 999px;
     background: transparent;
@@ -10604,8 +10601,9 @@ body.reduced-motion #jamming-loader-arc {
   .mob-nav-btn.is-active {
     background: rgba(255, 255, 255, 0.14);
     color: #ffffff;
-    font-weight: 600;
+    font-weight: 400;
     box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.22);
+
   }
 
   .mob-nav-btn.active .mobile-nav-avatar,
@@ -10730,9 +10728,6 @@ body.reduced-motion #jamming-loader-arc {
   }
 }
 
-#mobile-bottom-nav.is-visible{
-width: calc(100vw - 70vw);
-}
 
 /* ============================================================
    SETTINGS MODAL: MENU-FIRST FULL-SCREEN VIEW (PHONES <= 600px ONLY)
@@ -10768,9 +10763,6 @@ width: calc(100vw - 70vw);
   }
 
 
-  #mobile-bottom-nav.is-visible {
-      width: calc(100vw - 50vw);
-    }
 
   .settings-sidebar {
     width: 100%;

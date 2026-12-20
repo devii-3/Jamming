@@ -309,6 +309,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const mobileBottomNav = document.getElementById("mobile-bottom-nav");
   const mobileNavHomeBtn = document.getElementById("mobile-nav-home");
   const mobileNavSocialBtn = document.getElementById("mobile-nav-social");
+  const mobNavSettingsBtn = document.getElementById("mob-nav-settings");
   const mobileNavProfileBtn = document.getElementById("mobile-nav-profile");
   const settingsHelpBtn = document.getElementById("settings-help-btn");
   const homeLogoBtn = document.getElementById("home-logo-btn");
@@ -1089,12 +1090,20 @@ window.addEventListener("DOMContentLoaded", () => {
     );
 
     const shouldShow =
-      isLoggedIn && !isLoginVisible && !isAuthChecking && !isDmThreadOpen && !isCinemaFullscreen;
+      isLoggedIn &&
+      !isLoginVisible &&
+      !isAuthChecking &&
+      !isInRoom &&
+      !isDmThreadOpen &&
+      !isCinemaFullscreen;
+    mobileBottomNav.hidden = !shouldShow;
     mobileBottomNav.classList.toggle("is-visible", shouldShow);
     mobileBottomNav.setAttribute("aria-hidden", shouldShow ? "false" : "true");
 
     let activeKey = isInRoom ? "" : "home";
-    if (isSelfAccountOpen || isSettingsOpen) {
+    if (isSettingsOpen) {
+      activeKey = "settings";
+    } else if (isSelfAccountOpen) {
       activeKey = "profile";
     } else if (isSocialVisible) {
       activeKey = "social";
@@ -1103,6 +1112,7 @@ window.addEventListener("DOMContentLoaded", () => {
     [
       [mobileNavHomeBtn, "home"],
       [mobileNavSocialBtn, "social"],
+      [mobNavSettingsBtn, "settings"],
       [mobileNavProfileBtn, "profile"],
     ].forEach(([btn, key]) => {
       if (!btn) return;
@@ -1127,6 +1137,11 @@ window.addEventListener("DOMContentLoaded", () => {
     if (profileViewModal?.classList.contains("active")) {
       closeProfileViewModal();
     }
+    if (activeRoomCode) {
+      partnerSpotifyTrack = null;
+      renderSpotifyPresenceIndicators();
+      resetRoomView(true);
+    }
     navigateTo("/");
   });
 
@@ -1136,6 +1151,15 @@ window.addEventListener("DOMContentLoaded", () => {
       closeProfileViewModal();
     }
     navigateTo("/social");
+  });
+
+  mobNavSettingsBtn?.addEventListener("click", () => {
+    closeOpenNotifPopups();
+    mobNavSettingsBtn.blur();
+    if (profileViewModal?.classList.contains("active")) {
+      closeProfileViewModal();
+    }
+    navigateTo("/settings");
   });
 
   mobileNavProfileBtn?.addEventListener("click", () => {
@@ -1632,7 +1656,9 @@ window.addEventListener("DOMContentLoaded", () => {
         renderNotificationsPopup();
         return;
       }
-      const res = await fetch(`/api/auth/profile?userId=${encodeURIComponent(notifEntry.senderId)}`);
+      const res = await fetch(`/api/auth/profile?userId=${encodeURIComponent(notifEntry.senderId)}`, {
+        credentials: "same-origin",
+      });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.user) {
         notifEntry.senderName = data.user.fullName || notifEntry.senderName || "Jammer";
@@ -1928,7 +1954,8 @@ window.addEventListener("DOMContentLoaded", () => {
     updateProfileUI();
     renderNotificationsPopup();
     if (currentUser?.userId) {
-      socket.emit("register-user", { userId: currentUser.userId });
+      socket.disconnect();
+      socket.connect();
       if (!normalizeRoutePath(window.location.pathname).startsWith("/social")) {
         loadDmConversations();
       }
@@ -2771,6 +2798,7 @@ window.addEventListener("DOMContentLoaded", () => {
         try {
           const res = await fetch(`/api/users/unblock/${encodeURIComponent(targetId)}`, {
             method: "POST",
+            credentials: "same-origin",
             headers: {
               "Content-Type": "application/json",
               "x-user-id": currentUser.userId,
@@ -2815,7 +2843,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(
         `/api/users/blocked?userId=${encodeURIComponent(currentUser.userId)}`,
-        { headers: { "x-user-id": currentUser.userId } }
+        { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
       );
       if (!res.ok || seq !== uaBlockedLoadSeq) return;
       const data = await res.json().catch(() => ({}));
@@ -2835,7 +2863,8 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!currentUser?.userId || currentUser.createdAt) return;
     try {
       const res = await fetch(
-        `/api/auth/profile?userId=${encodeURIComponent(currentUser.userId)}`
+        `/api/auth/profile?userId=${encodeURIComponent(currentUser.userId)}`,
+        { credentials: "same-origin" }
       );
       const data = await res.json().catch(() => null);
       if (res.ok && data?.user && currentUser?.userId === data.user.userId) {
@@ -2904,7 +2933,8 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const viewerQuery = currentUser?.userId ? `&viewerId=${encodeURIComponent(currentUser.userId)}` : "";
       const res = await fetch(
-        `/api/auth/profile?userId=${encodeURIComponent(targetId)}${viewerQuery}`
+        `/api/auth/profile?userId=${encodeURIComponent(targetId)}${viewerQuery}`,
+        { credentials: "same-origin" }
       );
       const data = await res.json().catch(() => null);
       if (res.ok && data?.user && profileViewTargetUser?.userId === targetId) {
@@ -3666,6 +3696,7 @@ window.addEventListener("DOMContentLoaded", () => {
   async function savePartialProfileToBackend(fields) {
     const res = await fetch("/api/auth/profile", {
       method: "PUT",
+      credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ userId: currentUser.userId, ...fields }),
     });
@@ -3746,6 +3777,7 @@ window.addEventListener("DOMContentLoaded", () => {
         const { res, data } = await withAppLoader("UPDATING ACCOUNT...", async () => {
           const response = await fetch("/api/auth/password", {
             method: "PUT",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               userId: currentUser.userId,
@@ -4064,6 +4096,7 @@ window.addEventListener("DOMContentLoaded", () => {
         await presenceSaveQueue.catch(() => {});
         const res = await fetch("/api/auth/profile", {
           method: "PUT",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
@@ -4166,6 +4199,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await withAppLoader("UPDATING ACCOUNT...", async () => {
         const res = await fetch("/api/account/delete", {
           method: "DELETE",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             userId: currentUser.userId,
@@ -4402,7 +4436,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
     try {
       const res = await fetch(
-        `/api/spotify/now-playing?userId=${encodeURIComponent(currentUser.userId)}`
+        `/api/spotify/now-playing?userId=${encodeURIComponent(currentUser.userId)}`,
+        { credentials: "same-origin" }
       );
       const data = await res.json().catch(() => null);
       if (!currentUser?.userId || !data) return;
@@ -4476,6 +4511,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch("/api/spotify/disconnect", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ userId: currentUser.userId }),
       });
@@ -4785,6 +4821,7 @@ window.addEventListener("DOMContentLoaded", () => {
         await withAppLoader("SENDING RESET CODE...", async () => {
           const res = await fetch("/api/auth/forgot-password", {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ identifier }),
           });
@@ -4805,6 +4842,7 @@ window.addEventListener("DOMContentLoaded", () => {
         await withAppLoader("RESETTING PASSWORD...", async () => {
           const res = await fetch("/api/auth/reset-password", {
             method: "POST",
+            credentials: "same-origin",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ identifier, code, newPassword }),
           });
@@ -4840,6 +4878,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await withAppLoader("SIGNING YOU IN...", async () => {
         const res = await fetch("/api/auth/login", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ identifier, password }),
         });
@@ -4862,6 +4901,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await withAppLoader("CREATING ACCOUNT...", async () => {
         const res = await fetch("/api/auth/register", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ fullName, identifier, password, profilePic: selectedAvatar }),
         });
@@ -5002,7 +5042,9 @@ window.addEventListener("DOMContentLoaded", () => {
 
     // Load saved message history before joining live stream to keep chronological order
     try {
-      const res = await fetch(`/api/rooms/${encodeURIComponent(activeRoomCode)}/messages`);
+      const res = await fetch(`/api/rooms/${encodeURIComponent(activeRoomCode)}/messages`, {
+        credentials: "same-origin",
+      });
       if (activeRoomCode !== room.roomCode) return;
       if (res.ok) {
         const history = await res.json();
@@ -5153,7 +5195,9 @@ window.addEventListener("DOMContentLoaded", () => {
   async function fetchExistingRooms() {
     if (!currentUser?.userId || !existingRoomsWrapper || !existingRoomsList) return;
     try {
-      const res = await fetch(`/api/rooms/mine/${encodeURIComponent(currentUser.userId)}`);
+      const res = await fetch(`/api/rooms/mine/${encodeURIComponent(currentUser.userId)}`, {
+        credentials: "same-origin",
+      });
       if (!res.ok) return;
       const rooms = await res.json();
       if (!Array.isArray(rooms) || rooms.length === 0) {
@@ -5187,7 +5231,7 @@ window.addEventListener("DOMContentLoaded", () => {
           try {
             const delRes = await fetch(
               `/api/rooms/${encodeURIComponent(btn.dataset.code)}?userId=${encodeURIComponent(currentUser.userId)}`,
-              { method: "DELETE" }
+              { method: "DELETE", credentials: "same-origin" }
             );
             if (!delRes.ok) {
               const errData = await delRes.json().catch(() => ({}));
@@ -5237,6 +5281,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await withAppLoader("CREATING WATCH ROOM...", async () => {
         const res = await fetch("/api/rooms", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             userId: currentUser.userId,
@@ -5306,6 +5351,7 @@ window.addEventListener("DOMContentLoaded", () => {
       return await withAppLoader("JOINING ROOM...", async () => {
         const res = await fetch("/api/rooms/join", {
           method: "POST",
+          credentials: "same-origin",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             roomCode: code,
@@ -5478,7 +5524,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const seq = ++gifLoadSeq;
     gifGrid.innerHTML = `<div style="grid-column:span 2;text-align:center;font-size:11px;opacity:0.7;padding:12px;">Loading GIFs...</div>`;
     try {
-      const res = await fetch(`/api/gifs?q=${encodeURIComponent(query)}`);
+      const res = await fetch(`/api/gifs?q=${encodeURIComponent(query)}`, {
+        credentials: "same-origin",
+      });
       const data = await res.json().catch(() => null);
       if (seq !== gifLoadSeq) return;
       if (!res.ok) {
@@ -8978,7 +9026,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(
         `/api/users/search?userId=${encodeURIComponent(currentUser.userId)}&q=${encodeURIComponent(cleanQuery)}`,
-        { headers: { "x-user-id": currentUser.userId } }
+        { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
       );
       if (!res.ok || seq !== dmUserSearchSeq) return;
       const data = await res.json().catch(() => null);
@@ -9399,7 +9447,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(
         `/api/dm/${encodeURIComponent(lookupParam)}?userId=${encodeURIComponent(currentUser.userId)}`,
-        { headers: { "x-user-id": currentUser.userId } }
+        { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
       );
       if (seq !== roomSocialLoadSeq || roomSocialPopup.hidden) return;
       const data = await res.json().catch(() => ({}));
@@ -9930,7 +9978,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(
         `/api/dm/conversations?userId=${encodeURIComponent(currentUser.userId)}`,
-        { headers: { "x-user-id": currentUser.userId } }
+        { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
       );
       if (!res.ok) return;
       const data = await res.json();
@@ -9976,7 +10024,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await withAppLoader("LOADING CONVERSATIONS...", async () => {
         const res = await fetch(
           `/api/dm/${encodeURIComponent(lookupParam)}?userId=${encodeURIComponent(currentUser.userId)}`,
-          { headers: { "x-user-id": currentUser.userId } }
+          { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
         );
         if (seq !== dmLoadSeq || shouldAbort?.()) return;
         const data = await res.json().catch(() => ({}));
@@ -10336,6 +10384,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const targetId = dmActiveFriend.friendId;
     const res = await fetch(`/api/users/block/${encodeURIComponent(targetId)}`, {
       method: "POST",
+      credentials: "same-origin",
       headers: {
         "Content-Type": "application/json",
         "x-user-id": currentUser.userId,
@@ -10374,6 +10423,7 @@ window.addEventListener("DOMContentLoaded", () => {
       `/api/dm/${encodeURIComponent(targetParam)}?userId=${encodeURIComponent(currentUser.userId)}`,
       {
         method: "DELETE",
+        credentials: "same-origin",
         headers: { "x-user-id": currentUser.userId },
       }
     );
@@ -10413,7 +10463,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const seq = ++dmGifLoadSeq;
     dmGifGrid.innerHTML = `<div style="grid-column:span 2;text-align:center;font-size:11px;opacity:0.7;padding:12px;">Loading GIFs...</div>`;
     try {
-      const res = await fetch(`/api/gifs?q=${encodeURIComponent(query)}`);
+      const res = await fetch(`/api/gifs?q=${encodeURIComponent(query)}`, {
+        credentials: "same-origin",
+      });
       const data = await res.json().catch(() => null);
       if (seq !== dmGifLoadSeq) return;
       if (!res.ok) {
@@ -10909,6 +10961,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch("/api/rooms", {
         method: "POST",
+        credentials: "same-origin",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           userId: currentUser.userId,

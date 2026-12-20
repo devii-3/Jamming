@@ -31,9 +31,39 @@
         const app = express();
         app.set("trust proxy", 1);
         const server = http.createServer(app);
+        const ALLOWED_CORS_ORIGINS = new Set(
+        [
+            process.env.RENDER_EXTERNAL_URL ||
+            process.env.BASE_URL ||
+            process.env.CLIENT_URL ||
+            process.env.APP_URL ||
+            "",
+            "http://localhost:3000",
+            "http://127.0.0.1:3000",
+        ]
+            .map((raw) => {
+            try {
+                return raw ? new URL(raw.trim()).origin : "";
+            } catch {
+                return "";
+            }
+            })
+            .filter(Boolean)
+        );
+
+        function isAllowedCorsOrigin(origin, callback) {
+        if (!origin) return callback(null, true);
+        try {
+            if (ALLOWED_CORS_ORIGINS.has(new URL(origin).origin)) {
+            return callback(null, true);
+            }
+        } catch {}
+        return callback(null, false);
+        }
+
         const io = new Server(server, {
         cors: {
-            origin: true,
+            origin: isAllowedCorsOrigin,
             methods: ["GET", "POST"],
             credentials: true,
         },
@@ -277,16 +307,69 @@
         async function getAuthenticatedProxyUserId(req) {
         const cookieToken = parseCookieValue(req.headers?.cookie, JAMMING_SESSION_COOKIE);
         const cookieUserId = verifySessionCookieToken(cookieToken);
-        const headerUserId =
-            typeof req.headers?.["x-user-id"] === "string" ? req.headers["x-user-id"].trim() : "";
-        const queryUserId =
-            typeof req.query?.userId === "string" ? req.query.userId.trim() : "";
-
-        const candidateId = cookieUserId || headerUserId || queryUserId;
-        if (!candidateId) return "";
-        const userExists = await User.exists({ userId: candidateId });
-        return userExists ? candidateId : "";
+        if (!cookieUserId) return "";
+        const userExists = await User.exists({ userId: cookieUserId });
+        return userExists ? cookieUserId : "";
         }
+
+        async function requireSessionUser(req, res, next) {
+        try {
+            const cookieToken = parseCookieValue(req.headers?.cookie, JAMMING_SESSION_COOKIE);
+            const cookieUserId = verifySessionCookieToken(cookieToken);
+            if (!cookieUserId) {
+            return res.status(401).json({ error: "Authentication required." });
+            }
+            const userExists = await User.exists({ userId: cookieUserId });
+            if (!userExists) {
+            return res.status(401).json({ error: "Authentication required." });
+            }
+            req.authUserId = cookieUserId;
+            return next();
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+        }
+
+        const authRateLimitBuckets = new Map();
+        const resetOtpFailedAttempts = new Map();
+        const AUTH_RATE_LIMIT_WINDOW_MS = 15 * 60 * 1000;
+        const AUTH_RATE_LIMIT_MAX = 10;
+        const MAX_RESET_OTP_ATTEMPTS = 5;
+
+        function createAuthRateLimiter(
+        bucketName,
+        maxAttempts = AUTH_RATE_LIMIT_MAX,
+        windowMs = AUTH_RATE_LIMIT_WINDOW_MS
+        ) {
+        return (req, res, next) => {
+            const now = Date.now();
+            const ip = req.ip || req.socket?.remoteAddress || "unknown";
+            const key = `${bucketName}:${ip}`;
+            const entry = authRateLimitBuckets.get(key);
+            if (!entry || now >= entry.resetAt) {
+            authRateLimitBuckets.set(key, { count: 1, resetAt: now + windowMs });
+            if (authRateLimitBuckets.size > 5000) {
+                for (const [k, v] of authRateLimitBuckets) {
+                if (now >= v.resetAt) authRateLimitBuckets.delete(k);
+                }
+            }
+            return next();
+            }
+            if (entry.count >= maxAttempts) {
+            const retryAfterSec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+            res.setHeader("Retry-After", String(retryAfterSec));
+            return res.status(429).json({
+                error: "Too many attempts. Please try again later.",
+            });
+            }
+            entry.count += 1;
+            return next();
+        };
+        }
+
+        const loginRateLimiter = createAuthRateLimiter("login");
+        const forgotPasswordRateLimiter = createAuthRateLimiter("forgot-password");
+        const resetPasswordRateLimiter = createAuthRateLimiter("reset-password");
 
         function ipv4FromMappedIpv6(host) {
         const mappedDotted = host.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
@@ -1125,7 +1208,7 @@
 
         app.use(
         cors({
-            origin: true,
+            origin: isAllowedCorsOrigin,
             credentials: true,
         })
         );
@@ -1227,7 +1310,7 @@
         });
 
         // 2. Sign in via Email OR Phone Number
-        app.post("/api/auth/login", async (req, res) => {
+        app.post("/api/auth/login", loginRateLimiter, async (req, res) => {
         try {
             const { identifier, password } = req.body || {};
             if (typeof identifier !== "string" || typeof password !== "string") {
@@ -1267,7 +1350,7 @@
         });
 
         // 2b. Forgot Password — Generate OTP hash (expires in 10 minutes) & send via email
-        app.post("/api/auth/forgot-password", async (req, res) => {
+        app.post("/api/auth/forgot-password", forgotPasswordRateLimiter, async (req, res) => {
         try {
             const { identifier } = req.body || {};
             if (typeof identifier !== "string" || !identifier.trim()) {
@@ -1320,6 +1403,7 @@
 
             user.resetCodeHash = resetCodeHash;
             user.resetCodeExpires = resetCodeExpires;
+            resetOtpFailedAttempts.delete(user.userId);
             await user.save();
 
             res.json({ message: "A 6-digit reset code has been sent to your email." });
@@ -1330,7 +1414,7 @@
         });
 
         // 2c. Reset Password — Verify 6-digit OTP & update password
-        app.post("/api/auth/reset-password", async (req, res) => {
+        app.post("/api/auth/reset-password", resetPasswordRateLimiter, async (req, res) => {
         try {
             const { identifier, code, newPassword } = req.body || {};
             if (
@@ -1366,6 +1450,7 @@
             if (new Date(user.resetCodeExpires).getTime() <= Date.now()) {
             user.resetCodeHash = "";
             user.resetCodeExpires = null;
+            resetOtpFailedAttempts.delete(user.userId);
             await user.save();
             return res.status(400).json({ error: "Reset code has expired. Please request a new one." });
             }
@@ -1376,6 +1461,17 @@
             expectedBuf.length !== actualBuf.length ||
             !crypto.timingSafeEqual(expectedBuf, actualBuf)
             ) {
+            const attempts = (resetOtpFailedAttempts.get(user.userId) || 0) + 1;
+            if (attempts >= MAX_RESET_OTP_ATTEMPTS) {
+                resetOtpFailedAttempts.delete(user.userId);
+                user.resetCodeHash = "";
+                user.resetCodeExpires = null;
+                await user.save();
+                return res.status(429).json({
+                error: "Too many invalid reset code attempts. Please request a new one.",
+                });
+            }
+            resetOtpFailedAttempts.set(user.userId, attempts);
             return res.status(400).json({ error: "Invalid reset code." });
             }
 
@@ -1384,6 +1480,7 @@
             user.salt = salt;
             user.resetCodeHash = "";
             user.resetCodeExpires = null;
+            resetOtpFailedAttempts.delete(user.userId);
             await user.save();
 
             setJammingSessionCookie(req, res, user.userId);
@@ -1448,10 +1545,9 @@
         });
 
         // 2d. Update User Account / Profile Settings
-        app.put("/api/auth/profile", async (req, res) => {
+        app.put("/api/auth/profile", requireSessionUser, async (req, res) => {
         try {
             const {
-            userId,
             fullName,
             username,
             pronouns,
@@ -1467,14 +1563,11 @@
             mfaEnabled,
             } = req.body || {};
 
-            if (typeof userId !== "string" || !userId.trim()) {
-            return res.status(400).json({ error: "User ID is required." });
-            }
             if (fullName !== undefined && (typeof fullName !== "string" || !fullName.trim())) {
             return res.status(400).json({ error: "Display name is required." });
             }
 
-            const user = await User.findOne({ userId: userId.trim() });
+            const user = await User.findOne({ userId: req.authUserId });
             if (!user) {
             return res.status(404).json({ error: "User account not found." });
             }
@@ -1594,17 +1687,14 @@
         });
 
         // 2d-bis. Change Password from Settings -> Password & Security
-        app.put("/api/auth/password", async (req, res) => {
+        app.put("/api/auth/password", requireSessionUser, async (req, res) => {
         try {
-            const { userId, currentPassword, newPassword } = req.body || {};
-            if (typeof userId !== "string" || !userId.trim()) {
-            return res.status(400).json({ error: "User ID is required." });
-            }
+            const { currentPassword, newPassword } = req.body || {};
             if (typeof newPassword !== "string" || newPassword.length < 4) {
             return res.status(400).json({ error: "New password must be at least 4 characters." });
             }
 
-            const user = await User.findOne({ userId: userId.trim() });
+            const user = await User.findOne({ userId: req.authUserId });
             if (!user) {
             return res.status(404).json({ error: "User account not found." });
             }
@@ -1636,20 +1726,12 @@
         });
 
         // 2e. Permanently Delete User Account & Associated Rooms/Messages
-        app.delete("/api/account/delete", async (req, res) => {
+        app.delete("/api/account/delete", requireSessionUser, async (req, res) => {
         try {
-            const rawUserId = req.body?.userId || req.query?.userId || req.headers["x-user-id"] || "";
             const rawEmail = req.body?.email || req.query?.email || "";
-            const cleanUserId = typeof rawUserId === "string" ? rawUserId.trim() : "";
             const cleanEmail = typeof rawEmail === "string" ? rawEmail.trim().toLowerCase() : "";
 
-            if (!cleanUserId && !cleanEmail) {
-            return res.status(400).json({ error: "Authenticated user ID or email is required." });
-            }
-
-            const user = await User.findOne(
-            cleanUserId ? { userId: cleanUserId } : { email: cleanEmail }
-            );
+            const user = await User.findOne({ userId: req.authUserId });
             if (!user) {
             return res.status(404).json({ error: "User account not found." });
             }
@@ -1901,12 +1983,9 @@
         }
         });
 
-        app.get("/api/spotify/now-playing", async (req, res) => {
+        app.get("/api/spotify/now-playing", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(req.query.userId || req.headers["x-user-id"] || "").trim();
-            if (!userId) {
-            return res.status(400).json({ error: "User ID is required." });
-            }
+            const userId = req.authUserId;
 
             const user = await User.findOne({ userId });
             if (!user || (!user.spotifyAccessToken && !user.spotifyRefreshToken)) {
@@ -2013,14 +2092,9 @@
         }
         });
 
-        app.post("/api/spotify/disconnect", async (req, res) => {
+        app.post("/api/spotify/disconnect", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(
-            req.body?.userId || req.query?.userId || req.headers["x-user-id"] || ""
-            ).trim();
-            if (!userId) {
-            return res.status(400).json({ error: "User ID is required." });
-            }
+            const userId = req.authUserId;
 
             const user = await User.findOneAndUpdate(
             { userId },
@@ -2175,17 +2249,17 @@
         });
 
         // Delete a room & its messages (used when replacing or deleting an existing room)
-        app.delete("/api/rooms/:roomCode", async (req, res) => {
+        app.delete("/api/rooms/:roomCode", requireSessionUser, async (req, res) => {
         try {
             const roomCode = String(req.params.roomCode || "").trim();
-            const userId = String(req.query.userId || req.body?.userId || "").trim();
+            const userId = req.authUserId;
             if (!roomCode) return res.status(400).json({ error: "Room code is required." });
 
             const room = await Room.findOne({ roomCode });
             if (!room) {
             return res.status(404).json({ error: "Room not found." });
             }
-            if (userId && room.ownerId !== userId) {
+            if (room.ownerId !== userId) {
             return res.status(403).json({ error: "Only the room owner can delete this room." });
             }
 
@@ -2387,10 +2461,9 @@
         return set;
         }
 
-        app.get("/api/users/search", async (req, res) => {
+        app.get("/api/users/search", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(req.query?.userId || req.headers["x-user-id"] || "").trim();
-            if (!userId) return res.status(400).json({ error: "User ID is required." });
+            const userId = req.authUserId;
 
             const cleanQuery = String(req.query?.q || "").trim().replace(/^@+/, "").trim();
             if (cleanQuery.length < 2) {
@@ -2447,10 +2520,9 @@
         }
         });
 
-        app.get("/api/dm/conversations", async (req, res) => {
+        app.get("/api/dm/conversations", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(req.query?.userId || req.headers["x-user-id"] || "").trim();
-            if (!userId) return res.status(400).json({ error: "User ID is required." });
+            const userId = req.authUserId;
 
             const currentUser = await User.findOne({ userId }).lean();
             if (!currentUser) return res.status(404).json({ error: "User account not found." });
@@ -2526,10 +2598,9 @@
         }
         });
 
-        app.get("/api/dm/:friendId", async (req, res) => {
+        app.get("/api/dm/:friendId", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(req.query?.userId || req.headers["x-user-id"] || "").trim();
-            if (!userId) return res.status(400).json({ error: "User ID is required." });
+            const userId = req.authUserId;
 
             const rawFriendId = String(req.params.friendId || "").trim();
             if (!rawFriendId) return res.status(400).json({ error: "Friend ID is required." });
@@ -2594,8 +2665,7 @@
 
         async function clearDmConversationHandler(req, res) {
         try {
-            const userId = String(req.query?.userId || req.body?.userId || req.headers["x-user-id"] || "").trim();
-            if (!userId) return res.status(400).json({ error: "User ID is required." });
+            const userId = req.authUserId;
 
             const rawFriendId = String(req.params.friendId || "").trim();
             if (!rawFriendId) return res.status(400).json({ error: "Friend ID is required." });
@@ -2628,8 +2698,8 @@
         }
         }
 
-        app.delete("/api/dm/:friendId", clearDmConversationHandler);
-        app.post("/api/dm/:friendId/clear", clearDmConversationHandler);
+        app.delete("/api/dm/:friendId", requireSessionUser, clearDmConversationHandler);
+        app.post("/api/dm/:friendId/clear", requireSessionUser, clearDmConversationHandler);
 
         async function formatBlockedUsersList(blockedIds = []) {
         const cleanIds = Array.from(
@@ -2706,10 +2776,9 @@
         };
         }
 
-        app.get("/api/users/blocked", async (req, res) => {
+        app.get("/api/users/blocked", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(req.query?.userId || req.headers["x-user-id"] || "").trim();
-            if (!userId) return res.status(400).json({ error: "User ID is required." });
+            const userId = req.authUserId;
             const currentUser = await User.findOne({ userId }).lean();
             if (!currentUser) return res.status(404).json({ error: "User account not found." });
             const blockedUsers = await formatBlockedUsersList(currentUser.blockedUsers);
@@ -2719,12 +2788,12 @@
         }
         });
 
-        app.post("/api/users/block/:targetId", async (req, res) => {
+        app.post("/api/users/block/:targetId", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(req.body?.userId || req.query?.userId || req.headers["x-user-id"] || "").trim();
+            const userId = req.authUserId;
             const targetId = String(req.params.targetId || "").trim();
-            if (!userId || !targetId || userId === targetId) {
-            return res.status(400).json({ error: "Valid user ID and target ID are required." });
+            if (!targetId || userId === targetId) {
+            return res.status(400).json({ error: "Valid target ID is required." });
             }
             const result = await blockUserForAccount(userId, targetId);
             if (result.status !== 200) {
@@ -2736,17 +2805,17 @@
         }
         });
 
-        app.post("/api/users/unblock/:targetId", async (req, res) => {
+        app.post("/api/users/unblock/:targetId", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(req.body?.userId || req.query?.userId || req.headers["x-user-id"] || "").trim();
+            const userId = req.authUserId;
             const targetId = String(req.params.targetId || "").trim();
-            if (!userId || !targetId) {
-            return res.status(400).json({ error: "Valid user ID and target ID are required." });
+            if (!targetId) {
+            return res.status(400).json({ error: "Valid target ID is required." });
             }
             const updatedUser = await User.findOneAndUpdate(
             { userId },
             { $pull: { blockedUsers: targetId } },
-            { new: true }
+            { returnDocument: "after" }
             ).lean();
             if (!updatedUser) return res.status(404).json({ error: "User account not found." });
             const blockedUsers = await formatBlockedUsersList(updatedUser.blockedUsers);
@@ -2756,12 +2825,12 @@
         }
         });
 
-        app.post("/api/friends/block", async (req, res) => {
+        app.post("/api/friends/block", requireSessionUser, async (req, res) => {
         try {
-            const userId = String(req.body?.userId || req.headers["x-user-id"] || "").trim();
+            const userId = req.authUserId;
             const friendId = String(req.body?.friendId || "").trim();
-            if (!userId || !friendId || userId === friendId) {
-            return res.status(400).json({ error: "Valid user ID and friend ID are required." });
+            if (!friendId || userId === friendId) {
+            return res.status(400).json({ error: "Valid friend ID is required." });
             }
             const result = await blockUserForAccount(userId, friendId);
             if (result.status !== 200) {
@@ -2983,19 +3052,35 @@
         }
         }
 
-        io.on("connection", (socket) => {
-        const handshakeUserId =
-            typeof socket.handshake?.auth?.userId === "string"
-            ? socket.handshake.auth.userId
-            : typeof socket.handshake?.query?.userId === "string"
-            ? socket.handshake.query.userId
-            : "";
-        if (handshakeUserId.trim()) {
-            registerSocketUser(socket, handshakeUserId);
+        async function resolveAuthenticatedSocketUserId(socket) {
+        const registered = String(socket.data?.registeredUserId || "").trim();
+        if (registered) return registered;
+        const cookieToken = parseCookieValue(socket.handshake?.headers?.cookie, JAMMING_SESSION_COOKIE);
+        const cookieUserId = verifySessionCookieToken(cookieToken);
+        if (!cookieUserId) return "";
+        const userExists = await User.exists({ userId: cookieUserId }).catch(() => null);
+        if (!userExists || socket.disconnected) return "";
+        await registerSocketUser(socket, cookieUserId);
+        return cookieUserId;
         }
 
-        socket.on("register-user", ({ userId } = {}) => {
-            registerSocketUser(socket, userId);
+        io.on("connection", (socket) => {
+        const handshakeCookieToken = parseCookieValue(
+            socket.handshake?.headers?.cookie,
+            JAMMING_SESSION_COOKIE
+        );
+        const verifiedHandshakeUserId = verifySessionCookieToken(handshakeCookieToken);
+        if (verifiedHandshakeUserId) {
+            User.exists({ userId: verifiedHandshakeUserId })
+            .then((exists) => {
+                if (!exists || socket.disconnected) return;
+                registerSocketUser(socket, verifiedHandshakeUserId);
+            })
+            .catch(() => {});
+        }
+
+        socket.on("register-user", async () => {
+            await resolveAuthenticatedSocketUserId(socket);
         });
 
         socket.on("unregister-user", () => {
@@ -3004,14 +3089,15 @@
 
         socket.on("send-dm", async (payload = {}, ack) => {
             try {
-            const senderId = String(
-                socket.data?.registeredUserId || socket.data?.user?.userId || payload?.senderId || ""
-            ).trim();
+            const senderId = await resolveAuthenticatedSocketUserId(socket);
             const rawReceiverId = typeof payload?.receiverId === "string" ? payload.receiverId.trim() : "";
             const receiverId = rawReceiverId === "saved" ? senderId : rawReceiverId;
 
-            if (!senderId || !receiverId) {
-                return ack?.({ ok: false, error: "Sender and receiver are required." });
+            if (!senderId) {
+                return ack?.({ ok: false, error: "Authentication required." });
+            }
+            if (!receiverId) {
+                return ack?.({ ok: false, error: "Receiver is required." });
             }
 
             const isSaved = senderId === receiverId;
@@ -3103,12 +3189,13 @@
 
         socket.on("dm-react", async (payload = {}, ack) => {
             try {
-            const userId = String(
-                socket.data?.registeredUserId || socket.data?.user?.userId || payload?.userId || ""
-            ).trim();
+            const userId = await resolveAuthenticatedSocketUserId(socket);
+            if (!userId) {
+                return ack?.({ ok: false, error: "Authentication required." });
+            }
             const messageId = String(payload?.messageId || "").trim();
             const emoji = typeof payload?.emoji === "string" ? payload.emoji.trim().slice(0, 16) : "";
-            if (!userId || !mongoose.isValidObjectId(messageId) || !emoji) {
+            if (!mongoose.isValidObjectId(messageId) || !emoji) {
                 return ack?.({ ok: false, error: "Invalid reaction request." });
             }
 
@@ -3147,12 +3234,13 @@
 
         socket.on("dm-edit", async (payload = {}, ack) => {
             try {
-            const userId = String(
-                socket.data?.registeredUserId || socket.data?.user?.userId || payload?.userId || ""
-            ).trim();
+            const userId = await resolveAuthenticatedSocketUserId(socket);
+            if (!userId) {
+                return ack?.({ ok: false, error: "Authentication required." });
+            }
             const messageId = String(payload?.messageId || "").trim();
             const cleanText = typeof payload?.text === "string" ? payload.text.trim().slice(0, 4000) : "";
-            if (!userId || !mongoose.isValidObjectId(messageId)) {
+            if (!mongoose.isValidObjectId(messageId)) {
                 return ack?.({ ok: false, error: "Invalid edit request." });
             }
 
@@ -3185,11 +3273,12 @@
 
         socket.on("dm-delete", async (payload = {}, ack) => {
             try {
-            const userId = String(
-                socket.data?.registeredUserId || socket.data?.user?.userId || payload?.userId || ""
-            ).trim();
+            const userId = await resolveAuthenticatedSocketUserId(socket);
+            if (!userId) {
+                return ack?.({ ok: false, error: "Authentication required." });
+            }
             const messageId = String(payload?.messageId || "").trim();
-            if (!userId || !mongoose.isValidObjectId(messageId)) {
+            if (!mongoose.isValidObjectId(messageId)) {
                 return ack?.({ ok: false, error: "Invalid delete request." });
             }
 
@@ -3267,13 +3356,13 @@
 
         socket.on("friend-request-send", async (payload = {}, ack) => {
             try {
-            const fromUserId =
-                typeof payload?.fromUserId === "string"
-                ? payload.fromUserId.trim()
-                : String(socket.data?.registeredUserId || socket.data?.user?.userId || "").trim();
+            const fromUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!fromUserId) {
+                return ack?.({ ok: false, error: "Authentication required." });
+            }
             const toUserId = typeof payload?.toUserId === "string" ? payload.toUserId.trim() : "";
 
-            if (!fromUserId || !toUserId || fromUserId === toUserId) {
+            if (!toUserId || fromUserId === toUserId) {
                 return ack?.({ ok: false, error: "Invalid user target." });
             }
 
@@ -3338,15 +3427,15 @@
 
         socket.on("friend-request-respond", async (payload = {}, ack) => {
             try {
-            const userId =
-                typeof payload?.userId === "string"
-                ? payload.userId.trim()
-                : String(socket.data?.registeredUserId || socket.data?.user?.userId || "").trim();
+            const userId = await resolveAuthenticatedSocketUserId(socket);
+            if (!userId) {
+                return ack?.({ ok: false, error: "Authentication required." });
+            }
             const fromUserId =
                 typeof payload?.fromUserId === "string" ? payload.fromUserId.trim() : "";
             const action = payload?.action === "accept" ? "accept" : payload?.action === "decline" ? "decline" : "";
 
-            if (!userId || !fromUserId || !action || userId === fromUserId) {
+            if (!fromUserId || !action || userId === fromUserId) {
                 return ack?.({ ok: false, error: "Invalid friend request action." });
             }
 
@@ -3914,13 +4003,7 @@
             }
         }
 
-        const queryUserIdToPropagate =
-            !parseCookieValue(req.headers?.cookie, JAMMING_SESSION_COOKIE) &&
-            !req.headers?.["x-user-id"] &&
-            typeof req.query?.userId === "string" &&
-            req.query.userId.trim()
-            ? authUserId
-            : "";
+        const queryUserIdToPropagate = "";
 
         const proxyController = new AbortController();
         const onClientClose = () => {
@@ -4204,112 +4287,23 @@
 
         app.post("/api/media/resolve", async (req, res) => {
         try {
-            let { url } = req.body || {};
-            if (!url || typeof url !== "string") {
-            return res.status(400).json({ error: "Valid URL is required." });
+            const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+            const check = await validateSafeExternalUrl(rawUrl);
+            if (!check.ok) {
+            return res.status(400).json({ error: check.error });
             }
 
-            url = url.trim();
-            if (!/^https?:\/\//i.test(url)) {
-            url = `https://${url}`;
-            }
-
-            let parsedUrl;
-            try {
-            parsedUrl = new URL(url);
-            } catch {
-            return res.status(400).json({ error: "Invalid URL format." });
-            }
-
-            if ((parsedUrl.protocol !== "http:" && parsedUrl.protocol !== "https:") || isBlockedHost(parsedUrl.hostname)) {
-            return res.status(400).json({ error: "URL host is not allowed." });
-            }
-
-            // 1. Direct media extensions (.mp4, .webm, .m3u8, .mp3, .ogg)
-            if (/\.(mp4|webm|ogg|mp3|wav)(\?.*)?$/i.test(url)) {
-            return res.json({ type: "direct", platform: "DIRECT", url });
-            }
-            if (/\.m3u8(\?.*)?$/i.test(url)) {
-            return res.json({ type: "hls", platform: "HLS", url });
-            }
-
-            // 2. Fetch target URL (follows shortlinks like bit.ly, youtu.be, etc.)
-            const response = await fetch(url, {
-            redirect: "follow",
-            signal: AbortSignal.timeout(8000),
-            headers: {
-                "User-Agent":
-                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36",
-                Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
-            },
-            });
-
-            const finalUrl = response.url || url;
-            try {
-            const resolvedHost = new URL(finalUrl).hostname;
-            if (isBlockedHost(resolvedHost)) {
-                return res.status(400).json({ error: "Resolved URL host is not allowed." });
-            }
-            } catch {
-            return res.status(400).json({ error: "Invalid resolved URL." });
-            }
-
-            const contentType = (response.headers.get("content-type") || "").toLowerCase();
-
-            // Check if the resolved URL itself is a direct video/audio stream
-            if (contentType.startsWith("video/") || contentType.startsWith("audio/")) {
-            return res.json({ type: "direct", platform: "DIRECT", url: finalUrl });
-            }
-            if (contentType.includes("mpegurl")) {
-            return res.json({ type: "hls", platform: "HLS", url: finalUrl });
-            }
-
-            if (!response.ok) {
-            return res.json({
-                type: "iframe",
-                platform: "WEB",
-                url: finalUrl,
-                resolvedUrl: finalUrl,
-            });
-            }
-
-            const html = await response.text();
-
-            // 3. Extract OpenGraph / Twitter Player iframe or direct og:video stream
-            const ogVideoSecure = extractMetaContent(html, "property", "og:video:secure_url");
-            const ogVideo =
-            extractMetaContent(html, "property", "og:video:url") ||
-            extractMetaContent(html, "property", "og:video");
-            const twitterPlayer = extractMetaContent(html, "name", "twitter:player");
-            const directMp4InHtml = html.match(/https?:\/\/[^"'\\\s<>]+\.(?:mp4|m3u8)(?:\?[^"'\\\s<>]*)?/i);
-
-            const extracted =
-            ogVideoSecure ||
-            ogVideo ||
-            twitterPlayer ||
-            directMp4InHtml?.[0] ||
-            "";
-
-            if (extracted) {
-            const cleanUrl = extracted.replace(/&amp;/g, "&");
-            if (/\.m3u8(\?.*)?$/i.test(cleanUrl)) {
-                return res.json({ type: "hls", platform: "HLS", url: cleanUrl, resolvedUrl: finalUrl });
-            }
-            if (/\.(mp4|webm|ogg)(\?.*)?$/i.test(cleanUrl)) {
-                return res.json({ type: "direct", platform: "DIRECT", url: cleanUrl, resolvedUrl: finalUrl });
-            }
-            return res.json({ type: "iframe", platform: "EMBED", url: cleanUrl, resolvedUrl: finalUrl });
-            }
-
-            // 4. Fallback: return expanded URL for iframe embedding
-            return res.json({
-            type: "iframe",
-            platform: "WEB",
-            url: finalUrl,
-            resolvedUrl: finalUrl,
-            });
+            const result = await resolveExternalMediaStream(check.parsed.href);
+            return res.json(result);
         } catch (err) {
-            console.error("Media resolve error:", err.message);
+            console.error("POST /api/media/resolve error:", err.message);
+            if (err.statusCode === 400) {
+            return res.status(400).json({ error: err.message });
+            }
+            const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
+            if (isValidSafeHttpUrl(rawUrl)) {
+            return res.json({ type: "iframe", embedUrl: rawUrl });
+            }
             return res.status(500).json({ error: "Could not resolve media link." });
         }
         });
