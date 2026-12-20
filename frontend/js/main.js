@@ -8502,6 +8502,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const dmEmptyState = document.getElementById("dm-empty-state");
   const dmChatActive = document.getElementById("dm-chat-active");
   const dmHeaderProfileBtn = document.getElementById("dm-header-profile-btn");
+  const dmChatBackBtn = document.getElementById("dm-chat-back-btn");
   const dmHeaderAvatarWrap = document.getElementById("dm-header-avatar-wrap");
   const dmHeaderName = document.getElementById("dm-header-name");
   const dmVoiceCallBtn = document.getElementById("dm-voice-call-btn");
@@ -8572,6 +8573,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const dmAttachBtn = document.getElementById("dm-attach-btn");
   const dmMessageInput = document.getElementById("dm-message-input");
   const dmEmojiBtn = document.getElementById("dm-emoji-btn");
+  const dmSendBtn = document.getElementById("dm-send-btn");
   const dmIncomingCallBanner = document.getElementById("dm-incoming-call-banner");
   const dmIncomingCallAvatar = document.getElementById("dm-incoming-call-avatar");
   const dmIncomingCallName = document.getElementById("dm-incoming-call-name");
@@ -9591,6 +9593,27 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function isDmAnyEmojiOnly(msg) {
+    if (!msg || msg.mediaUrl || (msg.replyTo && (msg.replyTo.text || msg.replyTo.senderName))) {
+      return false;
+    }
+    const clean = String(msg.text || "").trim();
+    if (!clean) return false;
+    const compact = clean.replace(/\s+/g, "");
+    if (!compact || /[A-Za-z0-9]/.test(compact)) return false;
+    let segments;
+    if (typeof Intl !== "undefined" && typeof Intl.Segmenter === "function") {
+      segments = Array.from(
+        new Intl.Segmenter(undefined, { granularity: "grapheme" }).segment(compact),
+        (s) => s.segment
+      );
+    } else {
+      segments = Array.from(compact);
+    }
+    if (segments.length < 1) return false;
+    return segments.every((seg) => /\p{Extended_Pictographic}/u.test(seg));
+  }
+
   function isDmEmojiOnly(msg) {
     if (!chatSettings.largeEmojiOnly) return false;
     if (!msg || msg.mediaUrl || (msg.replyTo && (msg.replyTo.text || msg.replyTo.senderName))) {
@@ -9882,8 +9905,16 @@ window.addEventListener("DOMContentLoaded", () => {
     moreAnchor.appendChild(moreMenu);
     actionsToolbar.appendChild(moreAnchor);
 
+    const safeMedia = sanitizeDmMediaSrc(msg.mediaUrl);
+    const mediaOnly = Boolean(
+      safeMedia &&
+      !String(msg.text || "").trim() &&
+      !(msg.replyTo && (msg.replyTo.text || msg.replyTo.senderName))
+    );
+    const anyEmojiOnly = isDmAnyEmojiOnly(msg);
+
     const bubble = document.createElement("div");
-    bubble.className = `dm-bubble ${isMine ? "mine" : "theirs"}${emojiOnly ? " is-emoji-only" : ""}`;
+    bubble.className = `dm-bubble ${isMine ? "mine" : "theirs"}${emojiOnly ? " is-emoji-only" : ""}${anyEmojiOnly ? " is-emoji-plain" : ""}${mediaOnly ? " is-media-only" : ""}`;
 
     if (msg.replyTo && (msg.replyTo.text || msg.replyTo.senderName)) {
       const qBox = document.createElement("div");
@@ -9908,13 +9939,16 @@ window.addEventListener("DOMContentLoaded", () => {
       bubble.appendChild(qBox);
     }
 
-    const safeMedia = sanitizeDmMediaSrc(msg.mediaUrl);
     if (safeMedia) {
       const img = document.createElement("img");
       img.className = "dm-msg-media";
       img.src = safeMedia;
       img.alt = "Attachment";
       img.loading = "lazy";
+      img.addEventListener("click", (e) => {
+        e.stopPropagation();
+        openSuiMediaLightbox(safeMedia);
+      });
       bubble.appendChild(img);
     }
 
@@ -9954,8 +9988,15 @@ window.addEventListener("DOMContentLoaded", () => {
     reactionsWrap.className = "dm-msg-reactions";
     renderDmMessageReactions(msg, reactionsWrap);
 
+    const swipeIcon = document.createElement("span");
+    swipeIcon.className = "dm-swipe-reply-icon";
+    swipeIcon.setAttribute("aria-hidden", "true");
+    swipeIcon.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"></polyline><path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>';
+
     row.appendChild(bodyWrap);
     row.appendChild(reactionsWrap);
+    row.appendChild(swipeIcon);
 
     dmMessagesContainer.appendChild(row);
     if (scroll) {
@@ -11389,6 +11430,12 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   });
 
+  dmChatBackBtn?.addEventListener("click", () => {
+    closeDmHeaderMoreMenu();
+    closeDmPopovers();
+    navigateTo("/social");
+  });
+
   dmMenuExitBtn?.addEventListener("click", () => {
     closeDmHeaderMoreMenu();
     navigateTo("/social");
@@ -11672,6 +11719,140 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  dmSendBtn?.addEventListener("click", () => {
+    if (typeof dmComposerForm?.requestSubmit === "function") {
+      dmComposerForm.requestSubmit();
+    } else {
+      dmComposerForm?.dispatchEvent(
+        typeof Event === "function"
+          ? new Event("submit", { cancelable: true })
+          : { type: "submit", preventDefault: () => {} }
+      );
+    }
+  });
+
+  // Right-to-left swipe-to-reply touch gesture (delegated on DM messages container)
+  if (dmMessagesContainer) {
+    const DM_SWIPE_THRESHOLD = 45;
+    const DM_SWIPE_MAX_OFFSET = -68;
+    let activeDmSwipe = null;
+
+    const resetDmSwipe = (swipe, shouldTriggerReply) => {
+      if (!swipe) return;
+      if (swipe.bubble) {
+        swipe.bubble.style.transition = "transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)";
+        swipe.bubble.style.transform = "translateX(0)";
+        setTimeout(() => {
+          if (activeDmSwipe?.bubble !== swipe.bubble && swipe.bubble) {
+            swipe.bubble.style.transition = "";
+            swipe.bubble.style.transform = "";
+          }
+        }, 220);
+      }
+      swipe.row?.classList.remove("is-swipe-ready");
+
+      if (shouldTriggerReply && swipe.locked && swipe.offset <= -DM_SWIPE_THRESHOLD && swipe.msgId) {
+        const msg = dmMessages.find((m) => String(m._id || "") === swipe.msgId);
+        if (msg) {
+          closeDmMessageMenus();
+          setDmReplyTarget(msg);
+          dmMessageInput?.focus();
+        }
+      }
+    };
+
+    dmMessagesContainer.addEventListener(
+      "touchstart",
+      (e) => {
+        if (e.touches.length !== 1) return;
+        const target = e.target;
+        if (
+          !(target instanceof Element) ||
+          target.closest(".dm-msg-actions, .dm-msg-more-menu, .dm-reaction-pill, .dm-room-invite-btn")
+        ) {
+          return;
+        }
+        const row = target.closest(".dm-msg-row");
+        const bubble = row?.querySelector(".dm-bubble");
+        if (!row || !bubble) return;
+        const touch = e.touches[0];
+        activeDmSwipe = {
+          row,
+          bubble,
+          msgId: row.dataset.dmId || "",
+          startX: touch.clientX,
+          startY: touch.clientY,
+          offset: 0,
+          locked: false,
+          aborted: false,
+          vibrated: false,
+        };
+      },
+      { passive: true }
+    );
+
+    dmMessagesContainer.addEventListener(
+      "touchmove",
+      (e) => {
+        if (!activeDmSwipe || activeDmSwipe.aborted || e.touches.length !== 1) return;
+        const touch = e.touches[0];
+        const deltaX = touch.clientX - activeDmSwipe.startX;
+        const deltaY = touch.clientY - activeDmSwipe.startY;
+
+        if (!activeDmSwipe.locked) {
+          if (Math.abs(deltaY) > Math.abs(deltaX)) {
+            activeDmSwipe.aborted = true;
+            return;
+          }
+          if (deltaX >= 0) return;
+          if (deltaX < -6) {
+            activeDmSwipe.locked = true;
+            activeDmSwipe.bubble.style.transition = "none";
+          } else {
+            return;
+          }
+        }
+
+        if (e.cancelable) e.preventDefault();
+        const offset = Math.max(DM_SWIPE_MAX_OFFSET, Math.min(0, deltaX));
+        activeDmSwipe.offset = offset;
+        activeDmSwipe.bubble.style.transform = `translateX(${offset}px)`;
+
+        const pastThreshold = offset <= -DM_SWIPE_THRESHOLD;
+        activeDmSwipe.row.classList.toggle("is-swipe-ready", pastThreshold);
+        if (pastThreshold && !activeDmSwipe.vibrated) {
+          activeDmSwipe.vibrated = true;
+          if (typeof navigator.vibrate === "function") {
+            try {
+              navigator.vibrate(10);
+            } catch (_) {}
+          }
+        }
+      },
+      { passive: false }
+    );
+
+    dmMessagesContainer.addEventListener(
+      "touchend",
+      () => {
+        const swipe = activeDmSwipe;
+        activeDmSwipe = null;
+        resetDmSwipe(swipe, true);
+      },
+      { passive: true }
+    );
+
+    dmMessagesContainer.addEventListener(
+      "touchcancel",
+      () => {
+        const swipe = activeDmSwipe;
+        activeDmSwipe = null;
+        resetDmSwipe(swipe, false);
+      },
+      { passive: true }
+    );
+  }
+
   dmMessageInput?.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.isComposing) return;
     const enterSends = Boolean(chatSettings.enterToSend);
@@ -11703,6 +11884,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const bubble = row.querySelector(".dm-bubble");
       if (bubble) {
         bubble.classList.toggle("is-emoji-only", isDmEmojiOnly(local || updatedMsg));
+        bubble.classList.toggle("is-emoji-plain", isDmAnyEmojiOnly(local || updatedMsg));
         const textNode = bubble.querySelector(".dm-msg-text");
         if (textNode) {
           textNode.textContent = updatedMsg.text || "";
