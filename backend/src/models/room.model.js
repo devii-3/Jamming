@@ -12,6 +12,10 @@ const roomSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    controllers: {
+      type: [String],
+      default: [],
+    },
     roomType: {
       type: String,
       enum: ["temporary", "permanent"],

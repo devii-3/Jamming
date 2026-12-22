@@ -38,6 +38,7 @@
             process.env.CLIENT_URL ||
             process.env.APP_URL ||
             "",
+            "https://jamming-lsy7.onrender.com",
             "http://localhost:3000",
             "http://127.0.0.1:3000",
         ]
@@ -223,14 +224,33 @@
         const MEDIA_BROWSER_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
+        const EPHEMERAL_DEV_SESSION_SECRET = crypto.randomBytes(32).toString("hex");
+        const EPHEMERAL_DEV_SPOTIFY_SECRET = crypto.randomBytes(32).toString("hex");
+        let warnedMissingSessionSecret = false;
+        let warnedMissingSpotifySecret = false;
+
         function getSessionSecret() {
-        return (
-            process.env.SESSION_SECRET ||
-            process.env.SPOTIFY_STATE_SECRET ||
-            process.env.SPOTIFY_CLIENT_SECRET ||
-            process.env.IMAGEKIT_PRIVATE_KEY ||
-            "jamming_session_secret"
+        const configured =
+            process.env.SESSION_SECRET?.trim() ||
+            process.env.SPOTIFY_STATE_SECRET?.trim();
+        if (configured) return configured;
+        if (process.env.NODE_ENV === "production") {
+            throw new Error("SESSION_SECRET environment variable is required in production.");
+        }
+        if (!warnedMissingSessionSecret) {
+            warnedMissingSessionSecret = true;
+            console.warn(
+                "[security] SESSION_SECRET is not set; using an ephemeral dev secret for this process."
+            );
+        }
+        return EPHEMERAL_DEV_SESSION_SECRET;
+        }
+
+        if (process.env.NODE_ENV === "production" && !process.env.SESSION_SECRET?.trim()) {
+        console.error(
+            "[FATAL] SESSION_SECRET is missing while NODE_ENV=production. Set SESSION_SECRET in your environment before starting."
         );
+        throw new Error("SESSION_SECRET environment variable is required in production.");
         }
 
         function signSessionCookieToken(userId) {
@@ -293,7 +313,10 @@
         function setJammingSessionCookie(req, res, userId) {
         const token = signSessionCookieToken(userId);
         if (!token || !res?.cookie) return;
-        const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "").toLowerCase();
+        const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "")
+            .split(",")[0]
+            .trim()
+            .toLowerCase();
         const isHttps = Boolean(req?.secure || forwardedProto === "https");
         res.cookie(JAMMING_SESSION_COOKIE, token, {
             httpOnly: true,
@@ -368,8 +391,14 @@
         }
 
         const loginRateLimiter = createAuthRateLimiter("login");
+        const registerRateLimiter = createAuthRateLimiter("register", 15, 15 * 60 * 1000);
         const forgotPasswordRateLimiter = createAuthRateLimiter("forgot-password");
         const resetPasswordRateLimiter = createAuthRateLimiter("reset-password");
+        const roomCreateRateLimiter = createAuthRateLimiter("room-create", 20, 15 * 60 * 1000);
+        const roomJoinRateLimiter = createAuthRateLimiter("room-join", 40, 15 * 60 * 1000);
+        const mediaResolveRateLimiter = createAuthRateLimiter("media-resolve", 30, 60 * 1000);
+        const mediaProxyRateLimiter = createAuthRateLimiter("media-proxy", 240, 60 * 1000);
+        const gifsRateLimiter = createAuthRateLimiter("gifs", 60, 60 * 1000);
 
         function ipv4FromMappedIpv6(host) {
         const mappedDotted = host.match(/^::ffff:(\d{1,3}\.\d{1,3}\.\d{1,3}\.\d{1,3})$/i);
@@ -460,11 +489,14 @@
         }
         try {
             const records = await dns.lookup(parsed.hostname, { all: true });
-            if (Array.isArray(records) && records.some((rec) => isBlockedMediaHostOrIp(rec?.address))) {
+            if (!Array.isArray(records) || records.length === 0) {
+            return { ok: false, error: "Could not resolve host." };
+            }
+            if (records.some((rec) => isBlockedMediaHostOrIp(rec?.address))) {
             return { ok: false, error: "Resolved host IP is not allowed." };
             }
         } catch {
-            // Allow fetch to proceed or report upstream resolution failures
+            return { ok: false, error: "Could not resolve host." };
         }
         return { ok: true, parsed };
         }
@@ -1216,14 +1248,15 @@
         app.use(express.urlencoded({ extended: true, limit: "2mb" }));
         app.use(passport.initialize());
 
-        // Auto-detect frontend directory
+        // Strictly serve the dedicated frontend/ directory (never expose repo root, backend/, .env, or node_modules/)
         const nestedFrontend = path.join(__dirname, "../../frontend");
-        const rootFrontend = path.join(__dirname, "../../");
-        const frontendPath =
-        fs.existsSync(path.join(nestedFrontend, "index.html")) ||
-        fs.existsSync(path.join(nestedFrontend, "jamming.html"))
-            ? nestedFrontend
-            : rootFrontend;
+        if (
+        !fs.existsSync(path.join(nestedFrontend, "index.html")) &&
+        !fs.existsSync(path.join(nestedFrontend, "jamming.html"))
+        ) {
+        throw new Error(`Frontend directory not found at ${nestedFrontend}`);
+        }
+        const frontendPath = nestedFrontend;
 
         const spaEntryPath = fs.existsSync(path.join(frontendPath, "index.html"))
         ? path.join(frontendPath, "index.html")
@@ -1232,6 +1265,7 @@
         app.use("/css", express.static(path.join(frontendPath, "css")));
         app.use("/js", express.static(path.join(frontendPath, "js")));
         app.use("/img", express.static(path.join(frontendPath, "img")));
+        app.use("/fonts", express.static(path.join(frontendPath, "fonts")));
         app.use("/assets", express.static(path.join(frontendPath, "assets")));
         app.use(
         "/downloads",
@@ -1257,12 +1291,26 @@
         "/.well-known",
         express.static(path.join(frontendPath, ".well-known"), { dotfiles: "allow" })
         );
-        app.use(express.static(frontendPath));
+        for (const publicFile of ["manifest.webmanifest", "sw.js", "favicon.ico", "jamming.html", "index.html"]) {
+        const fullPublicPath = path.join(frontendPath, publicFile);
+        app.get(`/${publicFile}`, (_req, res) => {
+            if (!fs.existsSync(fullPublicPath)) {
+            return res.status(404).send("File not found.");
+            }
+            if (publicFile === "manifest.webmanifest") {
+            res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
+            }
+            if (publicFile === "sw.js") {
+            res.setHeader("Cache-Control", "no-cache");
+            }
+            return res.sendFile(fullPublicPath);
+        });
+        }
 
         // --- CUSTOM JAMMING AUTH ROUTES (SAVED IN MONGODB) ---
 
         // 1. Register via Email OR Phone Number
-        app.post("/api/auth/register", async (req, res) => {
+        app.post("/api/auth/register", registerRateLimiter, async (req, res) => {
         try {
             const { fullName, identifier, password, profilePic } = req.body || {};
             if (
@@ -1273,13 +1321,22 @@
             return res.status(400).json({ error: "Name, email/phone, and password are required." });
             }
 
-            const cleanName = fullName.trim();
+            const cleanName = fullName.trim().slice(0, 60);
             const cleanId = identifier.trim();
             if (!cleanName || !cleanId || !password) {
             return res.status(400).json({ error: "Name, email/phone, and password are required." });
             }
             if (password.length < 4) {
             return res.status(400).json({ error: "Password must be at least 4 characters." });
+            }
+
+            let safeProfilePic = "img/dev.jpg";
+            if (profilePic !== undefined && profilePic !== "") {
+            const validatedPic = sanitizeProfilePicInput(profilePic);
+            if (!validatedPic) {
+                return res.status(400).json({ error: "Invalid profile picture format or size." });
+            }
+            safeProfilePic = validatedPic;
             }
 
             const isEmail = cleanId.includes("@");
@@ -1309,7 +1366,7 @@
             provider: "local",
             passwordHash: hash,
             salt,
-            profilePic: typeof profilePic === "string" && profilePic.trim() ? profilePic.trim() : "img/dev.jpg",
+            profilePic: safeProfilePic,
             });
 
             setJammingSessionCookie(req, res, user.userId);
@@ -1748,7 +1805,7 @@
             if (!user) {
             return res.status(404).json({ error: "User account not found." });
             }
-            if (cleanEmail && user.email && user.email.toLowerCase() !== cleanEmail) {
+            if (user.email && (!cleanEmail || user.email.toLowerCase() !== cleanEmail)) {
             return res.status(403).json({ error: "Account verification failed." });
             }
 
@@ -1766,13 +1823,19 @@
             $or: [{ senderId: user.userId }, { receiverId: user.userId }],
             });
             await Room.updateMany(
-            { "participants.userId": user.userId },
-            { $pull: { participants: { userId: user.userId } } }
+            { $or: [{ "participants.userId": user.userId }, { controllers: user.userId }] },
+            {
+                $pull: {
+                participants: { userId: user.userId },
+                controllers: user.userId,
+                },
+            }
             );
             await User.updateMany(
             {
                 $or: [
                 { friends: user.userId },
+                { blockedUsers: user.userId },
                 { sentFriendRequests: user.userId },
                 { "friendRequests.fromUserId": user.userId },
                 ],
@@ -1780,6 +1843,7 @@
             {
                 $pull: {
                 friends: user.userId,
+                blockedUsers: user.userId,
                 sentFriendRequests: user.userId,
                 friendRequests: { fromUserId: user.userId },
                 },
@@ -1793,7 +1857,7 @@
 
             res.clearCookie("connect.sid");
             res.clearCookie("token");
-            res.clearCookie("jamming_session");
+            res.clearCookie(JAMMING_SESSION_COOKIE, { path: "/" });
             res.json({ success: true });
         } catch (err) {
             res.status(500).json({ error: err.message });
@@ -1824,13 +1888,20 @@
         }
 
         function getSpotifyStateSecret() {
-        return (
-            process.env.SPOTIFY_STATE_SECRET ||
-            process.env.SESSION_SECRET ||
-            process.env.SPOTIFY_CLIENT_SECRET ||
-            process.env.IMAGEKIT_PRIVATE_KEY ||
-            "jamming_spotify_state_secret"
-        );
+        const configured =
+            process.env.SPOTIFY_STATE_SECRET?.trim() ||
+            process.env.SESSION_SECRET?.trim();
+        if (configured) return configured;
+        if (process.env.NODE_ENV === "production") {
+            throw new Error("SESSION_SECRET or SPOTIFY_STATE_SECRET is required in production.");
+        }
+        if (!warnedMissingSpotifySecret) {
+            warnedMissingSpotifySecret = true;
+            console.warn(
+                "[security] SPOTIFY_STATE_SECRET/SESSION_SECRET is not set; using an ephemeral dev secret."
+            );
+        }
+        return EPHEMERAL_DEV_SPOTIFY_SECRET;
         }
 
         function signSpotifyState(userId) {
@@ -1916,11 +1987,12 @@
             if (!cfg.clientId || !cfg.clientSecret || !cfg.redirectUri) {
             return res.redirect("/?spotify_error=not_configured");
             }
-            const userId = String(req.query.userId || "").trim();
-            if (!userId) {
-            return res.redirect("/?spotify_error=missing_user");
+            const authUserId = await getAuthenticatedProxyUserId(req);
+            const queryUserId = String(req.query.userId || "").trim();
+            if (!authUserId || (queryUserId && queryUserId !== authUserId)) {
+            return res.redirect("/?spotify_error=auth_required");
             }
-            const user = await User.findOne({ userId });
+            const user = await User.findOne({ userId: authUserId });
             if (!user) {
             return res.redirect("/?spotify_error=user_not_found");
             }
@@ -2214,23 +2286,27 @@
         // --- ROOM & MESSAGING ROUTES ---
 
         // Get existing room(s) created by this user
-        app.get("/api/rooms/mine/:userId", async (req, res) => {
+        app.get("/api/rooms/mine/:userId", requireSessionUser, async (req, res) => {
         try {
             const userId = String(req.params.userId || "").trim();
             if (!userId) return res.status(400).json({ error: "User ID is required." });
-            const rooms = await Room.find({ ownerId: userId }).sort({ updatedAt: -1 });
+            if (req.authUserId !== userId) {
+            return res.status(403).json({ error: "Not authorized to view these rooms." });
+            }
+            const rooms = await Room.find({ ownerId: req.authUserId }).sort({ updatedAt: -1 });
             res.json(rooms);
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
         });
 
-        // Create a new Temporary or Permanent 2-person Room
-        app.post("/api/rooms", async (req, res) => {
+        // Create a new Temporary or Permanent Room
+        app.post("/api/rooms", roomCreateRateLimiter, requireSessionUser, async (req, res) => {
         try {
-            const { userId, fullName, profilePic, roomType = "temporary" } = req.body || {};
-            if (typeof userId !== "string" || !userId.trim()) {
-            return res.status(400).json({ error: "User ID is required." });
+            const { roomType = "temporary" } = req.body || {};
+            const authUser = await User.findOne({ userId: req.authUserId }).lean();
+            if (!authUser) {
+            return res.status(401).json({ error: "Authentication required." });
             }
 
             let roomCode;
@@ -2240,21 +2316,19 @@
             exists = await Room.findOne({ roomCode });
             }
 
-            const cleanUserId = userId.trim();
             const room = await Room.create({
             roomCode,
-            ownerId: cleanUserId,
+            ownerId: authUser.userId,
             roomType: roomType === "permanent" ? "permanent" : "temporary",
             participants: [
                 {
-                userId: cleanUserId,
-                fullName: typeof fullName === "string" && fullName.trim() ? fullName.trim() : "Jammer",
-                profilePic: typeof profilePic === "string" && profilePic.trim() ? profilePic.trim() : "img/dev.jpg",
+                userId: authUser.userId,
+                fullName: authUser.fullName || "Jammer",
+                profilePic: sanitizeProfilePicInput(authUser.profilePic) || "img/dev.jpg",
                 },
             ],
             });
 
-            setJammingSessionCookie(req, res, cleanUserId);
             res.status(201).json(room);
         } catch (err) {
             res.status(500).json({ error: err.message });
@@ -2278,24 +2352,30 @@
 
             await Room.deleteOne({ roomCode });
             await Message.deleteMany({ roomCode });
+            io.to(roomCode).emit("room-closed", { roomCode });
             res.json({ deleted: true });
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
         });
 
-        // Join an existing 6-digit Room (strictly capped at 2 people)
-        app.post("/api/rooms/join", async (req, res) => {
+        // Join an existing 6-digit Room (capped at 50 people)
+        app.post("/api/rooms/join", roomJoinRateLimiter, requireSessionUser, async (req, res) => {
         try {
-            const { roomCode, userId, fullName, profilePic } = req.body || {};
-            if (typeof roomCode !== "string" || !roomCode.trim() || typeof userId !== "string" || !userId.trim()) {
-            return res.status(400).json({ error: "Valid room code and user ID are required." });
+            const { roomCode } = req.body || {};
+            if (typeof roomCode !== "string" || !roomCode.trim()) {
+            return res.status(400).json({ error: "Valid room code is required." });
+            }
+
+            const authUser = await User.findOne({ userId: req.authUserId }).lean();
+            if (!authUser) {
+            return res.status(401).json({ error: "Authentication required." });
             }
 
             const cleanCode = roomCode.trim();
-            const cleanUserId = userId.trim();
-            const cleanName = typeof fullName === "string" && fullName.trim() ? fullName.trim() : "Jammer";
-            const cleanPic = typeof profilePic === "string" && profilePic.trim() ? profilePic.trim() : "img/dev.jpg";
+            const cleanUserId = authUser.userId;
+            const cleanName = authUser.fullName || "Jammer";
+            const cleanPic = sanitizeProfilePicInput(authUser.profilePic) || "img/dev.jpg";
 
             // If already in room, return current room
             let room = await Room.findOne({ roomCode: cleanCode });
@@ -2305,12 +2385,12 @@
 
             const alreadyInRoom = room.participants.some((p) => p.userId === cleanUserId);
             if (!alreadyInRoom) {
-            // Atomically add participant only if fewer than 2 participants exist
+            // Atomically add participant only if fewer than 50 participants exist
             const updated = await Room.findOneAndUpdate(
                 {
                 roomCode: cleanCode,
                 "participants.userId": { $ne: cleanUserId },
-                "participants.1": { $exists: false },
+                "participants.49": { $exists: false },
                 },
                 {
                 $push: {
@@ -2325,7 +2405,7 @@
                 return res.status(404).json({ error: "Room not found. Check the 6-digit code." });
                 }
                 if (!recheck.participants.some((p) => p.userId === cleanUserId)) {
-                return res.status(403).json({ error: "Room is full (max 2 people allowed)." });
+                return res.status(403).json({ error: "Room is full (max 50 people allowed)." });
                 }
                 room = recheck;
             } else {
@@ -2336,22 +2416,33 @@
             const roomObj = room.toObject ? room.toObject() : { ...room };
             roomObj.mediaType = roomObj.mediaType || inferMediaTypeFromUrl(roomObj.mediaUrl);
             roomObj.playback = getEffectivePlayback(roomObj);
-            setJammingSessionCookie(req, res, cleanUserId);
             res.json(roomObj);
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
         });
 
-        // Get saved message history for a room
-        app.get("/api/rooms/:roomCode/messages", async (req, res) => {
+        // Get saved message history for a room (last 200 messages in chronological order)
+        app.get("/api/rooms/:roomCode/messages", requireSessionUser, async (req, res) => {
         try {
             const roomCode = String(req.params.roomCode || "").trim();
             if (!roomCode) return res.status(400).json({ error: "Room code is required." });
-            const messages = await Message.find({ roomCode })
-            .sort({ createdAt: 1 })
+            const room = await Room.findOne({ roomCode }).lean();
+            if (!room) {
+            return res.status(404).json({ error: "Room not found." });
+            }
+            const isMember =
+            room.ownerId === req.authUserId ||
+            (Array.isArray(room.participants) &&
+                room.participants.some((p) => p.userId === req.authUserId));
+            if (!isMember) {
+            return res.status(403).json({ error: "Not authorized to view this room's messages." });
+            }
+            const recentDesc = await Message.find({ roomCode })
+            .sort({ createdAt: -1 })
+            .limit(200)
             .lean();
-            res.json(messages);
+            res.json(recentDesc.reverse());
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
@@ -2999,6 +3090,14 @@
         }
         }
 
+        function canControlRoom(room, userId) {
+        if (!room || !userId) return false;
+        return (
+            room.ownerId === userId ||
+            (Array.isArray(room.controllers) && room.controllers.includes(userId))
+        );
+        }
+
         async function removeParticipantIfLastSocket(roomCode, user) {
         if (!roomCode || !user?.userId) return;
         const socketsInRoom = await io.in(roomCode).fetchSockets();
@@ -3007,7 +3106,12 @@
 
         const room = await Room.findOneAndUpdate(
             { roomCode },
-            { $pull: { participants: { userId: user.userId } } },
+            {
+            $pull: {
+                participants: { userId: user.userId },
+                controllers: user.userId,
+            },
+            },
             { returnDocument: "after" }
         );
         if (room) {
@@ -3528,12 +3632,31 @@
 
         socket.on("join-room", async (payload = {}) => {
             try {
-            const { roomCode, user, isMicMuted } = payload || {};
+            const { roomCode, isMicMuted } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim()) return;
-            const cleanCode = roomCode.trim();
-            if (user?.userId) {
-                clearPendingDisconnect(cleanCode, user.userId);
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("room-join-error", {
+                    roomCode: roomCode.trim(),
+                    error: "Authentication required.",
+                });
+                return;
             }
+            const authUserDoc = await User.findOne({ userId: authUserId }).lean();
+            if (!authUserDoc) {
+                socket.emit("room-join-error", {
+                    roomCode: roomCode.trim(),
+                    error: "Authentication required.",
+                });
+                return;
+            }
+            const verifiedUser = {
+                userId: authUserDoc.userId,
+                fullName: authUserDoc.fullName || "Jammer",
+                profilePic: sanitizeProfilePicInput(authUserDoc.profilePic) || "img/dev.jpg",
+            };
+            const cleanCode = roomCode.trim();
+            clearPendingDisconnect(cleanCode, verifiedUser.userId);
 
             let room = await Room.findOne({ roomCode: cleanCode });
             if (!room) {
@@ -3541,38 +3664,50 @@
                 return;
             }
 
-            // Ensure reconnecting users stay in participants (capped at 2)
-            if (user?.userId && !room.participants.some((p) => p.userId === user.userId)) {
+            // Ensure reconnecting users stay in participants (capped at 50)
+            if (!room.participants.some((p) => p.userId === verifiedUser.userId)) {
                 const updated = await Room.findOneAndUpdate(
                 {
                     roomCode: cleanCode,
-                    "participants.userId": { $ne: user.userId },
-                    "participants.1": { $exists: false },
+                    "participants.userId": { $ne: verifiedUser.userId },
+                    "participants.49": { $exists: false },
                 },
                 {
                     $push: {
-                    participants: {
-                        userId: user.userId,
-                        fullName: user.fullName || "Jammer",
-                        profilePic: user.profilePic || "img/dev.jpg",
-                    },
+                    participants: verifiedUser,
                     },
                 },
                 { returnDocument: "after" }
                 );
-                if (updated) room = updated;
+                if (!updated) {
+                    const recheck = await Room.findOne({ roomCode: cleanCode });
+                    if (!recheck) {
+                        socket.emit("room-closed", { roomCode: cleanCode });
+                        return;
+                    }
+                    if (!recheck.participants.some((p) => p.userId === verifiedUser.userId)) {
+                        socket.emit("room-join-error", {
+                            roomCode: cleanCode,
+                            error: "Room is full (max 50 people allowed).",
+                        });
+                        return;
+                    }
+                    room = recheck;
+                } else {
+                    room = updated;
+                }
             }
 
             socket.join(cleanCode);
             socket.data.roomCode = cleanCode;
-            socket.data.user = user || null;
+            socket.data.user = verifiedUser;
             socket.data.inCall = false;
             socket.data.isMicMuted = typeof isMicMuted === "boolean" ? isMicMuted : true;
 
             io.to(cleanCode).emit("room-updated", room);
 
             socket.to(cleanCode).emit("participant-mic-status", {
-                userId: user?.userId || "",
+                userId: verifiedUser.userId,
                 socketId: socket.id,
                 isMicMuted: socket.data.isMicMuted,
             });
@@ -3588,14 +3723,12 @@
                     });
                 }
             }
-            const activeCaller = socketsInRoom.find(
-                (s) => s.id !== socket.id && s.data?.inCall
-            );
-            if (activeCaller) {
+            for (const s of socketsInRoom) {
+                if (s.id === socket.id || !s.data?.inCall) continue;
                 socket.emit("webrtc-call-start", {
-                from: activeCaller.data?.user?.userId || "",
-                fromSocketId: activeCaller.id,
-                user: activeCaller.data?.user || null,
+                from: s.data?.user?.userId || "",
+                fromSocketId: s.id,
+                user: s.data?.user || null,
                 });
             }
 
@@ -3621,59 +3754,126 @@
 
         socket.on("send-message", async (payload = {}) => {
             try {
-            const { roomCode, senderId, senderName, text, gif, replyTo } = payload || {};
+            const { roomCode, text, gif, replyTo } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim()) return;
-            const cleanText = typeof text === "string" ? text.trim() : "";
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) return;
+
+            const cleanText = typeof text === "string" ? text.trim().slice(0, 4000) : "";
             const cleanGif = typeof gif === "string" && isValidSafeHttpUrl(gif) ? gif.trim() : "";
             if (!cleanText && !cleanGif) return;
 
+            const senderName = socket.data?.user?.fullName || "Jammer";
             const safeReply =
                 replyTo && typeof replyTo === "object" && (replyTo.text || replyTo.gif)
                 ? {
-                    messageId: String(replyTo.messageId || ""),
-                    senderName: String(replyTo.senderName || ""),
-                    text: String(replyTo.text || ""),
+                    messageId: String(replyTo.messageId || "").slice(0, 64),
+                    senderName: String(replyTo.senderName || "").slice(0, 80),
+                    text: String(replyTo.text || "").slice(0, 300),
                     gif: isValidSafeHttpUrl(replyTo.gif) ? replyTo.gif.trim() : "",
                     }
                 : undefined;
 
             const savedMsg = await Message.create({
-                roomCode: roomCode.trim(),
-                senderId: String(senderId || "unknown"),
-                senderName: String(senderName || "Jammer"),
+                roomCode: cleanCode,
+                senderId: authUserId,
+                senderName: String(senderName).slice(0, 60),
                 text: cleanText,
                 gif: cleanGif,
                 replyTo: safeReply,
             });
 
-            io.to(roomCode.trim()).emit("receive-message", savedMsg);
+            io.to(cleanCode).emit("receive-message", savedMsg);
             } catch (err) {
             console.error("send-message error:", err.message);
             }
         });
 
         socket.on("typing", (payload = {}) => {
-            const { roomCode, senderName } = payload || {};
+            const { roomCode } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim()) return;
-            socket.to(roomCode.trim()).emit("user-typing", { senderName });
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const senderId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            if (!senderId) return;
+            socket.to(cleanCode).emit("user-typing", {
+                senderId,
+                senderName: socket.data?.user?.fullName || "Jammer",
+            });
         });
 
         socket.on("stop-typing", (payload = {}) => {
             const { roomCode } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim()) return;
-            socket.to(roomCode.trim()).emit("user-stop-typing");
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const senderId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            if (!senderId) return;
+            socket.to(cleanCode).emit("user-stop-typing", {
+                senderId,
+            });
         });
 
-        socket.on("sync-video", (payload = {}) => {
+        socket.on("room-toggle-controller", async ({ roomCode, targetUserId } = {}) => {
+            try {
+            if (typeof roomCode !== "string" || !roomCode.trim()) return;
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const requesterId = await resolveAuthenticatedSocketUserId(socket);
+            const cleanTargetId = typeof targetUserId === "string" ? targetUserId.trim() : "";
+            if (!requesterId || !cleanTargetId) return;
+
+            const room = await Room.findOne({ roomCode: cleanCode });
+            if (!room) return;
+            if (room.ownerId !== requesterId) {
+                socket.emit("control-denied", { roomCode: cleanCode, action: "toggle-controller" });
+                return;
+            }
+            if (cleanTargetId === room.ownerId) return;
+            if (!room.participants.some((p) => p.userId === cleanTargetId)) return;
+
+            const currentControllers = Array.isArray(room.controllers) ? room.controllers : [];
+            const hasControl = currentControllers.includes(cleanTargetId);
+            const updatedRoom = await Room.findOneAndUpdate(
+                { roomCode: cleanCode },
+                hasControl
+                    ? { $pull: { controllers: cleanTargetId } }
+                    : { $addToSet: { controllers: cleanTargetId } },
+                { returnDocument: "after" }
+            );
+            if (updatedRoom) {
+                io.to(cleanCode).emit("room-updated", updatedRoom);
+            }
+            } catch (err) {
+            console.error("room-toggle-controller error:", err.message);
+            }
+        });
+
+        socket.on("sync-video", async (payload = {}) => {
             const { roomCode, action, url, type, mediaType, currentTime } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim()) return;
             const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("control-denied", { roomCode: cleanCode, action });
+                return;
+            }
             const validTime = typeof currentTime === "number" && Number.isFinite(currentTime) && currentTime >= 0
                 ? currentTime
                 : undefined;
 
             enqueueRoomSync(cleanCode, async () => {
             try {
+                const existingRoom = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!existingRoom) return;
+                if (!canControlRoom(existingRoom, authUserId)) {
+                    socket.emit("control-denied", { roomCode: cleanCode, action });
+                    return;
+                }
+
                 const now = Date.now();
                 const updateFields = { "playback.updatedAt": now };
                 let nextIsPlaying;
@@ -3738,7 +3938,7 @@
         socket.on("request-video-sync", (payload = {}) => {
             const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode : socket.data?.roomCode;
             const cleanCode = typeof rawCode === "string" ? rawCode.trim() : "";
-            if (!cleanCode) return;
+            if (!cleanCode || !socket.rooms.has(cleanCode)) return;
 
             enqueueRoomSync(cleanCode, async () => {
             try {
@@ -3762,7 +3962,7 @@
             });
         });
 
-        socket.on("local-video-selected", (payload = {}) => {
+        socket.on("local-video-selected", async (payload = {}) => {
             const rawCode =
             typeof payload?.roomCode === "string" && payload.roomCode.trim()
                 ? payload.roomCode
@@ -3772,20 +3972,26 @@
             const cleanCode = typeof rawCode === "string" ? rawCode.trim() : "";
             if (!cleanCode || !socket.rooms.has(cleanCode)) return;
 
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("control-denied", { roomCode: cleanCode, action: "local-video-selected" });
+                return;
+            }
+
             const cleanFileName =
             typeof payload?.fileName === "string" ? payload.fileName.trim().slice(0, 200) : "";
             if (!cleanFileName) return;
 
-            const senderName =
-            (typeof payload?.userName === "string" && payload.userName.trim().slice(0, 60)) ||
-            socket.data?.user?.fullName ||
-            socket.data?.user?.username ||
-            "Partner";
+            const senderName = socket.data?.user?.fullName || "Partner";
 
             enqueueRoomSync(cleanCode, async () => {
             try {
                 const existingRoom = await Room.findOne({ roomCode: cleanCode }).lean();
                 if (!existingRoom) return;
+                if (!canControlRoom(existingRoom, authUserId)) {
+                    socket.emit("control-denied", { roomCode: cleanCode, action: "local-video-selected" });
+                    return;
+                }
 
                 const isSameLocalSelection =
                 existingRoom.mediaType === "local" &&
@@ -3814,7 +4020,7 @@
                 roomCode: cleanCode,
                 fileName: cleanFileName,
                 userName: senderName,
-                fromUserId: socket.data?.user?.userId || "",
+                fromUserId: authUserId,
                 });
             } catch (err) {
                 console.error("local-video-selected error:", err.message);
@@ -3826,67 +4032,102 @@
             const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode : socket.data?.roomCode;
             const cleanCode = typeof rawCode === "string" ? rawCode.trim() : "";
             if (!cleanCode || !socket.rooms.has(cleanCode)) return "";
+            if (!socket.data?.user?.userId && !socket.data?.registeredUserId) return "";
             return cleanCode;
         };
 
         socket.on("webrtc-call-start", (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode) return;
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
             socket.data.inCall = true;
             socket.to(cleanCode).emit("webrtc-call-start", {
-            from: payload?.from || socket.data?.user?.userId || "",
+            from: fromUserId,
             fromSocketId: socket.id,
             user: socket.data?.user || null,
             });
         });
 
+        const emitWebRtcSignal = async (cleanCode, eventName, payload, body) => {
+            const toSocketId = typeof payload?.toSocketId === "string" ? payload.toSocketId.trim() : "";
+            const toUserId = typeof payload?.toUserId === "string" ? payload.toUserId.trim() : "";
+            if (toSocketId) {
+                const roomSockets = io.sockets.adapter.rooms.get(cleanCode);
+                if (roomSockets && roomSockets.has(toSocketId)) {
+                    io.to(toSocketId).emit(eventName, body);
+                }
+                return;
+            }
+            if (toUserId) {
+                const roomSockets = await io.in(cleanCode).fetchSockets();
+                for (const s of roomSockets) {
+                    if (s.id !== socket.id && s.data?.user?.userId === toUserId) {
+                        s.emit(eventName, body);
+                    }
+                }
+                return;
+            }
+            socket.to(cleanCode).emit(eventName, body);
+        };
+
         socket.on("webrtc-offer", (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode || !payload?.offer) return;
-            socket.to(cleanCode).emit("webrtc-offer", {
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            emitWebRtcSignal(cleanCode, "webrtc-offer", payload, {
             offer: payload.offer,
-            from: payload.from || socket.data?.user?.userId || "",
+            from: fromUserId,
             fromSocketId: socket.id,
-            });
+            }).catch(() => {});
         });
 
         socket.on("webrtc-answer", (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode || !payload?.answer) return;
-            socket.to(cleanCode).emit("webrtc-answer", {
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            emitWebRtcSignal(cleanCode, "webrtc-answer", payload, {
             answer: payload.answer,
-            from: payload.from || socket.data?.user?.userId || "",
+            from: fromUserId,
             fromSocketId: socket.id,
-            });
+            }).catch(() => {});
         });
 
         socket.on("webrtc-ice-candidate", (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode || !payload?.candidate) return;
-            socket.to(cleanCode).emit("webrtc-ice-candidate", {
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            emitWebRtcSignal(cleanCode, "webrtc-ice-candidate", payload, {
             candidate: payload.candidate,
-            from: payload.from || socket.data?.user?.userId || "",
+            from: fromUserId,
             fromSocketId: socket.id,
-            });
+            }).catch(() => {});
         });
 
         socket.on("webrtc-call-end", (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode) return;
-            socket.data.inCall = false;
-            socket.to(cleanCode).emit("webrtc-call-end", {
-            from: payload?.from || socket.data?.user?.userId || "",
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            const isTargeted = Boolean(
+                (typeof payload?.toSocketId === "string" && payload.toSocketId.trim()) ||
+                (typeof payload?.toUserId === "string" && payload.toUserId.trim())
+            );
+            if (!isTargeted) {
+                socket.data.inCall = false;
+            }
+            emitWebRtcSignal(cleanCode, "webrtc-call-end", payload, {
+            from: fromUserId,
             fromSocketId: socket.id,
             reason: payload?.reason || "hangup",
-            });
+            }).catch(() => {});
         });
 
         socket.on("mic-status", (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode) return;
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
             socket.data.isMicMuted = Boolean(payload?.isMicMuted);
             socket.to(cleanCode).emit("participant-mic-status", {
-                userId: payload?.from || socket.data?.user?.userId || "",
+                userId: fromUserId,
                 socketId: socket.id,
                 isMicMuted: socket.data.isMicMuted,
             });
@@ -3910,20 +4151,27 @@
 
         socket.on("leave-room", async (payload = {}) => {
             try {
-            const { roomCode, user } = payload || {};
-            if (typeof roomCode !== "string" || !roomCode.trim() || !user?.userId) return;
+            const { roomCode } = payload || {};
+            if (typeof roomCode !== "string" || !roomCode.trim()) return;
             const cleanCode = roomCode.trim();
-            clearPendingDisconnect(cleanCode, user.userId);
-            socket.to(cleanCode).emit("user-stop-typing");
+            if (!socket.rooms.has(cleanCode)) return;
+            const authUser = socket.data?.user?.userId
+                ? socket.data.user
+                : await resolveAuthenticatedSocketUserId(socket).then((uid) =>
+                    uid ? { userId: uid } : null
+                  );
+            if (!authUser?.userId) return;
+            clearPendingDisconnect(cleanCode, authUser.userId);
+            socket.to(cleanCode).emit("user-stop-typing", { senderId: authUser.userId });
             socket.data.inCall = false;
             socket.to(cleanCode).emit("webrtc-call-end", {
-                from: user.userId,
+                from: authUser.userId,
                 fromSocketId: socket.id,
                 reason: "left",
             });
             await socket.leave(cleanCode);
             socket.data.roomCode = null;
-            await removeParticipantIfLastSocket(cleanCode, user);
+            await removeParticipantIfLastSocket(cleanCode, authUser);
             } catch (err) {
             console.error("leave-room error:", err.message);
             }
@@ -3934,7 +4182,7 @@
             await unregisterSocketUser(socket);
             const { roomCode, user } = socket.data || {};
             if (roomCode && user?.userId) {
-                socket.to(roomCode).emit("user-stop-typing");
+                socket.to(roomCode).emit("user-stop-typing", { senderId: user.userId });
                 socket.data.inCall = false;
                 socket.data.roomCode = null;
 
@@ -3968,7 +4216,7 @@
         });
 
         // --- UNIVERSAL VIDEO / MEDIA LINK RESOLVER & PROTECTED PROXY API ---
-        app.get("/api/media/resolve", async (req, res) => {
+        app.get("/api/media/resolve", mediaResolveRateLimiter, requireSessionUser, async (req, res) => {
         try {
             const rawUrl = typeof req.query?.url === "string" ? req.query.url.trim() : "";
             const check = await validateSafeExternalUrl(rawUrl);
@@ -3991,7 +4239,7 @@
         }
         });
 
-        app.get("/api/media/proxy", async (req, res) => {
+        app.get("/api/media/proxy", mediaProxyRateLimiter, async (req, res) => {
         res.setHeader("Vary", "Origin, Cookie");
         res.setHeader("Access-Control-Expose-Headers", "Content-Length, Content-Range, Accept-Ranges, Content-Type");
         res.setHeader("Cross-Origin-Resource-Policy", "same-origin");
@@ -4298,7 +4546,7 @@
         }
         });
 
-        app.post("/api/media/resolve", async (req, res) => {
+        app.post("/api/media/resolve", mediaResolveRateLimiter, requireSessionUser, async (req, res) => {
         try {
             const rawUrl = typeof req.body?.url === "string" ? req.body.url.trim() : "";
             const check = await validateSafeExternalUrl(rawUrl);
@@ -4322,7 +4570,7 @@
         });
 
         // --- GIF SEARCH ENDPOINT ---
-        app.get("/api/gifs", async (req, res) => {
+        app.get("/api/gifs", gifsRateLimiter, async (req, res) => {
         try {
             const q = String(req.query.q || "").trim();
             const giphyKey = process.env.GIPHY_API_KEY?.trim();
@@ -4393,13 +4641,15 @@
         res.status(404).end();
         });
 
-        app.use(["/css", "/js", "/img", "/assets", "/downloads"], (_req, res) => {
+        app.use(["/css", "/js", "/img", "/fonts", "/assets", "/downloads"], (_req, res) => {
         res.status(404).send("Asset not found.");
         });
 
         app.get("/{*splat}", (req, res) => {
-        const ext = path.extname(req.path || "").toLowerCase();
-        if (ext && ext !== ".html") {
+        const reqPath = String(req.path || "");
+        const ext = path.extname(reqPath).toLowerCase();
+        const hasDotSegment = reqPath.split("/").some((seg) => seg.startsWith(".") && seg.length > 1);
+        if ((ext && ext !== ".html") || hasDotSegment) {
             return res.status(404).send("File not found.");
         }
         res.sendFile(spaEntryPath);

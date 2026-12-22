@@ -14,7 +14,9 @@ self.addEventListener("fetch", (event) => {
   if (
     url.pathname.startsWith("/socket.io") ||
     url.pathname.startsWith("/api/") ||
-    url.pathname.startsWith("/downloads/")
+    url.pathname.startsWith("/auth/") ||
+    url.pathname.startsWith("/downloads/") ||
+    url.pathname.startsWith("/.well-known/")
   ) {
     return;
   }

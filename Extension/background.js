@@ -132,6 +132,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   if (!msg || !msg.type) return;
 
   if (msg.type === "JAMMING_RESET_SYNC_TARGET") {
+    if (!isJammingTabUrl(sender?.tab?.url)) return;
     enqueueSyncTask(async () => {
       await setSyncedTarget(null, null);
     });
@@ -139,6 +140,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "JAMMING_OPEN_EXTERNAL_TAB") {
+    if (!isJammingTabUrl(sender?.tab?.url)) {
+      sendResponse?.({ ok: false });
+      return;
+    }
     const rawUrl = typeof msg.url === "string" ? msg.url.trim() : "";
     if (!isSafeHttpUrl(rawUrl)) {
       sendResponse?.({ ok: false });
@@ -220,6 +225,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "JAMMING_REMOTE_COMMAND") {
+    if (!isJammingTabUrl(sender?.tab?.url)) return;
     enqueueSyncTask(async () => {
       const senderJammingTabId =
         sender?.tab?.id && isJammingTabUrl(sender.tab?.url) ? sender.tab.id : null;
