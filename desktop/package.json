@@ -1,0 +1,46 @@
+{
+  "name": "jamming-desktop",
+  "productName": "Jamming",
+  "version": "1.0.0",
+  "description": "Lightweight Electron desktop wrapper for Jamming with built-in cross-site video syncing and popup blocking.",
+  "main": "main.js",
+  "scripts": {
+    "start": "electron .",
+    "build:win": "electron-builder --win nsis",
+    "dist": "electron-builder"
+  },
+  "devDependencies": {
+    "electron": "^45.8.2",
+    "electron-builder": "^26.18.0"
+  },
+  "build": {
+    "appId": "com.jamming.desktop",
+    "productName": "Jamming",
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "preload.js",
+      "package.json"
+    ],
+    "extraResources": [
+      {
+        "from": "../Extension/video-hook.js",
+        "to": "Extension/video-hook.js"
+      }
+    ],
+    "win": {
+      "target": "nsis",
+      "icon": "../frontend/img/icon-512.png"
+    },
+    "nsis": {
+      "oneClick": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true
+    }
+  },
+  "allowScripts": {
+    "electron-winstaller@5.4.0": true
+  }
+}

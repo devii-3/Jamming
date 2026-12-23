@@ -7956,6 +7956,38 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
+  // --- OPTIONAL ELECTRON DESKTOP BRIDGE ---
+  if (window.JammingNativeBridge) {
+    extensionDetected = true;
+    window.JammingNativeBridge.onVideoEvent?.((payload) => {
+      if (!payload || typeof payload !== "object") return;
+      window.postMessage(
+        {
+          source: "JAMMING_SYNC_EXT",
+          ...payload,
+        },
+        window.location.origin
+      );
+    });
+    window.addEventListener("message", (event) => {
+      if (event.origin !== window.location.origin) return;
+      const src = event.data?.source;
+      if (src === "JAMMING_APP_SYNC") {
+        window.JammingNativeBridge.sendSyncCommand?.({
+          action: event.data.action,
+          currentTime: event.data.currentTime,
+        });
+      } else if (src === "JAMMING_RESET_SYNC_TAB") {
+        window.JammingNativeBridge.resetSyncTarget?.();
+      } else if (src === "JAMMING_APP_PING" || src === "JAMMING_EXT_PING") {
+        window.postMessage(
+          { source: "JAMMING_SYNC_EXT", action: "pong", extensionActive: true },
+          window.location.origin
+        );
+      }
+    });
+  }
+
   window.postMessage({ source: "JAMMING_APP_PING" }, window.location.origin);
 
   // --- INCOMING PARTNER VIDEO SYNC ---
