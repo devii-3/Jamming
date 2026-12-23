@@ -10660,7 +10660,7 @@ body.reduced-motion #jamming-loader-arc {
    
 @media (max-width: 924px) {
   /* 1. Flexbox Lobby Layout (#section-1) */
-  body:not(.auth-pending):not([data-auth-checking="true"]) #section-1:not([style*="display: none"]):not([style*="display:none"]) {
+  #section-1:not([style*="display: none"]):not([style*="display:none"]) {
     display: flex !important;
     flex-direction: column;
   }
@@ -10769,7 +10769,7 @@ body.reduced-motion #jamming-loader-arc {
   }
 
   /* 2. Floating Bottom Navigation Dock (#mobile-bottom-nav) */
-  #mobile-bottom-nav.is-visible {
+  #mobile-bottom-nav {
     position: fixed;
     left: 50%;
     bottom: calc(25px + env(safe-area-inset-bottom, 0px));
@@ -10789,8 +10789,7 @@ body.reduced-motion #jamming-loader-arc {
     box-shadow: 0 14px 36px rgba(0, 0, 0, 0.55), inset 0 1px 0 rgba(255, 255, 255, 0.18);
   }
 
-  body.auth-pending #mobile-bottom-nav,
-  body[data-auth-checking="true"] #mobile-bottom-nav,
+  #mobile-bottom-nav[hidden],
   body:has(#login-section.active) #mobile-bottom-nav,
   body:has(#section-social.dm-chat-open) #mobile-bottom-nav,
   body:has(#section-2[style*="block"]) #mobile-bottom-nav,
@@ -14776,7 +14775,7 @@ body.theme-retro .jamming-global-toast {
   }
 
   /* Classic Windows 95 Bottom Taskbar */
-  body.theme-retro #mobile-bottom-nav.is-visible {
+  body.theme-retro #mobile-bottom-nav {
     width: 100%;
     height: auto;
     min-height: 48px;

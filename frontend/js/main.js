@@ -1122,9 +1122,6 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!mobileBottomNav) return;
     const isLoggedIn = Boolean(currentUser);
     const isLoginVisible = Boolean(loginSection?.classList.contains("active"));
-    const isAuthChecking =
-      document.body?.classList.contains("auth-pending") ||
-      document.body?.getAttribute("data-auth-checking") === "true";
     const isInRoom = Boolean(
       activeRoomCode || (section2 && getComputedStyle(section2).display !== "none")
     );
@@ -1144,7 +1141,6 @@ window.addEventListener("DOMContentLoaded", () => {
     const shouldShow =
       isLoggedIn &&
       !isLoginVisible &&
-      !isAuthChecking &&
       !isInRoom &&
       !isDmThreadOpen &&
       !isCinemaFullscreen;
@@ -2077,6 +2073,7 @@ window.addEventListener("DOMContentLoaded", () => {
         ensureProxySessionReady();
       }
       loginSection?.classList.remove("active");
+      updateMobileBottomNav();
     } catch (_) {
       currentUser = null;
       localStorage.removeItem("jamming_user");
