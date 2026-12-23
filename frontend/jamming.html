@@ -1259,18 +1259,6 @@
     </div>
   </section>
 
-  <!-- MOBILE & TABLET APK DOWNLOAD BANNER (<= 925px ONLY) -->
-  <aside id="apk-suggest-banner" class="apk-suggest-banner" role="region" aria-label="Jamming Android app download" aria-hidden="true" hidden>
-    <div class="apk-suggest-icon" aria-hidden="true">
-      <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor">
-        <path d="M3 12C3 10.067 4.567 8.5 6.5 8.5C7.7035 8.5 8.51959 8.9338 9.19914 9.61336C9.9255 10.3397 10.4851 11.3322 11.1258 12.4856L11.1595 12.5462C11.7605 13.6283 12.4431 14.8573 13.3866 15.8009C14.3946 16.8088 15.7035 17.5 17.5 17.5C20.5376 17.5 23 15.0376 23 12C23 8.96243 20.5376 6.5 17.5 6.5C15.8394 6.5 14.3508 7.2359 13.3423 8.39937C13.7887 9.05406 14.1574 9.70577 14.464 10.2574C15.0681 9.20718 16.2014 8.5 17.5 8.5C19.433 8.5 21 10.067 21 12C21 13.933 19.433 15.5 17.5 15.5C16.2965 15.5 15.4804 15.0662 14.8009 14.3866C14.0745 13.6603 13.5149 12.6678 12.8742 11.5144L12.8405 11.4538C12.2395 10.3717 11.5569 9.14265 10.6134 8.19914C9.60541 7.1912 8.2965 6.5 6.5 6.5C3.46243 6.5 1 8.96243 1 12C1 15.0376 3.46243 17.5 6.5 17.5C8.16056 17.5 9.64923 16.7641 10.6577 15.6006C10.2113 14.9459 9.84262 14.2942 9.53605 13.7426C8.93194 14.7928 7.79856 15.5 6.5 15.5C4.567 15.5 3 13.933 3 12Z"></path>
-      </svg>
-    </div>
-    <span class="apk-suggest-text">Get the Jamming Android App</span>
-    <a id="apk-suggest-download-btn" class="apk-suggest-download-btn" href="/downloads/jamming.apk" download="Jamming.apk">Download APK</a>
-    <button type="button" id="apk-suggest-close-btn" class="apk-suggest-close-btn" title="Dismiss" aria-label="Dismiss">&times;</button>
-  </aside>
-
   <!-- MOBILE & TABLET FLOATING BOTTOM NAVIGATION DOCK (<= 1024px ONLY) -->
   <nav id="mobile-bottom-nav" class="mobile-bottom-nav" aria-label="Primary navigation" aria-hidden="true">
     <button type="button" id="mobile-nav-home" class="mobile-bottom-nav-btn mob-nav-btn active" data-nav="home" aria-label="Home" aria-current="page">
@@ -1319,14 +1307,24 @@
   <!-- PROFILE VIEW CARD MODAL (Read-Only Popout + Inline Edit Mode when opened via Edit Profile) -->
   <div id="profile-view-modal" class="profile-view-overlay" aria-hidden="true">
     <div id="profile-view-card" class="profile-view-card" role="dialog" aria-modal="true" aria-labelledby="profile-view-display-name">
-      <button type="button" id="pv-settings-btn" class="pv-settings-btn" title="Settings" aria-label="Settings" hidden>
-        <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
-          <path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.02 7.02 0 0 0-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
-        </svg>
-      </button>
-      <button type="button" id="close-profile-view-btn" class="profile-view-close-btn" title="Close" aria-label="Close">&times;</button>
-
-      <div class="profile-view-banner" aria-hidden="true"></div>
+      <div id="profile-view-banner" class="profile-view-banner">
+        <img id="profile-view-banner-img" class="profile-view-banner-img" alt="" hidden />
+        <div class="profile-view-banner-overlay" aria-hidden="true"></div>
+        <div class="pv-banner-top-actions">
+          <button type="button" id="pv-settings-btn" class="pv-settings-btn" title="Settings" aria-label="Settings" hidden>
+            <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+              <path d="M19.14 12.94c.04-.31.06-.63.06-.94 0-.31-.02-.63-.06-.94l2.03-1.58a.49.49 0 0 0 .12-.61l-1.92-3.32a.49.49 0 0 0-.59-.22l-2.39.96a7.02 7.02 0 0 0-1.62-.94l-.36-2.54a.484.484 0 0 0-.48-.41h-3.84c-.24 0-.43.17-.47.41l-.36 2.54c-.59.24-1.13.57-1.62.94l-2.39-.96a.49.49 0 0 0-.59.22L2.74 8.87c-.12.21-.08.47.12.61l2.03 1.58c-.04.31-.06.63-.06.94s.02.63.06.94l-2.03 1.58a.49.49 0 0 0-.12.61l1.92 3.32c.12.22.37.3.59.22l2.39-.96c.5.38 1.03.7 1.62.94l.36 2.54c.05.24.24.41.48.41h3.84c.24 0 .44-.17.47-.41l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96c.22.08.47 0 .59-.22l1.92-3.32c.12-.22.07-.47-.12-.61l-2.01-1.58zM12 15.6A3.6 3.6 0 1 1 12 8.4a3.6 3.6 0 0 1 0 7.2z"/>
+            </svg>
+          </button>
+          <button type="button" id="close-profile-view-btn" class="profile-view-close-btn" title="Close" aria-label="Close">&times;</button>
+        </div>
+        <button type="button" id="pv-banner-edit-btn" class="pv-banner-edit-btn" title="Change banner" aria-label="Change banner" hidden>
+          <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
+            <path d="M9 3L7.17 5H4c-1.1 0-2 .9-2 2v12c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V7c0-1.1-.9-2-2-2h-3.17L15 3H9zm3 15c-2.76 0-5-2.24-5-5s2.24-5 5-5 5 2.24 5 5-2.24 5-5 5zm0-8c-1.65 0-3 1.35-3 3s1.35 3 3 3 3-1.35 3-3-1.35-3-3-3z"/>
+          </svg>
+        </button>
+        <input type="file" id="pv-banner-input" accept="image/*" hidden />
+      </div>
 
       <div class="profile-view-body">
         <div class="profile-view-avatar-row">
@@ -1513,7 +1511,7 @@
         </div>
 
         <nav class="settings-nav" role="tablist" aria-label="Settings Categories">
-          <button type="button" class="settings-nav-item active" role="tab" aria-selected="true" data-tab="account" data-keywords="user account profile name handle username bio country status blocked unblock delete">
+          <button type="button" class="settings-nav-item active" role="tab" aria-selected="true" data-tab="account" data-keywords="user account profile banner name handle username bio country status blocked unblock delete">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 12c2.76 0 5-2.24 5-5s-2.24-5-5-5-5 2.24-5 5 2.24 5 5 5zm0 2c-3.33 0-10 1.67-10 5v3h20v-3c0-3.33-6.67-5-10-5z"/></svg>
             <span>User Account</span>
           </button>
@@ -1633,6 +1631,30 @@
                   </div>
                   <button type="button" id="ua-edit-phone-btn" class="ua-edit-btn">Edit</button>
                 </div>
+              </div>
+            </div>
+
+            <div class="ua-divider"></div>
+
+            <div class="ua-section">
+              <h4 class="ua-section-title">Profile Banner</h4>
+              <div class="ua-card ua-banner-card">
+                <div id="ua-banner-preview" class="ua-banner-preview" aria-label="Profile banner preview">
+                  <img id="ua-banner-preview-img" class="ua-banner-preview-img" alt="Current profile banner" hidden />
+                  <span id="ua-banner-empty-label" class="ua-banner-empty-label">Default gradient</span>
+                </div>
+                <div class="ua-banner-actions">
+                  <div class="ua-banner-meta">
+                    <span class="ua-row-label">Banner Image</span>
+                    <span id="ua-banner-status" class="ua-banner-status">Shown behind your profile card header.</span>
+                  </div>
+                  <div class="ua-banner-btn-group">
+                    <input type="file" id="ua-banner-input" accept="image/*" hidden />
+                    <button type="button" id="ua-banner-upload-btn" class="ua-edit-btn">Upload</button>
+                    <button type="button" id="ua-banner-remove-btn" class="ua-edit-btn ua-banner-remove-btn" hidden>Remove</button>
+                  </div>
+                </div>
+                <p id="ua-banner-error" class="account-error-msg ua-banner-error" role="alert" hidden></p>
               </div>
             </div>
 

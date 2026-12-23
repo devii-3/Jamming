@@ -431,6 +431,14 @@ window.addEventListener("DOMContentLoaded", () => {
   const uaMfaStatus = document.getElementById("ua-mfa-status");
   const uaDevicesRow = document.getElementById("ua-devices-row");
   const uaDevicesCount = document.getElementById("ua-devices-count");
+  const uaBannerPreview = document.getElementById("ua-banner-preview");
+  const uaBannerPreviewImg = document.getElementById("ua-banner-preview-img");
+  const uaBannerEmptyLabel = document.getElementById("ua-banner-empty-label");
+  const uaBannerStatus = document.getElementById("ua-banner-status");
+  const uaBannerInput = document.getElementById("ua-banner-input");
+  const uaBannerUploadBtn = document.getElementById("ua-banner-upload-btn");
+  const uaBannerRemoveBtn = document.getElementById("ua-banner-remove-btn");
+  const uaBannerError = document.getElementById("ua-banner-error");
 
   const uaMiniModal = document.getElementById("ua-mini-modal");
   const closeUaMiniBtn = document.getElementById("close-ua-mini-btn");
@@ -464,7 +472,11 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const profileViewModal = document.getElementById("profile-view-modal");
   const profileViewCard = document.getElementById("profile-view-card");
+  const profileViewBanner = document.getElementById("profile-view-banner");
+  const profileViewBannerImg = document.getElementById("profile-view-banner-img");
   const pvSettingsBtn = document.getElementById("pv-settings-btn");
+  const pvBannerEditBtn = document.getElementById("pv-banner-edit-btn");
+  const pvBannerInput = document.getElementById("pv-banner-input");
   const closeProfileViewBtn = document.getElementById("close-profile-view-btn");
   const profileViewAvatar = document.getElementById("profile-view-avatar");
   const pvAvatarOverlay = document.getElementById("pv-avatar-overlay");
@@ -554,6 +566,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let globalToastTimer = null;
   let pvOriginal = {
     profilePic: "img/dev.jpg",
+    bannerUrl: "",
     fullName: "",
     status: "",
     pronouns: "",
@@ -2179,6 +2192,7 @@ window.addEventListener("DOMContentLoaded", () => {
       uaDevicesCount.textContent = "1 device";
     }
 
+    renderSettingsBannerPreview();
     renderSpotifyAccountCard();
     renderSpotifyPresenceIndicators();
     renderBlockedUsersList();
@@ -2190,6 +2204,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function getProfileViewSnapshotFromUser() {
     return {
       profilePic: (currentUser?.profilePic || "img/dev.jpg").trim() || "img/dev.jpg",
+      bannerUrl: (currentUser?.bannerUrl || "").trim(),
       fullName: (currentUser?.fullName || "").trim(),
       status: (currentUser?.status || "").trim(),
       pronouns: (currentUser?.pronouns || "").trim(),
@@ -2203,6 +2218,7 @@ window.addEventListener("DOMContentLoaded", () => {
   function isProfileViewDirty() {
     return (
       pvDraft.profilePic !== pvOriginal.profilePic ||
+      (pvDraft.bannerUrl || "") !== (pvOriginal.bannerUrl || "") ||
       pvDraft.fullName.trim() !== pvOriginal.fullName.trim() ||
       pvDraft.status.trim() !== pvOriginal.status.trim() ||
       pvDraft.pronouns.trim() !== pvOriginal.pronouns.trim() ||
@@ -2275,6 +2291,7 @@ window.addEventListener("DOMContentLoaded", () => {
     pvOriginal = getProfileViewSnapshotFromUser();
     pvDraft = { ...pvOriginal };
     if (pvAvatarInput) pvAvatarInput.value = "";
+    if (pvBannerInput) pvBannerInput.value = "";
     if (pvErrorMsg) pvErrorMsg.textContent = "";
     closePresenceMenu();
     exitAllProfileViewInlineEditors({ commit: false });
@@ -2474,6 +2491,46 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
+  function resolveSafeBannerUrl(raw) {
+    const clean = typeof raw === "string" ? raw.trim() : "";
+    if (!clean) return "";
+    if (/^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(clean)) {
+      return clean;
+    }
+    return parseSafeHttpUrl(clean);
+  }
+
+  function applyBannerImage(containerEl, imgEl, rawUrl, emptyLabelEl = null) {
+    const safeUrl = resolveSafeBannerUrl(rawUrl);
+    if (containerEl) containerEl.classList.toggle("has-custom-banner", Boolean(safeUrl));
+    if (imgEl) {
+      if (safeUrl) {
+        imgEl.src = safeUrl;
+        imgEl.hidden = false;
+      } else {
+        imgEl.removeAttribute("src");
+        imgEl.hidden = true;
+      }
+    }
+    if (emptyLabelEl) emptyLabelEl.hidden = Boolean(safeUrl);
+    return Boolean(safeUrl);
+  }
+
+  function renderSettingsBannerPreview() {
+    const hasBanner = applyBannerImage(
+      uaBannerPreview,
+      uaBannerPreviewImg,
+      currentUser?.bannerUrl || "",
+      uaBannerEmptyLabel
+    );
+    if (uaBannerRemoveBtn) uaBannerRemoveBtn.hidden = !hasBanner;
+    if (uaBannerStatus) {
+      uaBannerStatus.textContent = hasBanner
+        ? "Custom banner active."
+        : "Shown behind your profile card header.";
+    }
+  }
+
   function populateProfileViewModal() {
     const viewingOther = Boolean(
       profileViewTargetUser &&
@@ -2488,6 +2545,7 @@ window.addEventListener("DOMContentLoaded", () => {
       ? pvDraft
       : {
           profilePic: (activeUser.profilePic || "img/dev.jpg").trim() || "img/dev.jpg",
+          bannerUrl: (activeUser.bannerUrl || "").trim(),
           fullName: (activeUser.fullName || "").trim(),
           status: (activeUser.status || "").trim(),
           pronouns: (activeUser.pronouns || "").trim(),
@@ -2499,6 +2557,9 @@ window.addEventListener("DOMContentLoaded", () => {
 
     profileViewModal?.classList.toggle("is-editing", editing);
     profileViewCard?.classList.toggle("is-editing", editing);
+
+    applyBannerImage(profileViewBanner, profileViewBannerImg, dataSource.bannerUrl || "");
+    if (pvBannerEditBtn) pvBannerEditBtn.hidden = !editing;
 
     if (profileViewAvatar) {
       profileViewAvatar.src = resolveAssetSrc(dataSource.profilePic, "img/dev.jpg");
@@ -2972,6 +3033,7 @@ window.addEventListener("DOMContentLoaded", () => {
     initProfileViewDraft();
     populateProfileViewModal();
     if (pvSettingsBtn) pvSettingsBtn.hidden = false;
+    if (pvBannerEditBtn) pvBannerEditBtn.hidden = false;
     profileViewModal?.classList.add("active");
     profileViewModal?.setAttribute("aria-hidden", "false");
     updateMobileBottomNav();
@@ -2996,6 +3058,7 @@ window.addEventListener("DOMContentLoaded", () => {
       userId: targetId,
       fullName: targetUser.fullName || "Jammer",
       profilePic: targetUser.profilePic || "img/yuss.jpg",
+      bannerUrl: targetUser.bannerUrl || "",
       username: targetUser.username || "",
       pronouns: targetUser.pronouns || "",
       country: targetUser.country || "",
@@ -3012,6 +3075,7 @@ window.addEventListener("DOMContentLoaded", () => {
     exitAllProfileViewInlineEditors({ commit: false });
     populateProfileViewModal();
     if (pvSettingsBtn) pvSettingsBtn.hidden = true;
+    if (pvBannerEditBtn) pvBannerEditBtn.hidden = true;
     profileViewModal?.classList.add("active");
     profileViewModal?.setAttribute("aria-hidden", "false");
     updateMobileBottomNav();
@@ -3046,6 +3110,7 @@ window.addEventListener("DOMContentLoaded", () => {
     profileViewModal?.classList.remove("active");
     profileViewModal?.setAttribute("aria-hidden", "true");
     if (pvSettingsBtn) pvSettingsBtn.hidden = true;
+    if (pvBannerEditBtn) pvBannerEditBtn.hidden = true;
     updateMobileBottomNav();
   }
 
@@ -3125,6 +3190,65 @@ window.addEventListener("DOMContentLoaded", () => {
       };
       img.onerror = () => resolve(dataUrl);
       img.src = dataUrl;
+    });
+  }
+
+  function resizeBannerDataUrl(dataUrl, mimeType = "") {
+    return new Promise((resolve) => {
+      if (mimeType === "image/gif" && dataUrl.length <= 1400000) {
+        return resolve(dataUrl);
+      }
+      const img = new Image();
+      img.onload = () => {
+        try {
+          const maxWidth = 1200;
+          const maxHeight = 450;
+          const naturalW = img.width || maxWidth;
+          const naturalH = img.height || maxHeight;
+          const scale = Math.min(1, maxWidth / naturalW, maxHeight / naturalH);
+          const targetW = Math.max(1, Math.round(naturalW * scale));
+          const targetH = Math.max(1, Math.round(naturalH * scale));
+          const canvas = document.createElement("canvas");
+          canvas.width = targetW;
+          canvas.height = targetH;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) return resolve(dataUrl);
+          ctx.drawImage(img, 0, 0, targetW, targetH);
+          const webp = canvas.toDataURL("image/webp", 0.84);
+          if (webp.startsWith("data:image/webp")) return resolve(webp);
+          const jpeg = canvas.toDataURL("image/jpeg", 0.82);
+          resolve(jpeg.startsWith("data:image/jpeg") ? jpeg : canvas.toDataURL("image/png"));
+        } catch (_) {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve("");
+      img.src = dataUrl;
+    });
+  }
+
+  function processBannerFile(file) {
+    return new Promise((resolve) => {
+      if (!file || !file.type || !file.type.startsWith("image/")) {
+        return resolve({ ok: false, error: "Please choose a valid image file." });
+      }
+      const reader = new FileReader();
+      reader.onerror = () => resolve({ ok: false, error: "Could not read image file." });
+      reader.onload = async () => {
+        const rawDataUrl = typeof reader.result === "string" ? reader.result : "";
+        if (!rawDataUrl) {
+          return resolve({ ok: false, error: "Could not read image file." });
+        }
+        const processed = await resizeBannerDataUrl(rawDataUrl, file.type.toLowerCase());
+        if (!processed) {
+          return resolve({ ok: false, error: "Could not process image file." });
+        }
+        if (processed.length > 1450000) {
+          return resolve({ ok: false, error: "Image is too large. Please choose a smaller image." });
+        }
+        resolve({ ok: true, dataUrl: processed });
+      };
+      reader.readAsDataURL(file);
     });
   }
 
@@ -4006,6 +4130,116 @@ window.addEventListener("DOMContentLoaded", () => {
     reader.readAsDataURL(file);
   });
 
+  profileViewBannerImg?.addEventListener("error", () => {
+    profileViewBannerImg.hidden = true;
+    profileViewBanner?.classList.remove("has-custom-banner");
+  });
+
+  uaBannerPreviewImg?.addEventListener("error", () => {
+    uaBannerPreviewImg.hidden = true;
+    uaBannerPreview?.classList.remove("has-custom-banner");
+    if (uaBannerEmptyLabel) uaBannerEmptyLabel.hidden = false;
+  });
+
+  pvBannerEditBtn?.addEventListener("click", (e) => {
+    if (!isProfileViewEditing) return;
+    e.stopPropagation();
+    closePresenceMenu();
+    pvBannerInput?.click();
+  });
+
+  pvBannerInput?.addEventListener("change", async () => {
+    if (!isProfileViewEditing) {
+      if (pvBannerInput) pvBannerInput.value = "";
+      return;
+    }
+    const file = pvBannerInput.files?.[0];
+    pvBannerInput.value = "";
+    if (!file) return;
+    if (pvErrorMsg) pvErrorMsg.textContent = "";
+    const result = await processBannerFile(file);
+    if (!result.ok) {
+      if (pvErrorMsg) pvErrorMsg.textContent = result.error;
+      return;
+    }
+    pvDraft.bannerUrl = result.dataUrl;
+    populateProfileViewModal();
+  });
+
+  function setUaBannerError(message = "") {
+    if (!uaBannerError) return;
+    uaBannerError.textContent = message;
+    uaBannerError.hidden = !message;
+  }
+
+  uaBannerUploadBtn?.addEventListener("click", () => {
+    setUaBannerError("");
+    uaBannerInput?.click();
+  });
+
+  uaBannerInput?.addEventListener("change", async () => {
+    const file = uaBannerInput.files?.[0];
+    uaBannerInput.value = "";
+    if (!file || !currentUser) return;
+    setUaBannerError("");
+    const result = await processBannerFile(file);
+    if (!result.ok) {
+      setUaBannerError(result.error);
+      return;
+    }
+    if (uaBannerUploadBtn) uaBannerUploadBtn.disabled = true;
+    if (uaBannerRemoveBtn) uaBannerRemoveBtn.disabled = true;
+    try {
+      const saveRes = await savePartialProfileToBackend({ bannerUrl: result.dataUrl });
+      if (!saveRes.ok) {
+        setUaBannerError(saveRes.error || "Could not update profile banner.");
+        return;
+      }
+      currentUser = { ...currentUser, ...saveRes.user };
+      localStorage.setItem("jamming_user", JSON.stringify(currentUser));
+      renderSettingsBannerPreview();
+      if (profileViewModal?.classList.contains("active") && !profileViewTargetUser) {
+        pvOriginal.bannerUrl = (currentUser.bannerUrl || "").trim();
+        pvDraft.bannerUrl = pvOriginal.bannerUrl;
+        populateProfileViewModal();
+      }
+      showGlobalToast("Profile banner updated!");
+    } catch (_) {
+      setUaBannerError("Could not update profile banner.");
+    } finally {
+      if (uaBannerUploadBtn) uaBannerUploadBtn.disabled = false;
+      if (uaBannerRemoveBtn) uaBannerRemoveBtn.disabled = false;
+    }
+  });
+
+  uaBannerRemoveBtn?.addEventListener("click", async () => {
+    if (!currentUser) return;
+    setUaBannerError("");
+    if (uaBannerUploadBtn) uaBannerUploadBtn.disabled = true;
+    if (uaBannerRemoveBtn) uaBannerRemoveBtn.disabled = true;
+    try {
+      const saveRes = await savePartialProfileToBackend({ bannerUrl: "" });
+      if (!saveRes.ok) {
+        setUaBannerError(saveRes.error || "Could not remove profile banner.");
+        return;
+      }
+      currentUser = { ...currentUser, ...saveRes.user, bannerUrl: "" };
+      localStorage.setItem("jamming_user", JSON.stringify(currentUser));
+      renderSettingsBannerPreview();
+      if (profileViewModal?.classList.contains("active") && !profileViewTargetUser) {
+        pvOriginal.bannerUrl = "";
+        pvDraft.bannerUrl = "";
+        populateProfileViewModal();
+      }
+      showGlobalToast("Profile banner reset to default.");
+    } catch (_) {
+      setUaBannerError("Could not remove profile banner.");
+    } finally {
+      if (uaBannerUploadBtn) uaBannerUploadBtn.disabled = false;
+      if (uaBannerRemoveBtn) uaBannerRemoveBtn.disabled = false;
+    }
+  });
+
   profileViewStatusDot?.addEventListener("click", (e) => {
     if (!isProfileViewEditing) return;
     e.stopPropagation();
@@ -4206,6 +4440,7 @@ window.addEventListener("DOMContentLoaded", () => {
       bio: (pvDraft.bio || "").trim().slice(0, 160),
       website: cleanWebsite,
       profilePic: pvDraft.profilePic || "img/dev.jpg",
+      bannerUrl: (pvDraft.bannerUrl || "").trim(),
     };
 
     pvSaveBtn.disabled = true;
@@ -13811,62 +14046,12 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  // PWA Service Worker & APK Download Suggestion Banner (<= 925px)
+  // PWA Service Worker
   if ("serviceWorker" in navigator) {
     const registerSw = () => navigator.serviceWorker.register("/sw.js").catch(() => {});
     if (document.readyState === "complete") registerSw();
     else window.addEventListener("load", registerSw);
   }
-
-  const apkSuggestBanner = document.getElementById("apk-suggest-banner");
-  const apkSuggestCloseBtn = document.getElementById("apk-suggest-close-btn");
-  const APK_BANNER_DISMISS_KEY = "jamming_apk_banner_dismissed";
-  const apkBannerMediaQuery = window.matchMedia("(max-width: 925px)");
-
-  function isRunningAsInstalledApp() {
-    try {
-      return (
-        window.matchMedia("(display-mode: standalone)").matches ||
-        document.referrer.startsWith("android-app://")
-      );
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function isApkBannerDismissed() {
-    try {
-      return sessionStorage.getItem(APK_BANNER_DISMISS_KEY) === "1";
-    } catch (_) {
-      return false;
-    }
-  }
-
-  function updateApkSuggestBanner() {
-    if (!apkSuggestBanner) return;
-    const shouldShow =
-      apkBannerMediaQuery.matches &&
-      !isRunningAsInstalledApp() &&
-      !isApkBannerDismissed();
-    apkSuggestBanner.hidden = !shouldShow;
-    apkSuggestBanner.classList.toggle("is-visible", shouldShow);
-    apkSuggestBanner.setAttribute("aria-hidden", shouldShow ? "false" : "true");
-  }
-
-  apkSuggestCloseBtn?.addEventListener("click", () => {
-    try {
-      sessionStorage.setItem(APK_BANNER_DISMISS_KEY, "1");
-    } catch (_) {}
-    updateApkSuggestBanner();
-  });
-
-  if (typeof apkBannerMediaQuery.addEventListener === "function") {
-    apkBannerMediaQuery.addEventListener("change", updateApkSuggestBanner);
-  } else if (typeof apkBannerMediaQuery.addListener === "function") {
-    apkBannerMediaQuery.addListener(updateApkSuggestBanner);
-  }
-
-  updateApkSuggestBanner();
 
   isSection7Initialized = true;
   applyChatPreferences();

@@ -5397,20 +5397,28 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
   animation: account-modal-in 0.22s cubic-bezier(0.22, 1, 0.36, 1);
 }
 
-.profile-view-close-btn {
+.pv-banner-top-actions {
   position: absolute;
   top: 12px;
   right: 12px;
-  z-index: 3;
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  z-index: 10;
+}
+
+.profile-view-close-btn,
+.pv-settings-btn,
+.pv-banner-edit-btn {
   width: 30px;
   height: 30px;
   padding: 0;
-  border-radius: 999px;
+  border-radius: 50%;
   border: none;
-  background: rgba(6, 6, 14, 0.48);
-  color: rgba(255, 255, 255, 0.85);
-  font-size: 19px;
-  line-height: 1;
+  background: rgba(0, 0, 0, 0.55);
+  backdrop-filter: blur(6px);
+  -webkit-backdrop-filter: blur(6px);
+  color: rgba(255, 255, 255, 0.92);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -5418,13 +5426,53 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
   box-shadow:
     0 4px 12px rgba(0, 0, 0, 0.32),
     inset 0 1px 0 rgba(255, 255, 255, 0.16);
-  transition: background 220ms ease, color 180ms ease, transform 200ms ease;
+  -webkit-tap-highlight-color: transparent;
+  transition: opacity 0.2s ease, background 200ms ease, color 180ms ease, transform 200ms ease;
 }
 
-.profile-view-close-btn:hover {
-  background: rgba(255, 255, 255, 0.16);
-  color: #ffffff;
-  transform: translateY(-1px);
+.profile-view-close-btn {
+  font-size: 19px;
+  line-height: 1;
+}
+
+.pv-banner-edit-btn {
+  position: absolute;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  z-index: 5;
+  opacity: 0;
+  pointer-events: none;
+}
+
+.profile-view-banner:hover .pv-banner-edit-btn,
+.pv-banner-edit-btn:focus-visible {
+  opacity: 0.7;
+  pointer-events: auto;
+}
+
+@media (hover: hover) {
+  .profile-view-close-btn:hover,
+  .pv-settings-btn:hover {
+    background: rgba(0, 0, 0, 0.76);
+    color: #ffffff;
+    transform: translateY(-1px);
+  }
+
+  .pv-banner-edit-btn:hover {
+    background: rgba(0, 0, 0, 0.76);
+    color: #ffffff;
+    transform: translate(-50%, -50%) scale(1.06);
+  }
+}
+
+.profile-view-close-btn:active,
+.pv-settings-btn:active {
+  transform: scale(0.95);
+}
+
+.pv-banner-edit-btn:active {
+  transform: translate(-50%, -50%) scale(0.95);
 }
 
 .profile-view-card [hidden] {
@@ -5432,14 +5480,50 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
 }
 
 .profile-view-banner {
+  position: relative;
+  z-index: 1;
   height: 90px;
   width: 100%;
   border-radius: 22px 22px 0 0;
+  overflow: hidden;
   background:
     radial-gradient(circle at 22% 24%, rgba(255, 255, 255, 0.16), transparent 58%),
     radial-gradient(circle at 82% 28%, rgba(255, 255, 255, 0.08), transparent 62%),
     linear-gradient(135deg, rgba(24, 26, 38, 0.94) 0%, rgba(10, 11, 18, 0.98) 100%);
+  background-size: cover;
+  background-position: center;
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.06);
+}
+
+.profile-view-banner-img {
+  position: absolute;
+  inset: 0;
+  z-index: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+
+.profile-view-banner-overlay {
+  position: absolute;
+  inset: 0;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0;
+  background: linear-gradient(
+    180deg,
+    rgba(0, 0, 0, 0.44) 0%,
+    rgba(0, 0, 0, 0.08) 55%,
+    rgba(0, 0, 0, 0.28) 100%
+  );
+  transition: opacity 180ms ease;
+}
+
+.profile-view-banner.has-custom-banner .profile-view-banner-overlay,
+.profile-view-card.is-editing .profile-view-banner:hover .profile-view-banner-overlay {
+  opacity: 1;
 }
 
 .profile-view-body {
@@ -6042,6 +6126,87 @@ body.unread-badges-disabled .notif-unread-badge {
   background: rgba(255, 255, 255, 0.15);
   color: #ffffff;
   transform: translateY(-1px);
+}
+
+.ua-banner-card {
+  padding: 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.ua-banner-preview {
+  position: relative;
+  height: 88px;
+  width: 100%;
+  border-radius: 12px;
+  overflow: hidden;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  background:
+    radial-gradient(circle at 22% 24%, rgba(255, 255, 255, 0.16), transparent 58%),
+    radial-gradient(circle at 82% 28%, rgba(255, 255, 255, 0.08), transparent 62%),
+    linear-gradient(135deg, rgba(24, 26, 38, 0.94) 0%, rgba(10, 11, 18, 0.98) 100%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.08);
+}
+
+.ua-banner-preview-img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  object-position: center;
+  display: block;
+}
+
+.ua-banner-empty-label {
+  position: relative;
+  z-index: 1;
+  padding: 4px 10px;
+  border-radius: 999px;
+  background: rgba(0, 0, 0, 0.42);
+  color: rgba(255, 255, 255, 0.68);
+  font-size: 11px;
+  font-weight: 500;
+  letter-spacing: 0.25px;
+}
+
+.ua-banner-actions {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.ua-banner-meta {
+  min-width: 0;
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.ua-banner-status {
+  font-size: 12px;
+  color: rgba(255, 255, 255, 0.56);
+}
+
+.ua-banner-btn-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  flex-shrink: 0;
+}
+
+.ua-banner-remove-btn {
+  color: #fca5a5;
+}
+
+.ua-banner-error {
+  margin: 0;
 }
 
 .ua-row-right-group {
@@ -10707,41 +10872,6 @@ body.reduced-motion #jamming-loader-arc {
     margin: auto;
   }
 
-  .pv-settings-btn {
-    position: absolute;
-    top: 12px;
-    right: 50px;
-    z-index: 3;
-    width: 30px;
-    height: 30px;
-    padding: 0;
-    border-radius: 999px;
-    border: none;
-    background: rgba(6, 6, 14, 0.48);
-    color: rgba(255, 255, 255, 0.85);
-    display: flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    box-shadow:
-      0 4px 12px rgba(0, 0, 0, 0.32),
-      inset 0 1px 0 rgba(255, 255, 255, 0.16);
-    -webkit-tap-highlight-color: transparent;
-    transition: background 220ms ease, color 180ms ease, transform 200ms ease;
-  }
-
-  @media (hover: hover) {
-    .pv-settings-btn:hover {
-      background: rgba(255, 255, 255, 0.16);
-      color: #ffffff;
-      transform: translateY(-1px);
-    }
-  }
-
-  .pv-settings-btn:active {
-    transform: scale(0.95);
-  }
-
   @media (max-width: 450px) {
     .mobile-bottom-nav-btn,
     .mob-nav-btn {
@@ -10938,114 +11068,6 @@ body.reduced-motion #jamming-loader-arc {
   }
 }
 
-/* ============================================================
-   APK DOWNLOAD SUGGESTION BANNER (<= 925px ONLY)
-   Desktop (> 925px) remains unchanged.
-   ============================================================ */
-#apk-suggest-banner {
-  display: none;
-}
-
-@media (max-width: 925px) {
-  #apk-suggest-banner.is-visible {
-    position: fixed;
-    left: 50%;
-    bottom: calc(74px + env(safe-area-inset-bottom, 0px));
-    transform: translateX(-50%) translateZ(0);
-    z-index: 1900;
-    width: min(440px, calc(100vw - 24px));
-    padding: 10px 10px 10px 12px;
-    border-radius: 16px;
-    display: flex;
-    align-items: center;
-    gap: 10px;
-    background: rgba(16, 22, 47, 0.78);
-    backdrop-filter: blur(24px);
-    -webkit-backdrop-filter: blur(24px);
-    border-top-color: rgba(255, 255, 255, 0.24);
-    box-shadow:
-      0 18px 40px rgba(0, 0, 0, 0.5),
-      inset 0 1px 0 rgba(255, 255, 255, 0.16);
-    color: rgba(245, 244, 236, 0.94);
-    font-family: "Roboto", sans-serif;
-  }
-
-  .apk-suggest-icon {
-    width: 30px;
-    height: 30px;
-    border-radius: 10px;
-    flex-shrink: 0;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    background: rgba(255, 255, 255, 0.1);
-    color: #ffffff;
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.18);
-  }
-
-  .apk-suggest-text {
-    flex: 1 1 auto;
-    min-width: 0;
-    font-size: 12.5px;
-    font-weight: 500;
-    line-height: 1.25;
-    color: rgba(255, 255, 255, 0.92);
-  }
-
-  .apk-suggest-download-btn {
-    flex-shrink: 0;
-    padding: 7px 12px;
-    border-radius: 999px;
-    background: #ffffff;
-    color: #10162f;
-    font-size: 11.5px;
-    font-weight: 700;
-    line-height: 1;
-    text-decoration: none;
-    white-space: nowrap;
-    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.28);
-    -webkit-tap-highlight-color: transparent;
-    transition: opacity 160ms ease, transform 150ms ease;
-  }
-
-  .apk-suggest-close-btn {
-    width: 26px;
-    height: 26px;
-    padding: 0;
-    flex-shrink: 0;
-    border: none;
-    border-radius: 999px;
-    background: rgba(255, 255, 255, 0.08);
-    color: rgba(255, 255, 255, 0.8);
-    font-size: 17px;
-    line-height: 1;
-    display: inline-flex;
-    align-items: center;
-    justify-content: center;
-    cursor: pointer;
-    -webkit-tap-highlight-color: transparent;
-    transition: background 160ms ease, color 160ms ease, transform 150ms ease;
-  }
-
-  @media (hover: hover) {
-    .apk-suggest-download-btn:hover {
-      opacity: 0.9;
-    }
-
-    .apk-suggest-close-btn:hover {
-      background: rgba(255, 255, 255, 0.16);
-      color: #ffffff;
-    }
-  }
-
-  .apk-suggest-download-btn:active,
-  .apk-suggest-close-btn:active {
-    transform: scale(0.95);
-  }
-}
-
-
-
 /* =========================================================================
    RETRO THEME (WINDOWS 95) — STRICTLY SCOPED UNDER body.theme-retro
    Toggling back to "Default" removes body.theme-retro, restoring the
@@ -11140,8 +11162,7 @@ body.theme-retro .delete-confirm-box,
 body.theme-retro .jamming-loader-box,
 body.theme-retro .jamming-global-toast,
 body.theme-retro #jamming-loader-percent,
-body.theme-retro #jamming-loader-caption,
-body.theme-retro #apk-suggest-banner {
+body.theme-retro #jamming-loader-caption {
   font-family: "Windows 95", "MS Sans Serif", Tahoma, sans-serif;
 }
 
@@ -14135,6 +14156,27 @@ body.theme-retro .ua-info-row {
   border-bottom: 1px solid #c0c0c0;
 }
 
+body.theme-retro .ua-banner-preview {
+  border-radius: 0;
+  background: #000181;
+  border: 1px solid #393939;
+  box-shadow: none;
+}
+
+body.theme-retro .ua-banner-empty-label {
+  border-radius: 0;
+  background: #c0c0c0;
+  color: #000000;
+}
+
+body.theme-retro .ua-banner-status {
+  color: #393939;
+}
+
+body.theme-retro .ua-banner-remove-btn {
+  color: #a00000;
+}
+
 body.theme-retro .ua-clickable-row:hover {
   background: #dfdfdf;
 }
@@ -14209,9 +14251,18 @@ body.theme-retro .profile-view-banner {
   box-shadow: none;
 }
 
+body.theme-retro .pv-banner-top-actions {
+  top: 8px;
+  right: 8px;
+  gap: 4px;
+}
+
 body.theme-retro .profile-view-close-btn,
-body.theme-retro .pv-settings-btn {
+body.theme-retro .pv-settings-btn,
+body.theme-retro .pv-banner-edit-btn {
   border-radius: 0;
+  backdrop-filter: none;
+  -webkit-backdrop-filter: none;
   background: #c0c0c0;
   color: #000000;
   border-top: 2px solid #ffffff;
@@ -14224,10 +14275,19 @@ body.theme-retro .pv-settings-btn {
 }
 
 body.theme-retro .profile-view-close-btn:hover,
-body.theme-retro .pv-settings-btn:hover {
+body.theme-retro .pv-settings-btn:hover,
+body.theme-retro .pv-banner-edit-btn:hover {
   background: #dfdfdf;
   color: #000000;
+}
+
+body.theme-retro .profile-view-close-btn:hover,
+body.theme-retro .pv-settings-btn:hover {
   transform: none;
+}
+
+body.theme-retro .pv-banner-edit-btn:hover {
+  transform: translate(-50%, -50%);
 }
 
 body.theme-retro .profile-view-avatar {
@@ -14710,64 +14770,6 @@ body.theme-retro .jamming-global-toast {
 }
 
 /* --- 6. Cross-Device & Responsive Interactivity --- */
-@media (max-width: 925px) {
-  body.theme-retro #apk-suggest-banner.is-visible {
-    bottom: calc(60px + env(safe-area-inset-bottom, 0px));
-    border-radius: 0;
-    backdrop-filter: none;
-    -webkit-backdrop-filter: none;
-    background: #c0c0c0;
-    color: #000000;
-    border-top: 2px solid #ffffff;
-    border-left: 2px solid #ffffff;
-    border-right: 2px solid #393939;
-    border-bottom: 2px solid #393939;
-    box-shadow: none;
-  }
-
-  body.theme-retro .apk-suggest-icon {
-    border-radius: 0;
-    background: #000181;
-    color: #ffffff;
-    box-shadow: none;
-  }
-
-  body.theme-retro .apk-suggest-text {
-    color: #000000;
-    font-weight: 600;
-  }
-
-  body.theme-retro .apk-suggest-download-btn,
-  body.theme-retro .apk-suggest-close-btn {
-    border-radius: 0;
-    background: #c0c0c0;
-    color: #000000;
-    border-top: 2px solid #ffffff;
-    border-left: 2px solid #ffffff;
-    border-right: 2px solid #858585;
-    border-bottom: 2px solid #858585;
-    box-shadow: none;
-  }
-
-  body.theme-retro .apk-suggest-download-btn:hover,
-  body.theme-retro .apk-suggest-close-btn:hover {
-    background: #dfdfdf;
-    color: #000000;
-    opacity: 1;
-  }
-
-  body.theme-retro .apk-suggest-download-btn:active,
-  body.theme-retro .apk-suggest-close-btn:active {
-    border-top-color: #08080e;
-    border-left-color: #08080e;
-    border-right-color: #ffffff;
-    border-bottom-color: #ffffff;
-    outline: 1px dotted #000000;
-    outline-offset: -3px;
-    transform: none;
-  }
-}
-
 @media (max-width: 924px) {
   body.theme-retro #section-1 {
     padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
