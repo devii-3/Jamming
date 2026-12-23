@@ -132,6 +132,7 @@
             userId: user.userId,
             fullName: user.fullName || "Jammer",
             profilePic: user.profilePic || "img/dev.jpg",
+            bannerUrl: user.bannerUrl || "",
             username: user.username || "",
             pronouns: user.pronouns || "",
             country: user.country || "",
@@ -1582,6 +1583,22 @@
         return null;
         }
 
+        function sanitizeBannerUrlInput(raw) {
+        if (typeof raw !== "string") return null;
+        const clean = raw.trim();
+        if (!clean) return "";
+        if (
+            /^data:image\/(?:png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(clean) &&
+            clean.length <= 1500000
+        ) {
+            return clean;
+        }
+        if (isValidSafeHttpUrl(clean) && clean.length <= 1024) {
+            return clean;
+        }
+        return null;
+        }
+
         // 2c-bis. Fetch User Account / Profile Details (for Member Since, sync & viewing others)
         app.get("/api/auth/profile", async (req, res) => {
         try {
@@ -1630,6 +1647,7 @@
             favoriteGenre,
             bio,
             profilePic,
+            bannerUrl,
             mfaEnabled,
             } = req.body || {};
 
@@ -1740,6 +1758,13 @@
                 return res.status(400).json({ error: "Invalid profile picture format or size." });
             }
             user.profilePic = safePic;
+            }
+            if (bannerUrl !== undefined) {
+            const safeBanner = sanitizeBannerUrlInput(bannerUrl);
+            if (safeBanner === null) {
+                return res.status(400).json({ error: "Invalid profile banner format or size." });
+            }
+            user.bannerUrl = safeBanner;
             }
 
             await user.save();

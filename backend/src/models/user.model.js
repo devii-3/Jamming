@@ -46,6 +46,10 @@ const userSchema = new mongoose.Schema(
       type: String,
       default: "img/dev.jpg",
     },
+    bannerUrl: {
+      type: String,
+      default: "",
+    },
     username: {
       type: String,
       default: "",
