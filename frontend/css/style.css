@@ -10658,7 +10658,7 @@ body.reduced-motion #jamming-loader-arc {
 
    
    
-@media (max-width: 924px) {
+@media (max-width: 924.98px) {
   /* 1. Flexbox Lobby Layout (#section-1) */
   #section-1:not([style*="display: none"]):not([style*="display:none"]) {
     display: flex !important;
@@ -14769,7 +14769,7 @@ body.theme-retro .jamming-global-toast {
 }
 
 /* --- 6. Cross-Device & Responsive Interactivity --- */
-@media (max-width: 924px) {
+@media (max-width: 924.98px) {
   body.theme-retro #section-1 {
     padding-bottom: calc(64px + env(safe-area-inset-bottom, 0px));
   }

@@ -1,6 +1,8 @@
 package com.onrender.jamming.app
 
 import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.net.Uri
@@ -20,6 +22,7 @@ import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
 import androidx.appcompat.app.AppCompatActivity
+import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -108,11 +111,19 @@ class MainActivity : AppCompatActivity() {
         installNativeSyncBridge()
         setupBackNavigation()
 
-        if (savedInstanceState == null) {
-            webView.loadUrl(JAMMING_URL)
-        } else {
-            webView.restoreState(savedInstanceState)
+        val callbackUrl = resolveLaunchUrl(intent)
+        when {
+            callbackUrl != null -> webView.loadUrl(callbackUrl)
+            savedInstanceState == null -> webView.loadUrl(JAMMING_URL)
+            else -> webView.restoreState(savedInstanceState)
         }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        val callbackUrl = resolveLaunchUrl(intent) ?: return
+        webView.loadUrl(callbackUrl)
     }
 
     @SuppressLint("SetJavaScriptEnabled")
@@ -122,6 +133,7 @@ class MainActivity : AppCompatActivity() {
         webView.settings.apply {
             javaScriptEnabled = true
             domStorageEnabled = true
+            databaseEnabled = true
             mediaPlaybackRequiresUserGesture = false
             javaScriptCanOpenWindowsAutomatically = false
             setSupportMultipleWindows(false)
@@ -146,6 +158,17 @@ class MainActivity : AppCompatActivity() {
                 val scheme = uri.scheme?.lowercase() ?: return true
 
                 if (request.isForMainFrame) {
+                    if (isGoogleOAuthUri(uri)) {
+                        try {
+                            CustomTabsIntent.Builder()
+                                .build()
+                                .launchUrl(this@MainActivity, prepareGoogleOAuthUri(uri))
+                        } catch (_: ActivityNotFoundException) {
+                            // No browser available to handle Custom Tabs
+                        }
+                        return true
+                    }
+
                     // Keep the user inside Jamming; block external ad redirects
                     return normalizeOrigin(uri) != jammingOrigin
                 }
@@ -157,6 +180,9 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
+                if (url != null && normalizeOrigin(Uri.parse(url)) == jammingOrigin) {
+                    CookieManager.getInstance().flush()
+                }
                 if (!useModernWebMessageBridge && url != null) {
                     // Fallback injection for older WebViews lacking DOCUMENT_START_SCRIPT
                     val script = buildLegacyInjectionScript(jammingOrigin, videoHookCode)
@@ -599,6 +625,58 @@ class MainActivity : AppCompatActivity() {
         }
     }
 
+    private fun resolveLaunchUrl(intent: Intent?): String? {
+        if (intent?.action != Intent.ACTION_VIEW) return null
+        val data = intent.data ?: return null
+        if (data.scheme?.lowercase() == "jamming" && data.host?.lowercase() == "auth") {
+            val token = data.getQueryParameter("token")?.trim().orEmpty()
+            if (token.isNotEmpty()) {
+                return Uri.parse("$JAMMING_URL/auth/mobile-login")
+                    .buildUpon()
+                    .appendQueryParameter("token", token)
+                    .build()
+                    .toString()
+            }
+            return null
+        }
+        if (isJammingCallbackUri(data)) {
+            return data.toString()
+        }
+        return null
+    }
+
+    private fun isGoogleOAuthStartPath(path: String): Boolean {
+        val normalized = path.lowercase()
+        return normalized == "/api/auth/google" ||
+            normalized == "/auth/google" ||
+            (normalized.startsWith("/api/auth/google/") && !normalized.startsWith("/api/auth/google/callback")) ||
+            (normalized.startsWith("/auth/google/") && !normalized.startsWith("/auth/google/callback"))
+    }
+
+    private fun prepareGoogleOAuthUri(uri: Uri): Uri {
+        if (normalizeOrigin(uri) != jammingOrigin) return uri
+        if (!isGoogleOAuthStartPath(uri.path ?: "")) return uri
+        if (uri.getQueryParameter("platform") != null) return uri
+        return uri.buildUpon()
+            .appendQueryParameter("platform", "android")
+            .build()
+    }
+
+    private fun isGoogleOAuthUri(uri: Uri): Boolean {
+        val scheme = uri.scheme?.lowercase() ?: return false
+        if (scheme != "http" && scheme != "https") return false
+        val host = uri.host?.lowercase() ?: return false
+        if (host == "accounts.google.com" || host.endsWith(".accounts.google.com")) {
+            return true
+        }
+        return normalizeOrigin(uri) == jammingOrigin &&
+            isGoogleOAuthStartPath(uri.path ?: "")
+    }
+
+    private fun isJammingCallbackUri(uri: Uri): Boolean {
+        return normalizeOrigin(uri) == jammingOrigin
+    }
+
     private fun normalizeOrigin(uri: Uri?): String {
         if (uri == null) return ""
         val scheme = uri.scheme?.lowercase() ?: return ""
@@ -917,7 +995,13 @@ class MainActivity : AppCompatActivity() {
 
     override fun onPause() {
         webView.onPause()
+        CookieManager.getInstance().flush()
         super.onPause()
+    }
+
+    override fun onStop() {
+        CookieManager.getInstance().flush()
+        super.onStop()
     }
 
     override fun onDestroy() {

@@ -2257,6 +2257,121 @@
         `);
         }
 
+        const MOBILE_AUTH_TOKEN_TTL_MS = 2 * 60 * 1000;
+        const ANDROID_OAUTH_STATE_TTL_MS = 10 * 60 * 1000;
+        const usedMobileAuthTokenJtis = new Map();
+
+        function pruneExpiredTokenJtis(now = Date.now()) {
+        for (const [jti, expiresAt] of usedMobileAuthTokenJtis) {
+            if (expiresAt <= now) {
+            usedMobileAuthTokenJtis.delete(jti);
+            }
+        }
+        }
+
+        function signAndroidOAuthState() {
+        const payload = Buffer.from(
+            JSON.stringify({
+            platform: "android",
+            purpose: "android-oauth-state",
+            nonce: crypto.randomBytes(8).toString("hex"),
+            ts: Date.now(),
+            })
+        ).toString("base64url");
+        const sig = crypto
+            .createHmac("sha256", getSessionSecret())
+            .update(payload)
+            .digest("base64url");
+        return `${payload}.${sig}`;
+        }
+
+        function verifyAndroidOAuthState(rawState) {
+        if (typeof rawState !== "string" || !rawState.includes(".")) return false;
+        const parts = rawState.split(".");
+        if (parts.length !== 2) return false;
+        const [payload, sig] = parts;
+        if (!payload || !sig) return false;
+        const expected = crypto
+            .createHmac("sha256", getSessionSecret())
+            .update(payload)
+            .digest("base64url");
+        const sigBuf = Buffer.from(sig);
+        const expBuf = Buffer.from(expected);
+        if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+            return false;
+        }
+        try {
+            const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+            if (parsed?.platform !== "android" || parsed?.purpose !== "android-oauth-state") {
+            return false;
+            }
+            const age = Date.now() - Number(parsed.ts);
+            return Number.isFinite(age) && age >= -30_000 && age <= ANDROID_OAUTH_STATE_TTL_MS;
+        } catch {
+            return false;
+        }
+        }
+
+        function signMobileAuthToken(userId) {
+        const cleanId = String(userId || "").trim();
+        if (!cleanId) return "";
+        const payload = Buffer.from(
+            JSON.stringify({
+            userId: cleanId,
+            purpose: "mobile-oauth-handoff",
+            jti: crypto.randomBytes(16).toString("hex"),
+            ts: Date.now(),
+            })
+        ).toString("base64url");
+        const sig = crypto
+            .createHmac("sha256", getSessionSecret())
+            .update(payload)
+            .digest("base64url");
+        return `${payload}.${sig}`;
+        }
+
+        function verifyMobileAuthToken(rawToken) {
+        if (typeof rawToken !== "string" || !rawToken.includes(".")) return "";
+        const parts = rawToken.split(".");
+        if (parts.length !== 2) return "";
+        const [payload, sig] = parts;
+        if (!payload || !sig) return "";
+        const expected = crypto
+            .createHmac("sha256", getSessionSecret())
+            .update(payload)
+            .digest("base64url");
+        const sigBuf = Buffer.from(sig);
+        const expBuf = Buffer.from(expected);
+        if (sigBuf.length !== expBuf.length || !crypto.timingSafeEqual(sigBuf, expBuf)) {
+            return "";
+        }
+        try {
+            const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
+            if (
+            parsed?.purpose !== "mobile-oauth-handoff" ||
+            !parsed?.userId ||
+            typeof parsed?.jti !== "string" ||
+            !parsed.jti ||
+            !parsed?.ts
+            ) {
+            return "";
+            }
+            const now = Date.now();
+            const age = now - Number(parsed.ts);
+            if (!Number.isFinite(age) || age < -30_000 || age > MOBILE_AUTH_TOKEN_TTL_MS) {
+            return "";
+            }
+            pruneExpiredTokenJtis(now);
+            if (usedMobileAuthTokenJtis.has(parsed.jti)) {
+            return "";
+            }
+            usedMobileAuthTokenJtis.set(parsed.jti, Number(parsed.ts) + MOBILE_AUTH_TOKEN_TTL_MS);
+            return String(parsed.userId).trim();
+        } catch {
+            return "";
+        }
+        }
+
         function handleOAuthCallback(strategy, enabled, label, getCallbackUrl) {
         return (req, res, next) => {
             if (!enabled) {
@@ -2269,6 +2384,17 @@
             passport.authenticate(strategy, authOptions)(req, res, (err) => {
             if (err) return next(err);
             if (!req.user) return res.redirect("/");
+            const isAndroid =
+                strategy === "google" && verifyAndroidOAuthState(req.query?.state);
+            if (isAndroid) {
+                const handoffToken = signMobileAuthToken(req.user.userId);
+                if (!handoffToken) return res.redirect("/");
+                res.setHeader("Cache-Control", "no-store");
+                res.setHeader("Referrer-Policy", "no-referrer");
+                return res.redirect(
+                `jamming://auth?token=${encodeURIComponent(handoffToken)}`
+                );
+            }
             sendOAuthPopupResult(req, res, req.user);
             });
         };
@@ -2278,17 +2404,60 @@
         if (!googleEnabled) {
             return res.status(501).send("Add GOOGLE_CLIENT_ID and GOOGLE_CLIENT_SECRET in backend/.env");
         }
-        passport.authenticate("google", {
+        const isAndroid =
+            String(req.query?.platform || "").trim().toLowerCase() === "android";
+        const authOptions = {
             scope: ["profile", "email"],
             session: false,
             callbackURL: getGoogleRedirectUri(req),
-        })(req, res, next);
+        };
+        if (isAndroid) {
+            authOptions.state = signAndroidOAuthState();
+        }
+        passport.authenticate("google", authOptions)(req, res, next);
         });
 
         app.get(
         "/api/auth/google/callback",
         handleOAuthCallback("google", googleEnabled, "Google", getGoogleRedirectUri)
         );
+
+        app.get("/auth/mobile-login", async (req, res) => {
+        const rawToken =
+            typeof req.query?.token === "string" ? req.query.token.trim() : "";
+        const userId = verifyMobileAuthToken(rawToken);
+        if (!userId) {
+            return res.redirect("/");
+        }
+        try {
+            const user = await User.findOne({ userId });
+            if (!user) {
+            return res.redirect("/");
+            }
+            setJammingSessionCookie(req, res, user.userId);
+            res.setHeader("Cache-Control", "no-store");
+            res.setHeader("Referrer-Policy", "no-referrer");
+            const payload = JSON.stringify(formatUserResponse(user))
+            .replace(/</g, "\\u003c")
+            .replace(/\u2028/g, "\\u2028")
+            .replace(/\u2029/g, "\\u2029");
+            return res.send(`<!doctype html>
+<html><head><meta charset="utf-8" /><title>Signing in...</title></head><body>
+<script>
+(function () {
+  try {
+    var user = ${payload};
+    localStorage.setItem("jamming_user", JSON.stringify(user));
+  } catch (_) {}
+  window.location.replace("/");
+})();
+</script>
+</body></html>`);
+        } catch (err) {
+            console.error("Mobile login error:", err.message);
+            return res.redirect("/");
+        }
+        });
 
         app.get("/api/auth/github", (req, res, next) => {
         if (!githubEnabled) {

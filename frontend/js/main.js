@@ -1120,7 +1120,6 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function updateMobileBottomNav() {
     if (!mobileBottomNav) return;
-    const isLoggedIn = Boolean(currentUser);
     const isLoginVisible = Boolean(loginSection?.classList.contains("active"));
     const isInRoom = Boolean(
       activeRoomCode || (section2 && getComputedStyle(section2).display !== "none")
@@ -1139,7 +1138,6 @@ window.addEventListener("DOMContentLoaded", () => {
     );
 
     const shouldShow =
-      isLoggedIn &&
       !isLoginVisible &&
       !isInRoom &&
       !isDmThreadOpen &&
@@ -1472,15 +1470,63 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   window.navigateTo = navigateTo;
 
-  const updateProfileUI = () => {
+  const mobileNavAvatarImg = mobileNavProfileBtn?.querySelector(".mobile-nav-avatar") || null;
+  const mobileNavPlaceholderAvatar = mobileNavAvatarImg?.getAttribute("src") || "";
+  let mobileNavAvatarLoadSeq = 0;
+  let mobileNavLoadedAvatarSrc = "";
+
+  function resetMobileNavAvatar() {
+    mobileNavAvatarLoadSeq++;
+    mobileNavLoadedAvatarSrc = "";
+    if (mobileNavAvatarImg && mobileNavPlaceholderAvatar) {
+      mobileNavAvatarImg.src = mobileNavPlaceholderAvatar;
+    }
+  }
+
+  function updateMobileNavAvatarAsync(avatarSrc) {
+    if (!mobileNavAvatarImg) return;
+    if (!avatarSrc) {
+      resetMobileNavAvatar();
+      return;
+    }
+    if (
+      mobileNavLoadedAvatarSrc === avatarSrc &&
+      mobileNavAvatarImg.getAttribute("src") === avatarSrc
+    ) {
+      return;
+    }
+    const seq = ++mobileNavAvatarLoadSeq;
+    const loader = new Image();
+    loader.decoding = "async";
+    loader.onload = () => {
+      if (seq !== mobileNavAvatarLoadSeq) return;
+      mobileNavLoadedAvatarSrc = avatarSrc;
+      if (mobileNavAvatarImg.getAttribute("src") !== avatarSrc) {
+        mobileNavAvatarImg.src = avatarSrc;
+      }
+    };
+    loader.onerror = () => {
+      if (seq !== mobileNavAvatarLoadSeq) return;
+      mobileNavLoadedAvatarSrc = "";
+      if (mobileNavPlaceholderAvatar) {
+        mobileNavAvatarImg.src = mobileNavPlaceholderAvatar;
+      }
+    };
+    loader.src = avatarSrc;
+  }
+
+  const updateProfileUI = ({ updateMobileNavAvatar = true } = {}) => {
     if (!currentUser) return;
     const avatarSrc = resolveAssetSrc(currentUser.profilePic, "img/dev.jpg");
     document.querySelectorAll(".user-display-name").forEach((el) => {
       el.textContent = currentUser.fullName;
     });
-    document.querySelectorAll(".user-display-avatar").forEach((img) => {
+    document.querySelectorAll(".user-display-avatar:not(.mobile-nav-avatar)").forEach((img) => {
       img.src = avatarSrc;
     });
+    if (updateMobileNavAvatar) {
+      updateMobileNavAvatarAsync(avatarSrc);
+    }
     if (p1Name) p1Name.textContent = currentUser.fullName;
     if (p1Avatar) p1Avatar.src = avatarSrc;
     if (cinemaLocalAvatar) cinemaLocalAvatar.src = avatarSrc;
@@ -2066,7 +2112,7 @@ window.addEventListener("DOMContentLoaded", () => {
   if (savedUser) {
     try {
       currentUser = JSON.parse(savedUser);
-      updateProfileUI();
+      updateProfileUI({ updateMobileNavAvatar: false });
       renderNotificationsPopup();
       if (currentUser?.userId) {
         socket.emit("register-user", { userId: currentUser.userId });
@@ -4579,6 +4625,7 @@ window.addEventListener("DOMContentLoaded", () => {
         localStorage.clear();
         sessionStorage.clear();
         currentUser = null;
+        resetMobileNavAvatar();
         pendingPostAuthRoute = null;
         createModal?.classList.remove("active");
         joinModal?.classList.remove("active");
@@ -5113,6 +5160,7 @@ window.addEventListener("DOMContentLoaded", () => {
       fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
       localStorage.removeItem("jamming_user");
       currentUser = null;
+      resetMobileNavAvatar();
       renderNotificationsPopup();
       createModal?.classList.remove("active");
       joinModal?.classList.remove("active");
@@ -5267,6 +5315,10 @@ window.addEventListener("DOMContentLoaded", () => {
   document.querySelectorAll(".social-btn").forEach((btn) => {
     btn.addEventListener("click", () => {
       const provider = btn.dataset.provider;
+      if (provider === "google" && window.JammingNativeBridge?.isAndroidApp) {
+        window.location.href = `/api/auth/${provider}?platform=android`;
+        return;
+      }
       const w = 500;
       const h = 620;
       const left = window.screenX + (window.outerWidth - w) / 2;
