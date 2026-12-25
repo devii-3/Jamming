@@ -399,6 +399,7 @@
         const roomJoinRateLimiter = createAuthRateLimiter("room-join", 40, 15 * 60 * 1000);
         const mediaResolveRateLimiter = createAuthRateLimiter("media-resolve", 30, 60 * 1000);
         const mediaProxyRateLimiter = createAuthRateLimiter("media-proxy", 240, 60 * 1000);
+        const appsBrowseRateLimiter = createAuthRateLimiter("apps-browse", 60, 60 * 1000);
         const gifsRateLimiter = createAuthRateLimiter("gifs", 60, 60 * 1000);
 
         function ipv4FromMappedIpv6(host) {
@@ -687,8 +688,192 @@
         }
         }
 
-        function collectStreamCandidatesFromText(rawText, pageUrl, addCandidate, baseBonus = 0, b64Depth = 0) {
-        const scanText = decodeEscapedUrlText(String(rawText || "").slice(0, 1500000));
+        function readJsStringLiteral(str, startIdx) {
+        const quote = str[startIdx];
+        if (quote !== "'" && quote !== '"') return null;
+        let out = "";
+        let i = startIdx + 1;
+        while (i < str.length) {
+            const ch = str[i];
+            if (ch === "\\") {
+            const next = str[i + 1];
+            if (next === undefined) break;
+            if (next === "n") { out += "\n"; i += 2; continue; }
+            if (next === "r") { out += "\r"; i += 2; continue; }
+            if (next === "t") { out += "\t"; i += 2; continue; }
+            if (next === "x" && /^[0-9a-fA-F]{2}$/.test(str.slice(i + 2, i + 4))) {
+                out += String.fromCharCode(parseInt(str.slice(i + 2, i + 4), 16));
+                i += 4;
+                continue;
+            }
+            if (next === "u" && /^[0-9a-fA-F]{4}$/.test(str.slice(i + 2, i + 6))) {
+                out += String.fromCharCode(parseInt(str.slice(i + 2, i + 6), 16));
+                i += 6;
+                continue;
+            }
+            out += next;
+            i += 2;
+            continue;
+            }
+            if (ch === quote) {
+            return { value: out, endIdx: i + 1 };
+            }
+            out += ch;
+            i += 1;
+        }
+        return null;
+        }
+
+        function unpackDeanEdwardsPackerBlocks(sourceText, maxBlocks = 16) {
+        const results = [];
+        const text = String(sourceText || "");
+        const headerRe = /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)\s*\{/gi;
+        let match;
+        while ((match = headerRe.exec(text)) !== null && results.length < maxBlocks) {
+            let braceDepth = 1;
+            let idx = match.index + match[0].length;
+            const limit = Math.min(text.length, idx + 4000);
+            while (idx < limit && braceDepth > 0) {
+            const ch = text[idx];
+            if (ch === "'" || ch === '"') {
+                const lit = readJsStringLiteral(text, idx);
+                if (!lit) break;
+                idx = lit.endIdx;
+                continue;
+            }
+            if (ch === "{") braceDepth += 1;
+            else if (ch === "}") braceDepth -= 1;
+            idx += 1;
+            }
+            if (braceDepth !== 0) continue;
+
+            while (idx < text.length && /\s/.test(text[idx])) idx += 1;
+            if (text[idx] !== "(") continue;
+            idx += 1;
+            while (idx < text.length && /\s/.test(text[idx])) idx += 1;
+
+            const payloadLit = readJsStringLiteral(text, idx);
+            if (!payloadLit || !payloadLit.value || payloadLit.value.length > 300000) continue;
+            idx = payloadLit.endIdx;
+
+            const argsTail = text.slice(idx, Math.min(text.length, idx + 64));
+            const radixCountMatch = argsTail.match(/^\s*,\s*(\d{1,3})\s*,\s*(\d{1,5})\s*,\s*/);
+            if (!radixCountMatch) continue;
+            const radix = Number(radixCountMatch[1]);
+            const count = Number(radixCountMatch[2]);
+            if (!Number.isInteger(radix) || radix < 2 || radix > 62) continue;
+            if (!Number.isInteger(count) || count < 0 || count > 20000) continue;
+            idx += radixCountMatch[0].length;
+
+            const keywordsLit = readJsStringLiteral(text, idx);
+            if (!keywordsLit || keywordsLit.value.length > 300000) continue;
+            idx = keywordsLit.endIdx;
+
+            const splitTail = text.slice(idx, idx + 32);
+            if (!/^\s*\.split\s*\(\s*["']\|["']\s*\)/.test(splitTail)) continue;
+
+            const keywords = keywordsLit.value.split("|");
+            const encodeToken = (num) => {
+            const prefix = num < radix ? "" : encodeToken(Math.floor(num / radix));
+            const rem = num % radix;
+            const digit = rem > 35 ? String.fromCharCode(rem + 29) : rem.toString(36);
+            return prefix + digit;
+            };
+
+            const dict = new Map();
+            const upper = Math.min(count, keywords.length);
+            for (let i = upper - 1; i >= 0; i -= 1) {
+            if (keywords[i]) {
+                dict.set(encodeToken(i), keywords[i]);
+            }
+            }
+
+            const unpacked = payloadLit.value.replace(/\b\w+\b/g, (tok) =>
+            dict.has(tok) ? dict.get(tok) : tok
+            );
+            if (unpacked && unpacked.length <= 500000) {
+            results.push(unpacked);
+            }
+            headerRe.lastIndex = Math.max(headerRe.lastIndex, idx);
+        }
+        return results;
+        }
+
+        function collectJsonLdVideoNodes(node, outNodes, depth = 0) {
+        if (!node || depth > 8) return;
+        if (Array.isArray(node)) {
+            for (const item of node) collectJsonLdVideoNodes(item, outNodes, depth + 1);
+            return;
+        }
+        if (typeof node !== "object") return;
+        const rawType = node["@type"];
+        const types = Array.isArray(rawType) ? rawType : rawType ? [rawType] : [];
+        const isVideoObject = types.some((t) => String(t || "").toLowerCase() === "videoobject");
+        if (isVideoObject || node.contentUrl || node.embedUrl) {
+            outNodes.push(node);
+        }
+        if (node["@graph"]) {
+            collectJsonLdVideoNodes(node["@graph"], outNodes, depth + 1);
+        }
+        for (const key of ["video", "mainEntity", "hasPart"]) {
+            if (node[key]) collectJsonLdVideoNodes(node[key], outNodes, depth + 1);
+        }
+        }
+
+        function extractJsonLdVideoCandidates(html, addCandidate, addIframeUrl) {
+        const ldRegex = /<script\b[^>]*type\s*=\s*["']application\/ld\+json["'][^>]*>([\s\S]*?)<\/script>/gi;
+        let match;
+        let parsedCount = 0;
+        while ((match = ldRegex.exec(html)) !== null && parsedCount < 20) {
+            const rawJson = String(match[1] || "").trim();
+            if (!rawJson || rawJson.length > 300000) continue;
+            parsedCount += 1;
+            let parsed;
+            try {
+            parsed = JSON.parse(rawJson);
+            } catch {
+            continue;
+            }
+            const nodes = [];
+            collectJsonLdVideoNodes(parsed, nodes, 0);
+            for (const node of nodes) {
+            const encFmt = String(node.encodingFormat || "").toLowerCase();
+            const inferredType = /(?:mpegurl|m3u8|hls)/.test(encFmt)
+                ? "hls"
+                : /(?:video\/|mp4|webm)/.test(encFmt)
+                ? "video"
+                : "";
+            if (typeof node.contentUrl === "string" && node.contentUrl.trim()) {
+                addCandidate(node.contentUrl.trim(), 300, inferredType);
+            }
+            if (typeof node.embedUrl === "string" && node.embedUrl.trim()) {
+                addCandidate(node.embedUrl.trim(), 240);
+                if (typeof addIframeUrl === "function") {
+                addIframeUrl(node.embedUrl.trim(), 80);
+                }
+            }
+            }
+        }
+        }
+
+        function collectStreamCandidatesFromText(rawText, pageUrl, addCandidate, baseBonus = 0, b64Depth = 0, packerDepth = 0) {
+        const rawSlice = String(rawText || "").slice(0, 1500000);
+        const scanText = decodeEscapedUrlText(rawSlice);
+
+        // Safe pure-string unpack for Dean Edwards eval(function(p,a,c,k,e,d)...) blocks (never executes code)
+        if (packerDepth < 2 && /eval\s*\(\s*function\s*\(\s*p\s*,\s*a\s*,\s*c\s*,\s*k\s*,\s*e\s*,\s*[dr]\s*\)/i.test(rawSlice)) {
+            const unpackedBlocks = unpackDeanEdwardsPackerBlocks(rawSlice);
+            for (const block of unpackedBlocks) {
+            collectStreamCandidatesFromText(
+                block,
+                pageUrl,
+                addCandidate,
+                baseBonus + 140,
+                b64Depth,
+                packerDepth + 1
+            );
+            }
+        }
 
         // JW Player sources: [...] blocks
         extractJwPlayerSources(scanText, pageUrl, addCandidate);
@@ -727,7 +912,8 @@
                 pageUrl,
                 addCandidate,
                 baseBonus + bonusOffset,
-                b64Depth + 1
+                b64Depth + 1,
+                packerDepth
                 );
             } else if (/aHR0c|[A-Za-z0-9+/]{32,}/.test(decodedText) && b64Depth === 0) {
                 collectStreamCandidatesFromText(
@@ -735,7 +921,8 @@
                 pageUrl,
                 addCandidate,
                 baseBonus + bonusOffset,
-                b64Depth + 1
+                b64Depth + 1,
+                packerDepth
                 );
             }
             };
@@ -767,9 +954,10 @@
         }
         }
 
-        function extractBestStreamFromHtml(html, pageUrl) {
-        if (!html || typeof html !== "string") return null;
+        function extractStreamCandidatesFromHtml(html, pageUrl, limit = 5) {
+        if (!html || typeof html !== "string") return { candidates: [], jsonLdIframes: [] };
         const bestByUrl = new Map();
+        const jsonLdIframes = [];
         const addCandidate = (rawVal, bonus, extType = "") => {
             const candidate = resolveSafeStreamCandidate(rawVal, pageUrl, extType);
             if (!candidate) return;
@@ -778,6 +966,9 @@
             if (!prev || score > prev.score) {
             bestByUrl.set(candidate.url, { ...candidate, score });
             }
+        };
+        const addJsonLdIframe = (rawVal, bonus) => {
+            jsonLdIframes.push({ url: rawVal, bonus });
         };
 
         // 1. <video> / <source> tags
@@ -789,31 +980,48 @@
             : mimeAttr.startsWith("video/")
             ? "video"
             : "";
-            for (const attr of ["src", "data-src", "data-hls", "data-stream", "data-file"]) {
+            for (const attr of ["src", "data-src", "data-hls", "data-stream", "data-file", "data-video", "data-url"]) {
             const val = extractAttrFromTag(tag, attr);
             if (val) addCandidate(val, 250, inferredMime);
             }
         }
 
-        // 2. OpenGraph video meta tags
+        // 2. Player container & element data-embed / data-video / data-player / data-src / data-url attributes
+        const dataAttrTags =
+            html.match(/<[a-z][a-z0-9-]*\b[^>]*\bdata-(?:embed|video|player|src|url)\s*=[^>]*>/gi) || [];
+        for (const tag of dataAttrTags.slice(0, 400)) {
+            for (const attr of ["data-embed", "data-video", "data-player", "data-src", "data-url"]) {
+            const val = extractAttrFromTag(tag, attr);
+            if (val) addCandidate(val, 210);
+            }
+        }
+
+        // 3. <script type="application/ld+json"> VideoObject entries
+        extractJsonLdVideoCandidates(html, addCandidate, addJsonLdIframe);
+
+        // 4. OpenGraph video meta tags
         for (const metaKey of ["og:video:secure_url", "og:video:url", "og:video"]) {
             const metaVal = extractMetaContent(html, "property", metaKey);
             if (metaVal) addCandidate(metaVal, 220);
         }
 
-        // 3. Inline scripts, JW Player configs, escaped URLs, Base64 payloads
-        collectStreamCandidatesFromText(html, pageUrl, addCandidate, 0, 0);
+        // 5. Inline scripts, Dean Edwards packed scripts, JW Player configs, escaped URLs, Base64 payloads
+        collectStreamCandidatesFromText(html, pageUrl, addCandidate, 0, 0, 0);
 
-        let best = null;
-        for (const entry of bestByUrl.values()) {
-            if (!best || entry.score > best.score) {
-            best = entry;
-            }
-        }
-        return best ? { type: best.type, streamUrl: best.url } : null;
+        const candidates = Array.from(bestByUrl.values())
+            .sort((a, b) => b.score - a.score)
+            .slice(0, limit)
+            .map((entry) => ({ type: entry.type, streamUrl: entry.url, score: entry.score }));
+        return { candidates, jsonLdIframes };
         }
 
-        function extractNestedIframeCandidates(html, pageUrl) {
+        function extractBestStreamFromHtml(html, pageUrl) {
+        const { candidates } = extractStreamCandidatesFromHtml(html, pageUrl, 1);
+        const best = candidates[0];
+        return best ? { type: best.type, streamUrl: best.streamUrl } : null;
+        }
+
+        function extractNestedIframeCandidates(html, pageUrl, extraCandidates = []) {
         if (!html || typeof html !== "string") return [];
         const scored = new Map();
         const addIframeUrl = (rawSrc, baseScore = 0) => {
@@ -821,7 +1029,7 @@
             const cleaned = decodeEscapedUrlText(rawSrc)
             .trim()
             .replace(/^["'`]+|["'`\\]+$/g, "");
-            if (!cleaned || cleaned === "about:blank" || /^(?:javascript|data):/i.test(cleaned)) return;
+            if (!cleaned || cleaned === "about:blank" || /^(?:javascript|data|blob|mailto):/i.test(cleaned)) return;
             let resolved;
             try {
             resolved = new URL(cleaned, pageUrl);
@@ -830,6 +1038,13 @@
             }
             if (resolved.protocol !== "http:" && resolved.protocol !== "https:") return;
             if (resolved.href === pageUrl || isBlockedMediaHostOrIp(resolved.hostname)) return;
+            if (
+            /\.(?:js|css|jpg|jpeg|png|gif|webp|svg|ico|woff2?|ttf|eot|vtt|srt|xml|json)$/i.test(
+                resolved.pathname
+            )
+            ) {
+            return;
+            }
             if (
             /(?:googletagmanager|googlesyndication|doubleclick|recaptcha|hcaptcha|challenges\.cloudflare|facebook\.com\/plugins|platform\.twitter\.com|disqus\.com)/i.test(
                 resolved.href
@@ -847,15 +1062,35 @@
             }
         };
 
+        for (const extra of extraCandidates) {
+            if (extra?.url) addIframeUrl(extra.url, extra.bonus || 60);
+        }
+
         for (const searchHtml of [html, decodeEscapedUrlText(html)]) {
             const iframeTags = searchHtml.match(/<iframe\b[^>]*>/gi) || [];
             for (const tag of iframeTags) {
-            const rawSrc = extractAttrFromTag(tag, "src") || extractAttrFromTag(tag, "data-src");
+            const rawSrc =
+                extractAttrFromTag(tag, "src") ||
+                extractAttrFromTag(tag, "data-src") ||
+                extractAttrFromTag(tag, "data-embed") ||
+                extractAttrFromTag(tag, "data-player") ||
+                extractAttrFromTag(tag, "data-url");
             if (!rawSrc) continue;
             let bonus = 20;
             if (/allowfullscreen/i.test(tag)) bonus += 20;
             if (/(?:player|embed|video|stream|watch)/i.test(tag)) bonus += 30;
             addIframeUrl(rawSrc, bonus);
+            }
+
+            const dataPlayerTags =
+            searchHtml.match(/<[a-z][a-z0-9-]*\b[^>]*\bdata-(?:embed|player|video)\s*=[^>]*>/gi) || [];
+            for (const tag of dataPlayerTags.slice(0, 120)) {
+            for (const attr of ["data-embed", "data-player", "data-video"]) {
+                const rawVal = extractAttrFromTag(tag, attr);
+                if (rawVal && /(?:embed|player|iframe|video|watch|stream)/i.test(rawVal)) {
+                addIframeUrl(rawVal, 25);
+                }
+            }
             }
         }
 
@@ -864,7 +1099,7 @@
 
         return Array.from(scored.entries())
             .sort((a, b) => b[1] - a[1])
-            .slice(0, 3)
+            .slice(0, 4)
             .map(([url]) => url);
         }
 
@@ -882,11 +1117,14 @@
             const trimmed = line.trim();
             if (!trimmed) return "";
             if (trimmed.startsWith("#")) {
-                return line.replace(/URI=(["'])([^"']+)\1/gi, (fullMatch, quote, uriVal) => {
+                return line.replace(/URI=(?:(["'])([^"']+)\1|([^,\s]+))/gi, (fullMatch, quote, quotedUri, unquotedUri) => {
+                const rawUri = (quotedUri ?? unquotedUri ?? "").trim();
+                if (!rawUri) return fullMatch;
                 try {
-                    const abs = new URL(uriVal.trim(), baseUrl);
+                    const abs = new URL(rawUri, baseUrl);
                     if (!isValidSafeHttpUrl(abs.href) || isBlockedMediaHostOrIp(abs.hostname)) return fullMatch;
-                    return `URI=${quote}${buildMediaProxyPath(abs.href, refererUrl, queryUserId, true)}${quote}`;
+                    const outQuote = quote || '"';
+                    return `URI=${outQuote}${buildMediaProxyPath(abs.href, refererUrl, queryUserId, true)}${outQuote}`;
                 } catch {
                     return fullMatch;
                 }
@@ -969,10 +1207,67 @@
         return preview.startsWith("#EXTM3U");
         }
 
+        async function resolveArchiveItemStream(targetUrl) {
+        const match = String(targetUrl || "").match(/^https?:\/\/(?:www\.)?archive\.org\/details\/([^/?#]+)/i);
+        if (!match?.[1]) return null;
+        const identifier = decodeURIComponent(match[1]);
+        if (!/^[a-zA-Z0-9._-]+$/.test(identifier)) return null;
+        try {
+            const metaUrl = `https://archive.org/metadata/${encodeURIComponent(identifier)}`;
+            const { response } = await fetchWithSafeRedirects(metaUrl, {
+            headers: { "User-Agent": MEDIA_BROWSER_USER_AGENT, Accept: "application/json" },
+            timeoutMs: 9000,
+            });
+            if (!response.ok) return null;
+            const data = await response.json().catch(() => null);
+            const files = Array.isArray(data?.files) ? data.files : [];
+            const mp4Files = files
+            .filter((f) => f && typeof f.name === "string" && /\.mp4$/i.test(f.name) && !/thumbs/i.test(f.name))
+            .map((f) => {
+                const name = f.name;
+                const format = String(f.format || "").toLowerCase();
+                const is512 = /_512kb\.mp4$/i.test(name) || format.includes("512kb");
+                const isH264 = format.includes("h.264") || format.includes("mpeg4");
+                const size = Number(f.size) || 0;
+                const score = (isH264 ? 200 : 100) + (is512 ? -80 : 40) + (size > 0 && size < 2_500_000_000 ? 20 : 0);
+                const encodedPath = name.split("/").map(encodeURIComponent).join("/");
+                return {
+                type: "video",
+                streamUrl: `https://archive.org/download/${encodeURIComponent(identifier)}/${encodedPath}`,
+                referer: "https://archive.org/",
+                score,
+                };
+            })
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 5);
+            if (mp4Files.length === 0) return null;
+            const ordered = mp4Files.map(({ type, streamUrl, referer }) => ({ type, streamUrl, referer }));
+            return {
+            type: ordered[0].type,
+            streamUrl: ordered[0].streamUrl,
+            referer: ordered[0].referer,
+            candidates: ordered,
+            fallbackEmbedUrl: `https://archive.org/embed/${encodeURIComponent(identifier)}`,
+            };
+        } catch {
+            return null;
+        }
+        }
+
         async function resolveExternalMediaStream(targetUrl) {
+        const archiveResolved = await resolveArchiveItemStream(targetUrl);
+        if (archiveResolved) return archiveResolved;
+
         const directKind = getDirectStreamKindFromUrl(targetUrl);
         if (directKind) {
-            return { type: directKind, streamUrl: targetUrl, headers: {} };
+            return {
+            type: directKind,
+            streamUrl: targetUrl,
+            referer: "",
+            headers: {},
+            candidates: [{ type: directKind, streamUrl: targetUrl, referer: "" }],
+            fallbackEmbedUrl: targetUrl,
+            };
         }
 
         const basePageHeaders = {
@@ -984,12 +1279,28 @@
         const resolveController = new AbortController();
         const resolveTimer = setTimeout(() => resolveController.abort(), 20000);
         const visitedUrls = new Set();
+        const discoveredCandidates = new Map();
+        let fallbackEmbedUrl = "";
         let iframeFetches = 0;
         const MAX_IFRAME_DEPTH = 2;
         const MAX_IFRAME_FETCHES = 6;
 
+        const recordCandidate = (entry, referer, depthBonus = 0) => {
+            if (!entry?.streamUrl) return;
+            const totalScore = (Number.isFinite(entry.score) ? entry.score : 500) + depthBonus;
+            const prev = discoveredCandidates.get(entry.streamUrl);
+            if (!prev || totalScore > prev.score) {
+            discoveredCandidates.set(entry.streamUrl, {
+                type: entry.type,
+                streamUrl: entry.streamUrl,
+                referer: referer || "",
+                score: totalScore,
+            });
+            }
+        };
+
         async function scanPageAndNestedIframes(pageUrl, refererUrl, depth) {
-            if (visitedUrls.has(pageUrl)) return null;
+            if (visitedUrls.has(pageUrl)) return;
             visitedUrls.add(pageUrl);
 
             const { response, finalUrl } = await fetchWithSafeRedirects(pageUrl, {
@@ -1004,60 +1315,84 @@
 
             const redirectedDirectKind = getDirectStreamKindFromUrl(finalUrl);
             if (redirectedDirectKind) {
-            return {
-                type: redirectedDirectKind,
-                streamUrl: finalUrl,
-                ...(depth === 0 ? { headers: {} } : { referer: refererUrl }),
-            };
+            recordCandidate(
+                { type: redirectedDirectKind, streamUrl: finalUrl, score: 1200 },
+                depth === 0 ? "" : refererUrl,
+                depth > 0 ? 50 : 0
+            );
+            return;
             }
 
             const contentType = (response.headers.get("content-type") || "").toLowerCase();
             if (contentType.includes("mpegurl")) {
-            return { type: "hls", streamUrl: finalUrl, referer: refererUrl };
+            recordCandidate({ type: "hls", streamUrl: finalUrl, score: 1200 }, refererUrl, depth > 0 ? 50 : 0);
+            return;
             }
             if (contentType.startsWith("video/")) {
-            return { type: "video", streamUrl: finalUrl, referer: refererUrl };
+            recordCandidate({ type: "video", streamUrl: finalUrl, score: 650 }, refererUrl, depth > 0 ? 50 : 0);
+            return;
             }
             if (!response.ok) {
-            return null;
+            return;
             }
 
             const html = await response.text();
-            const directMatch = extractBestStreamFromHtml(html, finalUrl);
-            if (directMatch) {
-            return {
-                type: directMatch.type,
-                streamUrl: directMatch.streamUrl,
-                referer: finalUrl || pageUrl,
-            };
+            const { candidates, jsonLdIframes } = extractStreamCandidatesFromHtml(html, finalUrl, 5);
+            const pageReferer = finalUrl || pageUrl;
+            for (const c of candidates) {
+            recordCandidate(c, pageReferer, depth > 0 ? 20 : 0);
             }
 
-            if (depth >= MAX_IFRAME_DEPTH) return null;
+            const nestedIframes = extractNestedIframeCandidates(html, finalUrl, jsonLdIframes);
+            if (!fallbackEmbedUrl && nestedIframes.length > 0) {
+            fallbackEmbedUrl = nestedIframes[0];
+            }
 
-            const nestedIframes = extractNestedIframeCandidates(html, finalUrl);
+            // Stop scanning nested iframes if we already have a strong non-preview candidate
+            const hasStrongCandidate = Array.from(discoveredCandidates.values()).some(
+            (c) => c.score >= 500 && !/(?:preview|teaser|sample|thumb|trailer)/i.test(c.streamUrl)
+            );
+            if (hasStrongCandidate || depth >= MAX_IFRAME_DEPTH) return;
+
             for (const iframeUrl of nestedIframes) {
             if (iframeFetches >= MAX_IFRAME_FETCHES) break;
             if (visitedUrls.has(iframeUrl)) continue;
             iframeFetches += 1;
             try {
-                const nestedFound = await scanPageAndNestedIframes(
-                iframeUrl,
-                finalUrl || pageUrl,
-                depth + 1
-                );
-                if (nestedFound) return nestedFound;
+                await scanPageAndNestedIframes(iframeUrl, pageReferer, depth + 1);
+                if (discoveredCandidates.size >= 5) break;
             } catch {
                 // Skip failing nested iframe and try remaining candidates
             }
             }
-            return null;
         }
 
         try {
             const originReferer = `${new URL(targetUrl).origin}/`;
-            const found = await scanPageAndNestedIframes(targetUrl, originReferer, 0);
-            if (found) return found;
-            return { type: "iframe", embedUrl: targetUrl };
+            await scanPageAndNestedIframes(targetUrl, originReferer, 0);
+
+            const orderedCandidates = Array.from(discoveredCandidates.values())
+            .sort((a, b) => b.score - a.score)
+            .slice(0, 5)
+            .map(({ type, streamUrl, referer }) => ({ type, streamUrl, referer }));
+
+            const resolvedFallbackEmbed = fallbackEmbedUrl || targetUrl;
+            if (orderedCandidates.length > 0) {
+            const primary = orderedCandidates[0];
+            return {
+                type: primary.type,
+                streamUrl: primary.streamUrl,
+                referer: primary.referer,
+                candidates: orderedCandidates,
+                fallbackEmbedUrl: resolvedFallbackEmbed,
+            };
+            }
+            return {
+            type: "iframe",
+            embedUrl: resolvedFallbackEmbed,
+            fallbackEmbedUrl: resolvedFallbackEmbed,
+            candidates: [],
+            };
         } finally {
             clearTimeout(resolveTimer);
         }
@@ -1877,6 +2212,7 @@
             await User.deleteOne({ _id: user._id });
 
             ownedRoomCodes.forEach((roomCode) => {
+            clearPendingRoomJoinRequestsForRoom(roomCode);
             io.to(roomCode).emit("room-closed", { roomCode });
             });
 
@@ -2497,7 +2833,7 @@
         // Create a new Temporary or Permanent Room
         app.post("/api/rooms", roomCreateRateLimiter, requireSessionUser, async (req, res) => {
         try {
-            const { roomType = "temporary" } = req.body || {};
+            const { roomType = "temporary", roomName = "" } = req.body || {};
             const authUser = await User.findOne({ userId: req.authUserId }).lean();
             if (!authUser) {
             return res.status(401).json({ error: "Authentication required." });
@@ -2510,8 +2846,12 @@
             exists = await Room.findOne({ roomCode });
             }
 
+            const defaultName = `${authUser.fullName || "Jammer"}'s Room`.slice(0, 60);
+            const cleanRoomName = sanitizeRoomNameInput(roomName, defaultName);
+
             const room = await Room.create({
             roomCode,
+            roomName: cleanRoomName,
             ownerId: authUser.userId,
             roomType: roomType === "permanent" ? "permanent" : "temporary",
             participants: [
@@ -2524,6 +2864,172 @@
             });
 
             res.status(201).json(room);
+        } catch (err) {
+            res.status(500).json({ error: err.message });
+        }
+        });
+
+        // List currently active rooms (rooms with >= 1 live connected Socket.IO client)
+        app.get("/api/rooms/active", requireSessionUser, async (req, res) => {
+        try {
+            const rawQuery = typeof req.query?.q === "string" ? req.query.q.trim().slice(0, 60) : "";
+            const queryLower = rawQuery.toLowerCase();
+            const isCodeQuery = /^[0-9]+$/.test(rawQuery);
+
+            const allRooms = await Room.find({}).lean();
+            const activeEntries = [];
+
+            for (const room of allRooms) {
+                if (!room?.roomCode) continue;
+                const adapterRoom = io.sockets.adapter.rooms.get(room.roomCode);
+                if (!adapterRoom || adapterRoom.size === 0) continue;
+
+                const cleanCode = String(room.roomCode);
+                const cleanName = String(room.roomName || "").trim();
+                if (queryLower) {
+                    const nameMatch = cleanName.toLowerCase().includes(queryLower);
+                    const codeMatch = isCodeQuery
+                        ? cleanCode === rawQuery || cleanCode.startsWith(rawQuery)
+                        : cleanCode.includes(rawQuery);
+                    if (!nameMatch && !codeMatch) continue;
+                }
+
+                activeEntries.push({ room, socketIds: adapterRoom });
+            }
+
+            if (activeEntries.length === 0) {
+                return res.json([]);
+            }
+
+            const missingHostIds = [];
+            for (const { room } of activeEntries) {
+                const ownerPart = Array.isArray(room.participants)
+                    ? room.participants.find((p) => p?.userId === room.ownerId)
+                    : null;
+                if (!ownerPart && room.ownerId && !missingHostIds.includes(room.ownerId)) {
+                    missingHostIds.push(room.ownerId);
+                }
+            }
+
+            const hostDocsMap = new Map();
+            if (missingHostIds.length > 0) {
+                const hostDocs = await User.find({ userId: { $in: missingHostIds } })
+                    .select("userId fullName profilePic")
+                    .lean();
+                hostDocs.forEach((doc) => {
+                    if (doc?.userId) hostDocsMap.set(doc.userId, doc);
+                });
+            }
+
+            const results = await Promise.all(
+                activeEntries.map(async ({ room }) => {
+                    const roomSockets = await io.in(room.roomCode).fetchSockets();
+                    if (roomSockets.length === 0) return null;
+
+                    const liveUserIds = new Set();
+                    for (const s of roomSockets) {
+                        const uid = s.data?.user?.userId || s.data?.registeredUserId || s.id;
+                        liveUserIds.add(uid);
+                    }
+                    const participantCount = Math.max(1, liveUserIds.size);
+
+                    const hostSockets = room.ownerId
+                        ? await io.in(`user:${room.ownerId}`).fetchSockets()
+                        : [];
+                    const isHostOnline =
+                        hostSockets.length > 0 ||
+                        roomSockets.some(
+                            (s) => (s.data?.user?.userId || s.data?.registeredUserId) === room.ownerId
+                        );
+
+                    const ownerPart = Array.isArray(room.participants)
+                        ? room.participants.find((p) => p?.userId === room.ownerId)
+                        : null;
+                    const hostDoc = hostDocsMap.get(room.ownerId);
+                    const hostName = ownerPart?.fullName || hostDoc?.fullName || "Jammer";
+                    const hostAvatar = sanitizeProfilePicInput(
+                        ownerPart?.profilePic || hostDoc?.profilePic || ""
+                    ) || "img/dev.jpg";
+
+                    const mediaType =
+                        room.mediaType || (room.mediaUrl ? inferMediaTypeFromUrl(room.mediaUrl) : "");
+                    const hasMedia = Boolean(room.mediaUrl || room.localFileName);
+                    let mediaMeta = normalizeRoomMediaMeta(
+                        room.mediaMeta,
+                        room.mediaUrl || "",
+                        mediaType,
+                        room.localFileName || "",
+                        room.mediaTitle || "",
+                        room.mediaThumbnail || ""
+                    );
+                    if (hasMedia && (!mediaMeta.title || looksLikeRawUrlOrId(mediaMeta.title) || (!mediaMeta.poster && room.mediaUrl && !room.mediaUrl.startsWith("/api/media/proxy?")))) {
+                        const cacheKey = getRoomMediaMetaCacheKey(room.mediaUrl || "", mediaType, room.localFileName || "");
+                        const cachedMeta = roomMediaMetaCache.get(cacheKey);
+                        if (cachedMeta && Date.now() - cachedMeta.at < ROOM_MEDIA_META_CACHE_TTL_MS) {
+                            mediaMeta = cachedMeta.meta;
+                        } else if (!room.mediaMeta?.title || looksLikeRawUrlOrId(room.mediaMeta.title)) {
+                            mediaMeta = await resolveRoomMediaMeta({
+                                mediaUrl: room.mediaUrl || "",
+                                mediaType,
+                                localFileName: room.localFileName || "",
+                                providedTitle: room.mediaTitle || "",
+                                providedPoster: room.mediaThumbnail || "",
+                            });
+                            if (mediaMeta?.title) {
+                                Room.updateOne(
+                                    { roomCode: room.roomCode, mediaUrl: room.mediaUrl || "" },
+                                    {
+                                        $set: {
+                                            mediaTitle: mediaMeta.title,
+                                            mediaThumbnail: mediaMeta.poster || "",
+                                            mediaMeta,
+                                        },
+                                    }
+                                ).catch(() => {});
+                            }
+                        }
+                    }
+                    const isMember =
+                        room.ownerId === req.authUserId ||
+                        (Array.isArray(room.participants) &&
+                            room.participants.some((p) => p?.userId === req.authUserId));
+
+                    return {
+                        roomCode: room.roomCode,
+                        roomName: String(room.roomName || "").trim() || `${hostName}'s Room`.slice(0, 60),
+                        roomType: room.roomType === "permanent" ? "permanent" : "temporary",
+                        ownerId: room.ownerId,
+                        hostName,
+                        hostAvatar,
+                        participantCount,
+                        maxParticipants: 50,
+                        isPlaying: Boolean(room.playback?.isPlaying),
+                        mediaType,
+                        mediaUrl: room.mediaUrl || "",
+                        mediaTitle: mediaMeta.title,
+                        mediaThumbnail: mediaMeta.poster,
+                        mediaMeta,
+                        localFileName: room.localFileName || "",
+                        isHostOnline,
+                        isMember,
+                        updatedAt: room.updatedAt ? new Date(room.updatedAt).getTime() : 0,
+                    };
+                })
+            );
+
+            const filtered = results.filter(Boolean);
+            filtered.sort((a, b) => {
+                if (a.isPlaying !== b.isPlaying) return a.isPlaying ? -1 : 1;
+                const aHasMedia = Boolean(a.mediaUrl || a.localFileName);
+                const bHasMedia = Boolean(b.mediaUrl || b.localFileName);
+                if (aHasMedia !== bHasMedia) return aHasMedia ? -1 : 1;
+                if (a.participantCount !== b.participantCount) {
+                    return b.participantCount - a.participantCount;
+                }
+                return b.updatedAt - a.updatedAt;
+            });
+
+            res.json(filtered.map(({ updatedAt, ...rest }) => rest));
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
@@ -2546,6 +3052,7 @@
 
             await Room.deleteOne({ roomCode });
             await Message.deleteMany({ roomCode });
+            clearPendingRoomJoinRequestsForRoom(roomCode);
             io.to(roomCode).emit("room-closed", { roomCode });
             res.json({ deleted: true });
         } catch (err) {
@@ -2610,6 +3117,7 @@
             const roomObj = room.toObject ? room.toObject() : { ...room };
             roomObj.mediaType = roomObj.mediaType || inferMediaTypeFromUrl(roomObj.mediaUrl);
             roomObj.playback = getEffectivePlayback(roomObj);
+            roomObj.queue = formatRoomQueue(roomObj.queue);
             res.json(roomObj);
         } catch (err) {
             res.status(500).json({ error: err.message });
@@ -3164,6 +3672,8 @@
             "dailymotion",
             "twitch",
             "soundcloud",
+            "mixcloud",
+            "audius",
             "drive",
             "direct",
             "video",
@@ -3240,6 +3750,16 @@
             if ((parsed.hostname === "soundcloud.com" || parsed.hostname.endsWith(".soundcloud.com")) && parsed.pathname.length > 1) {
                 return "soundcloud";
             }
+            if (parsed.hostname === "mixcloud.com" || parsed.hostname.endsWith(".mixcloud.com")) {
+                const mcSegments = parsed.pathname.split("/").filter(Boolean);
+                const mcReserved = new Set(["discover", "categories", "upload", "search", "pro", "live", "select"]);
+                if (mcSegments.length >= 2 && !mcReserved.has(mcSegments[0].toLowerCase())) {
+                    return "mixcloud";
+                }
+            }
+            if (/^api\.audius\.co$/i.test(parsed.hostname) && /^\/v1\/tracks\/[^/]+\/stream/i.test(parsed.pathname)) {
+                return "direct";
+            }
             if (/\.m3u8$/i.test(parsed.pathname)) return "hls";
             if (/\.(mp4|webm|ogg|mp3|wav)$/i.test(parsed.pathname)) return "direct";
             return "iframe";
@@ -3292,6 +3812,581 @@
         );
         }
 
+        const MAX_ROOM_QUEUE_ITEMS = 100;
+
+        function isRoomMember(room, userId) {
+        if (!room || !userId) return false;
+        return (
+            room.ownerId === userId ||
+            (Array.isArray(room.participants) &&
+            room.participants.some((p) => p?.userId === userId))
+        );
+        }
+
+        function deriveDefaultQueueTitle(rawUrl, mediaType = "") {
+        try {
+            const parsed = rawUrl.startsWith("/api/media/proxy?")
+            ? new URL(new URL(rawUrl, "http://localhost").searchParams.get("url") || rawUrl)
+            : new URL(rawUrl);
+            const host = parsed.hostname.replace(/^www\./i, "");
+            const pathPart = parsed.pathname && parsed.pathname !== "/" ? parsed.pathname : "";
+            const lastSeg = pathPart.split("/").filter(Boolean).pop() || "";
+            if (mediaType === "youtube") {
+            const v = parsed.searchParams.get("v");
+            return v ? `YouTube (${v})` : "YouTube Video";
+            }
+            if (mediaType === "soundcloud" && lastSeg) {
+            return decodeURIComponent(lastSeg).replace(/[-_]+/g, " ").slice(0, 90);
+            }
+            if (/\.(m3u8|mp4|webm|ogg|mp3|wav)$/i.test(lastSeg)) {
+            return decodeURIComponent(lastSeg).slice(0, 90);
+            }
+            if (lastSeg && lastSeg.length <= 40) {
+            return `${host}/${decodeURIComponent(lastSeg)}`.slice(0, 90);
+            }
+            return host.slice(0, 90) || "Queued Media";
+        } catch {
+            return "Queued Media";
+        }
+        }
+
+        function formatRoomQueue(rawQueue) {
+        if (!Array.isArray(rawQueue)) return [];
+        return rawQueue
+            .filter((item) => item && typeof item.id === "string" && typeof item.url === "string")
+            .map((item) => ({
+            id: item.id,
+            url: item.url,
+            title: String(item.title || "").slice(0, 120),
+            mediaType: String(item.mediaType || ""),
+            addedBy: String(item.addedBy || ""),
+            addedByName: String(item.addedByName || "Jammer").slice(0, 60),
+            addedAt: typeof item.addedAt === "number" ? item.addedAt : Date.now(),
+            }));
+        }
+
+        const pendingRoomJoinRequests = new Map();
+
+        function sanitizeRoomNameInput(raw, fallback = "") {
+        const clean = typeof raw === "string"
+            ? raw.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 60)
+            : "";
+        return clean || fallback;
+        }
+
+        function sanitizeOptionalMediaTitle(raw) {
+        if (typeof raw !== "string") return "";
+        return raw.replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim().slice(0, 160);
+        }
+
+        function sanitizeOptionalHttpThumbnail(raw) {
+        const clean = typeof raw === "string" ? raw.trim() : "";
+        if (!clean || clean.length > 600) return "";
+        try {
+            const parsed = new URL(clean);
+            if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return "";
+            if (isBlockedMediaHostOrIp(parsed.hostname)) return "";
+            return parsed.href;
+        } catch {
+            return "";
+        }
+        }
+
+        const ROOM_MEDIA_META_CACHE_TTL_MS = 30 * 60 * 1000;
+        const ROOM_MEDIA_META_CACHE_MAX = 500;
+        const ROOM_MEDIA_META_TIMEOUT_MS = 3500;
+        const roomMediaMetaCache = new Map();
+
+        function decodeHtmlEntitiesBasic(str) {
+        return String(str || "")
+            .replace(/&amp;/gi, "&")
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;|&apos;|&#x27;/gi, "'")
+            .replace(/&lt;/gi, "<")
+            .replace(/&gt;/gi, ">")
+            .replace(/&nbsp;/gi, " ")
+            .replace(/&#(\d+);/g, (_m, n) => {
+                const code = Number(n);
+                return Number.isFinite(code) && code >= 32 && code <= 1114111
+                    ? String.fromCodePoint(code)
+                    : " ";
+            })
+            .replace(/&#x([0-9a-f]+);/gi, (_m, h) => {
+                const code = parseInt(h, 16);
+                return Number.isFinite(code) && code >= 32 && code <= 1114111
+                    ? String.fromCodePoint(code)
+                    : " ";
+            });
+        }
+
+        function looksLikeRawUrlOrId(text) {
+        const s = String(text || "").trim();
+        if (!s) return true;
+        if (/^https?:\/\//i.test(s)) return true;
+        if (/^\/api\/media\/proxy/i.test(s)) return true;
+        if (/^[a-z0-9.-]+\.[a-z]{2,}(?:\/|\?)/i.test(s)) return true;
+        if (/^[a-z0-9.-]+\.(?:vip|net|com|org|io|tv|me|to|cc|xyz|site|online|co|ru|ws|info|app|gg|pk|in|uk|de|fr)$/i.test(s)) {
+            return true;
+        }
+        if (!/\s/.test(s) && /^[A-Za-z0-9_-]{10,}$/.test(s) && /[0-9]/.test(s) && /[A-Za-z]/.test(s)) {
+            return true;
+        }
+        return false;
+        }
+
+        function isGenericBlockedPageTitle(title) {
+        const t = String(title || "").trim().toLowerCase();
+        if (!t || t.length < 2) return true;
+        return /^(?:just a moment\.{0,3}|attention required!?|access denied|403 forbidden|404 not found|502 bad gateway|cloudflare|verify you are human|player|video player|embed|embed player|loading\.{0,3}|untitled|watch online|home|index)$/i.test(t);
+        }
+
+        function stripNoisyTitleSuffixes(rawTitle) {
+        let s = sanitizeOptionalMediaTitle(decodeHtmlEntitiesBasic(rawTitle));
+        if (!s) return "";
+        const suffixPatterns = [
+            /\s*[-|–—:]+\s*(?:watch\s+(?:free\s+)?(?:movies?\s+)?online(?:\s+free)?|full\s+movie\s+online(?:\s+free)?|free\s+(?:hd\s+)?streaming|stream\s+(?:online\s+)?free|123movies|fmovies|soap2day|hdplay4u(?:\.net)?|playdrive(?:\.vip)?|youtube|vimeo|soundcloud|dailymotion|twitch|mixcloud)\s*$/i,
+            /\s*[-|–—]+\s*(?:hd|full\s*hd|4k|1080p|720p)\s*$/i,
+        ];
+        for (let pass = 0; pass < 2; pass++) {
+            for (const re of suffixPatterns) {
+                const next = s.replace(re, "").trim();
+                if (next && next.length >= 2) s = next;
+            }
+        }
+        return sanitizeOptionalMediaTitle(s);
+        }
+
+        function cleanReadableMediaFilename(rawName) {
+        let s = String(rawName || "").trim();
+        if (!s) return "";
+        try {
+            s = decodeURIComponent(s);
+        } catch {}
+        s = s.split(/[?#]/)[0].split(/[\\/]/).pop() || "";
+        s = s.replace(/\.(?:mp4|mkv|webm|avi|mov|m4v|m3u8|mp3|wav|ogg|flac|aac|ts)$/i, "");
+        s = s.replace(/[._]+/g, " ");
+        s = s.replace(/\[[^\]]*\]|\((?:1080p|720p|480p|2160p|4k|hdr|web[- ]?dl|webrip|bluray|x264|x265|hevc|dual\s*audio)[^)]*\)/gi, " ");
+        s = s.replace(
+            /\b(?:2160p|1080p|720p|480p|360p|4k|uhd|hdr10?|web[- ]?dl|webrip|bluray|brrip|bdrip|hdrip|dvdrip|hdts|hdtv|remux|x264|x265|h\s?264|h\s?265|hevc|avc|aac|ac3|eac3|dts|ddp?\s?5\s?1|10bit|8bit|proper|repack|extended|unrated|dual\s*audio|esubs?|subbed|yify|rarbg|amzn|nf|dsnp|hmax)(?:\s*-\s*[A-Za-z0-9]+)?\b/gi,
+            " "
+        );
+        s = s.replace(/[-–—]{2,}/g, " ").replace(/\s*-\s*$/g, "").replace(/\s+/g, " ").trim();
+        if (!s || looksLikeRawUrlOrId(s)) return "";
+        return s.slice(0, 160);
+        }
+
+        function getMediaSourceAndFallback(rawUrl, mediaType = "") {
+        const cleanType = String(mediaType || "").trim().toLowerCase();
+        const lowerUrl = String(rawUrl || "").toLowerCase();
+        if (cleanType === "local") return { source: "Local", metaType: "video", fallbackTitle: "Local Video" };
+        if (cleanType === "youtube" || /youtu\.?be/.test(lowerUrl)) {
+            return { source: "YouTube", metaType: "video", fallbackTitle: "YouTube Video" };
+        }
+        if (lowerUrl.includes("open.spotify.com")) {
+            return { source: "Spotify", metaType: "music", fallbackTitle: "Playing Music" };
+        }
+        if (cleanType === "soundcloud" || lowerUrl.includes("soundcloud.com")) {
+            return { source: "SoundCloud", metaType: "music", fallbackTitle: "Playing Music" };
+        }
+        if (cleanType === "mixcloud" || lowerUrl.includes("mixcloud.com")) {
+            return { source: "Mixcloud", metaType: "music", fallbackTitle: "Playing Music" };
+        }
+        if (cleanType === "audius" || lowerUrl.includes("audius.co")) {
+            return { source: "Audius", metaType: "music", fallbackTitle: "Playing Music" };
+        }
+        if (cleanType === "vimeo" || lowerUrl.includes("vimeo.com")) {
+            return { source: "Vimeo", metaType: "video", fallbackTitle: "Playing Video" };
+        }
+        if (cleanType === "dailymotion" || lowerUrl.includes("dailymotion.com") || lowerUrl.includes("dai.ly")) {
+            return { source: "Dailymotion", metaType: "video", fallbackTitle: "Playing Video" };
+        }
+        if (cleanType === "twitch" || lowerUrl.includes("twitch.tv")) {
+            return { source: "Twitch", metaType: "live", fallbackTitle: "Twitch Stream" };
+        }
+        if (cleanType === "drive" || lowerUrl.includes("drive.google.com")) {
+            return { source: "Drive", metaType: "video", fallbackTitle: "Google Drive Video" };
+        }
+        if (/tt\d{7,9}|\/(?:movie|movies|film|watch|series|tv|show|anime)(?:\/|$)/i.test(lowerUrl)) {
+            return { source: "Movie", metaType: "movie", fallbackTitle: "Watching Movie" };
+        }
+        return { source: "Video", metaType: "video", fallbackTitle: "Playing Video" };
+        }
+
+        function deriveRoomMediaTitle(rawUrl, mediaType = "", providedTitle = "") {
+        const cleanProvided = stripNoisyTitleSuffixes(providedTitle);
+        if (cleanProvided && !looksLikeRawUrlOrId(cleanProvided) && !isGenericBlockedPageTitle(cleanProvided)) {
+            return cleanProvided;
+        }
+        const cleanType = String(mediaType || "").trim().toLowerCase();
+        const { fallbackTitle } = getMediaSourceAndFallback(rawUrl, cleanType);
+        if (cleanType === "local") return fallbackTitle;
+        if (!rawUrl) return "";
+        if (cleanType === "twitch") {
+            try {
+                const seg = new URL(rawUrl).pathname.split("/").filter(Boolean)[0] || "";
+                if (seg && seg.length <= 25 && /^[a-z0-9_]+$/i.test(seg)) {
+                    return `Twitch: ${seg}`.slice(0, 120);
+                }
+            } catch {}
+        }
+        if (cleanType === "hls" || cleanType === "video" || cleanType === "direct") {
+            try {
+                const target = rawUrl.startsWith("/api/media/proxy?")
+                    ? new URL(rawUrl, "http://localhost").searchParams.get("url") || rawUrl
+                    : rawUrl;
+                const cleaned = cleanReadableMediaFilename(target);
+                if (cleaned) return cleaned;
+            } catch {}
+        }
+        return fallbackTitle;
+        }
+
+        function buildFallbackRoomMediaMeta(rawUrl, mediaType = "", localFileName = "", providedTitle = "", providedPoster = "") {
+        const cleanType = String(mediaType || "").trim().toLowerCase();
+        const base = getMediaSourceAndFallback(rawUrl, cleanType);
+        const safePoster = sanitizeOptionalHttpThumbnail(providedPoster);
+        if (cleanType === "local" || (!rawUrl && localFileName)) {
+            const cleanedFile = cleanReadableMediaFilename(localFileName) || stripNoisyTitleSuffixes(providedTitle) || "Local Video";
+            return {
+                title: looksLikeRawUrlOrId(cleanedFile) ? "Local Video" : cleanedFile,
+                poster: safePoster,
+                mediaType: "video",
+                source: "Local",
+            };
+        }
+        if (!rawUrl) {
+            return { title: "", poster: "", mediaType: "", source: "" };
+        }
+        return {
+            title: deriveRoomMediaTitle(rawUrl, cleanType, providedTitle),
+            poster: safePoster,
+            mediaType: base.metaType,
+            source: base.source,
+        };
+        }
+
+        function normalizeRoomMediaMeta(rawMeta, mediaUrl, mediaType, localFileName, legacyTitle = "", legacyPoster = "") {
+        const fallback = buildFallbackRoomMediaMeta(mediaUrl, mediaType, localFileName, legacyTitle, legacyPoster);
+        if (!mediaUrl && !localFileName) {
+            return { title: "", poster: "", mediaType: "", source: "" };
+        }
+        if (!rawMeta || typeof rawMeta !== "object") return fallback;
+        const cleanTitle = stripNoisyTitleSuffixes(rawMeta.title || "");
+        const title = cleanTitle && !looksLikeRawUrlOrId(cleanTitle) && !isGenericBlockedPageTitle(cleanTitle)
+            ? cleanTitle
+            : fallback.title;
+        const poster = sanitizeOptionalHttpThumbnail(rawMeta.poster || "") || fallback.poster;
+        return {
+            title,
+            poster,
+            mediaType: String(rawMeta.mediaType || fallback.mediaType || "").slice(0, 32),
+            source: String(rawMeta.source || fallback.source || "").slice(0, 32),
+        };
+        }
+
+        function getRoomMediaMetaCacheKey(mediaUrl, mediaType, localFileName) {
+        if (mediaType === "local" || (!mediaUrl && localFileName)) {
+            return `local:${String(localFileName || "").trim()}`;
+        }
+        return String(mediaUrl || "").trim();
+        }
+
+        function setRoomMediaMetaCache(key, meta) {
+        if (!key || !meta) return;
+        if (roomMediaMetaCache.size >= ROOM_MEDIA_META_CACHE_MAX) {
+            const oldestKey = roomMediaMetaCache.keys().next().value;
+            if (oldestKey) roomMediaMetaCache.delete(oldestKey);
+        }
+        roomMediaMetaCache.set(key, { meta, at: Date.now() });
+        }
+
+        function extractHtmlMetaContent(html, attrName, attrValue) {
+        const re1 = new RegExp(`<meta\\b[^>]*${attrName}\\s*=\\s*["']${attrValue}["'][^>]*content\\s*=\\s*["']([^"']+)["'][^>]*>`, "i");
+        const re2 = new RegExp(`<meta\\b[^>]*content\\s*=\\s*["']([^"']+)["'][^>]*${attrName}\\s*=\\s*["']${attrValue}["'][^>]*>`, "i");
+        const m = html.match(re1) || html.match(re2);
+        return m?.[1] ? decodeHtmlEntitiesBasic(m[1]).trim() : "";
+        }
+
+        function extractImdbInfoFromUrl(rawUrl) {
+        const str = String(rawUrl || "");
+        const idMatch = str.match(/\b(tt\d{7,9})\b/i);
+        if (!idMatch) return null;
+        const imdbId = idMatch[1].toLowerCase();
+        const sMatch = str.match(/(?:\/|[?&])s(?:eason)?[-_=]?(\d{1,2})(?:\/|&|$|[-_e])/i);
+        const eMatch = str.match(/(?:\/|[?&]|[-_])e(?:p(?:isode)?)?[-_=]?(\d{1,3})(?:\/|&|$)/i);
+        const season = sMatch ? Number(sMatch[1]) : 0;
+        const episode = eMatch ? Number(eMatch[1]) : 0;
+        return { imdbId, season, episode };
+        }
+
+        async function resolveRoomMediaMeta({ mediaUrl = "", mediaType = "", localFileName = "", providedTitle = "", providedPoster = "" } = {}) {
+        const cleanUrl = String(mediaUrl || "").trim();
+        const cleanType = String(mediaType || "").trim().toLowerCase();
+        const fallback = buildFallbackRoomMediaMeta(cleanUrl, cleanType, localFileName, providedTitle, providedPoster);
+        if (!cleanUrl || cleanType === "local") {
+            return fallback;
+        }
+
+        const cacheKey = getRoomMediaMetaCacheKey(cleanUrl, cleanType, localFileName);
+        const cached = roomMediaMetaCache.get(cacheKey);
+        if (cached && Date.now() - cached.at < ROOM_MEDIA_META_CACHE_TTL_MS) {
+            return {
+                ...cached.meta,
+                title: cached.meta.title || fallback.title,
+                poster: cached.meta.poster || fallback.poster,
+            };
+        }
+
+        let targetUrl = cleanUrl;
+        if (targetUrl.startsWith("/api/media/proxy?")) {
+            try {
+                const parsedProxy = new URL(targetUrl, "http://localhost");
+                const inner = parsedProxy.searchParams.get("url") || "";
+                const ref = parsedProxy.searchParams.get("referer") || "";
+                const cleanedInner = cleanReadableMediaFilename(inner);
+                if (cleanedInner) {
+                    const meta = {
+                        title: cleanedInner,
+                        poster: fallback.poster,
+                        mediaType: fallback.metaType || "video",
+                        source: fallback.source === "Movie" ? "Movie" : "Stream",
+                    };
+                    setRoomMediaMetaCache(cacheKey, meta);
+                    return meta;
+                }
+                if (ref && isValidSafeHttpUrl(ref)) {
+                    targetUrl = ref;
+                } else {
+                    setRoomMediaMetaCache(cacheKey, fallback);
+                    return fallback;
+                }
+            } catch {
+                return fallback;
+            }
+        }
+
+        if (/\.(?:mp4|mkv|webm|avi|mov|m4v|m3u8)(?:$|\?|#)/i.test(targetUrl)) {
+            const cleaned = cleanReadableMediaFilename(targetUrl);
+            if (cleaned) {
+                const meta = {
+                    title: cleaned,
+                    poster: fallback.poster,
+                    mediaType: "video",
+                    source: fallback.source === "Video" ? "Stream" : fallback.source,
+                };
+                setRoomMediaMetaCache(cacheKey, meta);
+                return meta;
+            }
+        }
+
+        // 1. IMDb ID check (tt\d{7,9})
+        const imdb = extractImdbInfoFromUrl(targetUrl);
+        if (imdb) {
+            try {
+                const sugUrl = `https://v3.sg.media-imdb.com/suggestion/t/${encodeURIComponent(imdb.imdbId)}.json`;
+                const { response } = await fetchWithSafeRedirects(sugUrl, {
+                    headers: { "User-Agent": MEDIA_BROWSER_USER_AGENT, Accept: "application/json" },
+                    timeoutMs: ROOM_MEDIA_META_TIMEOUT_MS,
+                });
+                if (response.ok) {
+                    const data = await response.json().catch(() => null);
+                    const list = Array.isArray(data?.d) ? data.d : [];
+                    const entry = list.find((item) => String(item?.id || "").toLowerCase() === imdb.imdbId) || list[0];
+                    if (entry?.l) {
+                        const isSeries =
+                            /series|tv/i.test(String(entry.qid || entry.q || "")) || imdb.season > 0;
+                        let title = sanitizeOptionalMediaTitle(entry.l);
+                        if (imdb.season > 0 && imdb.episode > 0) {
+                            title = `${title} S${String(imdb.season).padStart(2, "0")}E${String(imdb.episode).padStart(2, "0")}`;
+                        } else if (imdb.season > 0) {
+                            title = `${title} S${String(imdb.season).padStart(2, "0")}`;
+                        }
+                        const poster = sanitizeOptionalHttpThumbnail(entry?.i?.imageUrl || "") || fallback.poster;
+                        const meta = {
+                            title: title.slice(0, 160),
+                            poster,
+                            mediaType: isSeries ? "series" : "movie",
+                            source: isSeries ? "Series" : "Movie",
+                        };
+                        setRoomMediaMetaCache(cacheKey, meta);
+                        return meta;
+                    }
+                }
+            } catch {}
+        }
+
+        // 2. Public oEmbed endpoints (YouTube / Spotify / SoundCloud / Vimeo)
+        let oembedUrl = "";
+        let oembedSource = fallback.source;
+        let oembedMediaType = fallback.metaType;
+        try {
+            const parsed = new URL(targetUrl);
+            const host = parsed.hostname.toLowerCase();
+            if (host === "youtu.be" || host.endsWith("youtube.com") || host.endsWith("youtube-nocookie.com")) {
+                oembedUrl = `https://www.youtube.com/oembed?url=${encodeURIComponent(targetUrl)}&format=json`;
+                oembedSource = "YouTube";
+                oembedMediaType = "video";
+            } else if (host === "open.spotify.com") {
+                oembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(targetUrl)}`;
+                oembedSource = "Spotify";
+                oembedMediaType = "music";
+            } else if (host === "soundcloud.com" || host.endsWith(".soundcloud.com")) {
+                oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(targetUrl)}`;
+                oembedSource = "SoundCloud";
+                oembedMediaType = "music";
+            } else if (host === "vimeo.com" || host.endsWith(".vimeo.com")) {
+                oembedUrl = `https://vimeo.com/api/oembed.json?url=${encodeURIComponent(targetUrl)}`;
+                oembedSource = "Vimeo";
+                oembedMediaType = "video";
+            }
+        } catch {}
+
+        if (oembedUrl) {
+            try {
+                const { response } = await fetchWithSafeRedirects(oembedUrl, {
+                    headers: { "User-Agent": MEDIA_BROWSER_USER_AGENT, Accept: "application/json" },
+                    timeoutMs: ROOM_MEDIA_META_TIMEOUT_MS,
+                });
+                if (response.ok) {
+                    const data = await response.json().catch(() => null);
+                    const rawTitle = stripNoisyTitleSuffixes(data?.title || "");
+                    const poster = sanitizeOptionalHttpThumbnail(data?.thumbnail_url || "") || fallback.poster;
+                    if (rawTitle && !looksLikeRawUrlOrId(rawTitle) && !isGenericBlockedPageTitle(rawTitle)) {
+                        const meta = {
+                            title: rawTitle,
+                            poster,
+                            mediaType: oembedMediaType,
+                            source: oembedSource,
+                        };
+                        setRoomMediaMetaCache(cacheKey, meta);
+                        return meta;
+                    }
+                    if (poster) {
+                        const meta = { ...fallback, poster, mediaType: oembedMediaType, source: oembedSource };
+                        setRoomMediaMetaCache(cacheKey, meta);
+                        return meta;
+                    }
+                }
+            } catch {}
+        }
+
+        // 3. General websites & embeds (capped ~100KB HTML read, SSRF-safe)
+        try {
+            const check = await validateSafeExternalUrl(targetUrl);
+            if (check.ok) {
+                const { response, finalUrl } = await fetchWithSafeRedirects(check.parsed.href, {
+                    headers: {
+                        "User-Agent": MEDIA_BROWSER_USER_AGENT,
+                        Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+                        "Accept-Language": "en-US,en;q=0.9",
+                    },
+                    timeoutMs: ROOM_MEDIA_META_TIMEOUT_MS,
+                });
+                const ct = String(response.headers.get("content-type") || "").toLowerCase();
+                if (response.ok && (ct.includes("text/html") || ct.includes("application/xhtml"))) {
+                    let html = "";
+                    if (response.body?.getReader) {
+                        const reader = response.body.getReader();
+                        const chunks = [];
+                        let bytes = 0;
+                        const maxBytes = 102400;
+                        while (bytes < maxBytes) {
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            if (value && value.byteLength > 0) {
+                                chunks.push(value);
+                                bytes += value.byteLength;
+                            }
+                        }
+                        try { await reader.cancel(); } catch {}
+                        html = Buffer.concat(chunks).subarray(0, maxBytes).toString("utf8");
+                    } else {
+                        html = (await response.text()).slice(0, 102400);
+                    }
+
+                    const ogTitle =
+                        extractHtmlMetaContent(html, "property", "og:title") ||
+                        extractHtmlMetaContent(html, "name", "twitter:title");
+                    const titleTagMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+                    const rawTitle = stripNoisyTitleSuffixes(ogTitle || (titleTagMatch?.[1] || ""));
+                    const rawImg =
+                        extractHtmlMetaContent(html, "property", "og:image") ||
+                        extractHtmlMetaContent(html, "name", "twitter:image");
+                    let poster = fallback.poster;
+                    if (rawImg) {
+                        try {
+                            const resolvedImg = new URL(rawImg, finalUrl).href;
+                            poster = sanitizeOptionalHttpThumbnail(resolvedImg) || fallback.poster;
+                        } catch {}
+                    }
+                    const validTitle =
+                        rawTitle && !looksLikeRawUrlOrId(rawTitle) && !isGenericBlockedPageTitle(rawTitle)
+                            ? rawTitle
+                            : fallback.title;
+                    const meta = {
+                        title: validTitle,
+                        poster,
+                        mediaType: fallback.metaType,
+                        source: fallback.source,
+                    };
+                    setRoomMediaMetaCache(cacheKey, meta);
+                    return meta;
+                }
+                try { await response.body?.cancel?.(); } catch {}
+            }
+        } catch {}
+
+        setRoomMediaMetaCache(cacheKey, fallback);
+        return fallback;
+        }
+
+        function refreshRoomMediaMetaInBackground(roomCode, expectedMediaUrl, mediaType, localFileName = "", providedTitle = "", providedPoster = "") {
+        if (!roomCode) return;
+        resolveRoomMediaMeta({
+            mediaUrl: expectedMediaUrl,
+            mediaType,
+            localFileName,
+            providedTitle,
+            providedPoster,
+        })
+            .then(async (meta) => {
+                if (!meta || !meta.title) return;
+                const matchFilter =
+                    mediaType === "local"
+                        ? { roomCode, mediaType: "local", localFileName }
+                        : { roomCode, mediaUrl: expectedMediaUrl };
+                await Room.updateOne(matchFilter, {
+                    $set: {
+                        mediaTitle: meta.title,
+                        mediaThumbnail: meta.poster || "",
+                        mediaMeta: meta,
+                    },
+                });
+            })
+            .catch(() => {});
+        }
+
+        function clearPendingRoomJoinRequestsForRoom(roomCode) {
+        if (!roomCode) return;
+        pendingRoomJoinRequests.delete(roomCode);
+        }
+
+        function clearPendingRoomJoinRequestsForUser(requesterUserId) {
+        if (!requesterUserId) return;
+        for (const [code, reqMap] of pendingRoomJoinRequests.entries()) {
+            const entry = reqMap.get(requesterUserId);
+            if (!entry) continue;
+            reqMap.delete(requesterUserId);
+            if (reqMap.size === 0) pendingRoomJoinRequests.delete(code);
+            if (entry.ownerId) {
+                io.to(`user:${entry.ownerId}`).emit("room-join-request-cancelled", {
+                    roomCode: code,
+                    requesterUserId,
+                });
+            }
+        }
+        }
+
         async function removeParticipantIfLastSocket(roomCode, user) {
         if (!roomCode || !user?.userId) return;
         const socketsInRoom = await io.in(roomCode).fetchSockets();
@@ -3312,6 +4407,7 @@
             if (room.roomType === "temporary" && room.participants.length === 0) {
             await Room.deleteOne({ roomCode });
             await Message.deleteMany({ roomCode });
+            clearPendingRoomJoinRequestsForRoom(roomCode);
             } else {
             io.to(roomCode).emit("room-updated", room);
             }
@@ -3358,6 +4454,7 @@
         const remaining = await io.in(`user:${prevId}`).fetchSockets();
         if (remaining.length === 0) {
             const now = new Date();
+            clearPendingRoomJoinRequestsForUser(prevId);
             await User.updateOne({ userId: prevId }, { $set: { lastSeenAt: now } }).catch(() => {});
             await broadcastUserPresence(prevId, false);
         }
@@ -3939,6 +5036,7 @@
                 localFileName: latestRoom.localFileName || "",
                 localFileBy: latestRoom.localFileBy || "",
                 playback: getEffectivePlayback(latestRoom),
+                queue: formatRoomQueue(latestRoom.queue),
                 });
             });
             } catch (err) {
@@ -4045,8 +5143,229 @@
             }
         });
 
+        socket.on("room-join-request", async (payload = {}, ack) => {
+            const respond = typeof ack === "function" ? ack : () => {};
+            try {
+                const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode.trim() : "";
+                if (!rawCode) {
+                    respond({ ok: false, error: "Valid room code is required." });
+                    return;
+                }
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) {
+                    respond({ ok: false, error: "Authentication required." });
+                    return;
+                }
+                const [requester, room] = await Promise.all([
+                    User.findOne({ userId: authUserId }).select("userId fullName profilePic").lean(),
+                    Room.findOne({ roomCode: rawCode }).lean(),
+                ]);
+                if (!requester) {
+                    respond({ ok: false, error: "Authentication required." });
+                    return;
+                }
+                if (!room) {
+                    respond({ ok: false, error: "Room is no longer active." });
+                    return;
+                }
+
+                const alreadyMember =
+                    room.ownerId === authUserId ||
+                    (Array.isArray(room.participants) &&
+                        room.participants.some((p) => p?.userId === authUserId));
+                if (alreadyMember) {
+                    const roomObj = { ...room };
+                    roomObj.mediaType = roomObj.mediaType || inferMediaTypeFromUrl(roomObj.mediaUrl);
+                    roomObj.playback = getEffectivePlayback(roomObj);
+                    roomObj.queue = formatRoomQueue(roomObj.queue);
+                    respond({ ok: true, status: "approved", room: roomObj });
+                    return;
+                }
+
+                if (Array.isArray(room.participants) && room.participants.length >= 50) {
+                    respond({ ok: false, error: "Room is full (max 50 people allowed)." });
+                    return;
+                }
+
+                const hostSockets = await io.in(`user:${room.ownerId}`).fetchSockets();
+                if (hostSockets.length === 0) {
+                    respond({ ok: false, error: "Host is currently offline." });
+                    return;
+                }
+
+                const requesterInfo = {
+                    userId: requester.userId,
+                    fullName: requester.fullName || "Jammer",
+                    profilePic: sanitizeProfilePicInput(requester.profilePic) || "img/dev.jpg",
+                };
+                if (!pendingRoomJoinRequests.has(rawCode)) {
+                    pendingRoomJoinRequests.set(rawCode, new Map());
+                }
+                pendingRoomJoinRequests.get(rawCode).set(requester.userId, {
+                    ...requesterInfo,
+                    ownerId: room.ownerId,
+                    createdAt: Date.now(),
+                });
+
+                io.to(`user:${room.ownerId}`).emit("room-join-request-received", {
+                    roomCode: rawCode,
+                    roomName: String(room.roomName || "").trim() || "Watch Room",
+                    requester: requesterInfo,
+                });
+
+                respond({ ok: true, status: "pending", roomCode: rawCode });
+            } catch (err) {
+                console.error("room-join-request error:", err.message);
+                respond({ ok: false, error: "Could not send join request." });
+            }
+        });
+
+        socket.on("room-join-cancel", async (payload = {}, ack) => {
+            const respond = typeof ack === "function" ? ack : () => {};
+            try {
+                const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode.trim() : "";
+                if (!rawCode) {
+                    respond({ ok: false });
+                    return;
+                }
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) {
+                    respond({ ok: false });
+                    return;
+                }
+                const reqMap = pendingRoomJoinRequests.get(rawCode);
+                const entry = reqMap?.get(authUserId);
+                let ownerId = entry?.ownerId || "";
+                if (reqMap) {
+                    reqMap.delete(authUserId);
+                    if (reqMap.size === 0) pendingRoomJoinRequests.delete(rawCode);
+                }
+                if (!ownerId) {
+                    const room = await Room.findOne({ roomCode: rawCode }).select("ownerId").lean();
+                    ownerId = room?.ownerId || "";
+                }
+                if (ownerId) {
+                    io.to(`user:${ownerId}`).emit("room-join-request-cancelled", {
+                        roomCode: rawCode,
+                        requesterUserId: authUserId,
+                    });
+                }
+                respond({ ok: true });
+            } catch (err) {
+                console.error("room-join-cancel error:", err.message);
+                respond({ ok: false });
+            }
+        });
+
+        socket.on("room-join-respond", async (payload = {}, ack) => {
+            const respond = typeof ack === "function" ? ack : () => {};
+            try {
+                const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode.trim() : "";
+                const requesterUserId =
+                    typeof payload?.requesterUserId === "string" ? payload.requesterUserId.trim() : "";
+                const action = payload?.action === "accept" ? "accept" : payload?.action === "decline" ? "decline" : "";
+                if (!rawCode || !requesterUserId || !action) {
+                    respond({ ok: false, error: "Invalid request payload." });
+                    return;
+                }
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) {
+                    respond({ ok: false, error: "Authentication required." });
+                    return;
+                }
+                const room = await Room.findOne({ roomCode: rawCode });
+                if (!room) {
+                    clearPendingRoomJoinRequestsForRoom(rawCode);
+                    respond({ ok: false, error: "Room not found." });
+                    return;
+                }
+                if (room.ownerId !== authUserId) {
+                    respond({ ok: false, error: "Only the room host can respond to join requests." });
+                    return;
+                }
+
+                const reqMap = pendingRoomJoinRequests.get(rawCode);
+                const pendingEntry = reqMap?.get(requesterUserId) || null;
+                if (reqMap) {
+                    reqMap.delete(requesterUserId);
+                    if (reqMap.size === 0) pendingRoomJoinRequests.delete(rawCode);
+                }
+
+                if (action === "decline") {
+                    io.to(`user:${requesterUserId}`).emit("room-join-declined", {
+                        roomCode: rawCode,
+                        roomName: String(room.roomName || "").trim() || "Watch Room",
+                        reason: "Host declined your request to join.",
+                    });
+                    respond({ ok: true, action: "decline" });
+                    return;
+                }
+
+                const requesterDoc = await User.findOne({ userId: requesterUserId })
+                    .select("userId fullName profilePic")
+                    .lean();
+                const participantRecord = {
+                    userId: requesterUserId,
+                    fullName: requesterDoc?.fullName || pendingEntry?.fullName || "Jammer",
+                    profilePic:
+                        sanitizeProfilePicInput(requesterDoc?.profilePic || pendingEntry?.profilePic) ||
+                        "img/dev.jpg",
+                };
+
+                let updatedRoom = room;
+                const alreadyIn = room.participants.some((p) => p?.userId === requesterUserId);
+                if (!alreadyIn) {
+                    const pushed = await Room.findOneAndUpdate(
+                        {
+                            roomCode: rawCode,
+                            "participants.userId": { $ne: requesterUserId },
+                            "participants.49": { $exists: false },
+                        },
+                        {
+                            $push: { participants: participantRecord },
+                        },
+                        { returnDocument: "after" }
+                    );
+                    if (!pushed) {
+                        const recheck = await Room.findOne({ roomCode: rawCode });
+                        if (!recheck) {
+                            respond({ ok: false, error: "Room not found." });
+                            return;
+                        }
+                        if (!recheck.participants.some((p) => p?.userId === requesterUserId)) {
+                            io.to(`user:${requesterUserId}`).emit("room-join-declined", {
+                                roomCode: rawCode,
+                                roomName: String(recheck.roomName || "").trim() || "Watch Room",
+                                reason: "Room is full (max 50 people allowed).",
+                            });
+                            respond({ ok: false, error: "Room is full (max 50 people allowed)." });
+                            return;
+                        }
+                        updatedRoom = recheck;
+                    } else {
+                        updatedRoom = pushed;
+                    }
+                }
+
+                const roomObj = updatedRoom.toObject ? updatedRoom.toObject() : { ...updatedRoom };
+                roomObj.mediaType = roomObj.mediaType || inferMediaTypeFromUrl(roomObj.mediaUrl);
+                roomObj.playback = getEffectivePlayback(roomObj);
+                roomObj.queue = formatRoomQueue(roomObj.queue);
+
+                io.to(rawCode).emit("room-updated", updatedRoom);
+                io.to(`user:${requesterUserId}`).emit("room-join-approved", {
+                    roomCode: rawCode,
+                    room: roomObj,
+                });
+                respond({ ok: true, action: "accept" });
+            } catch (err) {
+                console.error("room-join-respond error:", err.message);
+                respond({ ok: false, error: "Could not process join response." });
+            }
+        });
+
         socket.on("sync-video", async (payload = {}) => {
-            const { roomCode, action, url, type, mediaType, currentTime } = payload || {};
+            const { roomCode, action, url, type, mediaType, currentTime, title, mediaTitle, thumbnail, mediaThumbnail } = payload || {};
             if (typeof roomCode !== "string" || !roomCode.trim()) return;
             const cleanCode = roomCode.trim();
             if (!socket.rooms.has(cleanCode)) return;
@@ -4078,8 +5397,18 @@
                 cleanLoadedUrl = sanitizeSyncMediaUrl(url);
                 if (!cleanLoadedUrl) return;
                 resolvedType = normalizeMediaType(type ?? mediaType, cleanLoadedUrl);
+                const initialMeta = buildFallbackRoomMediaMeta(
+                    cleanLoadedUrl,
+                    resolvedType,
+                    "",
+                    title ?? mediaTitle,
+                    thumbnail ?? mediaThumbnail
+                );
                 updateFields.mediaUrl = cleanLoadedUrl;
                 updateFields.mediaType = resolvedType;
+                updateFields.mediaTitle = initialMeta.title;
+                updateFields.mediaThumbnail = initialMeta.poster;
+                updateFields.mediaMeta = initialMeta;
                 updateFields.localFileName = "";
                 updateFields.localFileBy = "";
                 updateFields["playback.isPlaying"] = false;
@@ -4095,6 +5424,10 @@
                 nextIsPlaying = false;
                 } else if (action === "seek" && validTime !== undefined) {
                 updateFields["playback.currentTime"] = validTime;
+                } else if (action === "heartbeat" && validTime !== undefined) {
+                updateFields["playback.currentTime"] = validTime;
+                await Room.updateOne({ roomCode: cleanCode }, { $set: updateFields });
+                return;
                 } else {
                 return;
                 }
@@ -4106,6 +5439,17 @@
                 );
                 if (!updatedRoom) return;
 
+                if (action === "load" && cleanLoadedUrl) {
+                refreshRoomMediaMetaInBackground(
+                    cleanCode,
+                    cleanLoadedUrl,
+                    resolvedType,
+                    "",
+                    title ?? mediaTitle,
+                    thumbnail ?? mediaThumbnail
+                );
+                }
+
                 const effectiveType =
                 action === "load"
                     ? resolvedType
@@ -4116,6 +5460,7 @@
                 url: action === "load" ? cleanLoadedUrl : typeof url === "string" ? url.trim() : url,
                 type: effectiveType,
                 mediaType: effectiveType,
+                ...(action === "load" && updatedRoom.mediaMeta ? { mediaMeta: updatedRoom.mediaMeta } : {}),
                 currentTime: action === "load" ? 0 : validTime,
                 isPlaying: typeof nextIsPlaying === "boolean"
                     ? nextIsPlaying
@@ -4148,10 +5493,388 @@
                 localFileName: room.localFileName || "",
                 localFileBy: room.localFileBy || "",
                 playback: getEffectivePlayback(room),
-                forceSeek: true,
+                queue: formatRoomQueue(room.queue),
+                forceSeek: !payload?.driftCheck,
                 });
             } catch (err) {
                 console.error("request-video-sync error:", err.message);
+            }
+            });
+        });
+
+        socket.on("queue-add", async (payload = {}) => {
+            const { roomCode, url, title, type, mediaType } = payload || {};
+            if (typeof roomCode !== "string" || !roomCode.trim()) return;
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("queue-error", { roomCode: cleanCode, error: "Authentication required." });
+                return;
+            }
+            const cleanUrl = sanitizeSyncMediaUrl(url);
+            if (!cleanUrl) {
+                socket.emit("queue-error", { roomCode: cleanCode, error: "Please enter a valid http:// or https:// URL." });
+                return;
+            }
+            const resolvedType = normalizeMediaType(type ?? mediaType, cleanUrl);
+            if (!resolvedType || resolvedType === "local") {
+                socket.emit("queue-error", { roomCode: cleanCode, error: "Local files cannot be added to the room queue." });
+                return;
+            }
+
+            enqueueRoomSync(cleanCode, async () => {
+            try {
+                const room = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!room || !isRoomMember(room, authUserId)) {
+                    socket.emit("queue-error", { roomCode: cleanCode, error: "Not authorized for this room." });
+                    return;
+                }
+                const currentQueue = Array.isArray(room.queue) ? room.queue : [];
+                if (currentQueue.length >= MAX_ROOM_QUEUE_ITEMS) {
+                    socket.emit("queue-error", {
+                        roomCode: cleanCode,
+                        error: `Queue is full (max ${MAX_ROOM_QUEUE_ITEMS} items).`,
+                    });
+                    return;
+                }
+                const member = Array.isArray(room.participants)
+                    ? room.participants.find((p) => p?.userId === authUserId)
+                    : null;
+                const cleanTitle =
+                    typeof title === "string" && title.trim()
+                        ? title.trim().slice(0, 120)
+                        : deriveDefaultQueueTitle(cleanUrl, resolvedType);
+                const cleanAdderName = String(
+                    member?.fullName || socket.data?.user?.fullName || "Jammer"
+                ).trim().slice(0, 60) || "Jammer";
+
+                const newItem = {
+                    id: `q_${crypto.randomBytes(6).toString("hex")}`,
+                    url: cleanUrl,
+                    title: cleanTitle,
+                    mediaType: resolvedType,
+                    addedBy: authUserId,
+                    addedByName: cleanAdderName,
+                    addedAt: Date.now(),
+                };
+
+                const updatedRoom = await Room.findOneAndUpdate(
+                    { roomCode: cleanCode, [`queue.${MAX_ROOM_QUEUE_ITEMS - 1}`]: { $exists: false } },
+                    { $push: { queue: newItem } },
+                    { returnDocument: "after" }
+                );
+                if (!updatedRoom) {
+                    socket.emit("queue-error", {
+                        roomCode: cleanCode,
+                        error: `Queue is full (max ${MAX_ROOM_QUEUE_ITEMS} items).`,
+                    });
+                    return;
+                }
+                io.to(cleanCode).emit("queue-updated", {
+                    roomCode: cleanCode,
+                    queue: formatRoomQueue(updatedRoom.queue),
+                });
+            } catch (err) {
+                console.error("queue-add error:", err.message);
+            }
+            });
+        });
+
+        socket.on("queue-remove", async (payload = {}) => {
+            const { roomCode, itemId } = payload || {};
+            if (typeof roomCode !== "string" || !roomCode.trim()) return;
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const cleanItemId = typeof itemId === "string" ? itemId.trim() : "";
+            if (!cleanItemId) return;
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("control-denied", { roomCode: cleanCode, action: "queue-remove" });
+                return;
+            }
+
+            enqueueRoomSync(cleanCode, async () => {
+            try {
+                const room = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!room) return;
+                if (!canControlRoom(room, authUserId)) {
+                    socket.emit("control-denied", { roomCode: cleanCode, action: "queue-remove" });
+                    return;
+                }
+                const updatedRoom = await Room.findOneAndUpdate(
+                    { roomCode: cleanCode },
+                    { $pull: { queue: { id: cleanItemId } } },
+                    { returnDocument: "after" }
+                );
+                if (updatedRoom) {
+                    io.to(cleanCode).emit("queue-updated", {
+                        roomCode: cleanCode,
+                        queue: formatRoomQueue(updatedRoom.queue),
+                    });
+                }
+            } catch (err) {
+                console.error("queue-remove error:", err.message);
+            }
+            });
+        });
+
+        socket.on("queue-reorder", async (payload = {}) => {
+            const { roomCode, itemId, direction, fromIndex, toIndex } = payload || {};
+            if (typeof roomCode !== "string" || !roomCode.trim()) return;
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("control-denied", { roomCode: cleanCode, action: "queue-reorder" });
+                return;
+            }
+
+            enqueueRoomSync(cleanCode, async () => {
+            try {
+                const room = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!room) return;
+                if (!canControlRoom(room, authUserId)) {
+                    socket.emit("control-denied", { roomCode: cleanCode, action: "queue-reorder" });
+                    return;
+                }
+                const nextQueue = formatRoomQueue(room.queue);
+                let srcIdx = -1;
+                let dstIdx = -1;
+                if (typeof itemId === "string" && itemId.trim()) {
+                    srcIdx = nextQueue.findIndex((q) => q.id === itemId.trim());
+                    if (srcIdx === -1) return;
+                    if (direction === "up") dstIdx = srcIdx - 1;
+                    else if (direction === "down") dstIdx = srcIdx + 1;
+                } else if (Number.isInteger(fromIndex) && Number.isInteger(toIndex)) {
+                    srcIdx = fromIndex;
+                    dstIdx = toIndex;
+                }
+                if (
+                    srcIdx < 0 ||
+                    dstIdx < 0 ||
+                    srcIdx >= nextQueue.length ||
+                    dstIdx >= nextQueue.length ||
+                    srcIdx === dstIdx
+                ) {
+                    return;
+                }
+                const [moved] = nextQueue.splice(srcIdx, 1);
+                nextQueue.splice(dstIdx, 0, moved);
+
+                const updatedRoom = await Room.findOneAndUpdate(
+                    { roomCode: cleanCode },
+                    { $set: { queue: nextQueue } },
+                    { returnDocument: "after" }
+                );
+                if (updatedRoom) {
+                    io.to(cleanCode).emit("queue-updated", {
+                        roomCode: cleanCode,
+                        queue: formatRoomQueue(updatedRoom.queue),
+                    });
+                }
+            } catch (err) {
+                console.error("queue-reorder error:", err.message);
+            }
+            });
+        });
+
+        socket.on("queue-clear", async (payload = {}) => {
+            const { roomCode } = payload || {};
+            if (typeof roomCode !== "string" || !roomCode.trim()) return;
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("control-denied", { roomCode: cleanCode, action: "queue-clear" });
+                return;
+            }
+
+            enqueueRoomSync(cleanCode, async () => {
+            try {
+                const room = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!room) return;
+                if (!canControlRoom(room, authUserId)) {
+                    socket.emit("control-denied", { roomCode: cleanCode, action: "queue-clear" });
+                    return;
+                }
+                const updatedRoom = await Room.findOneAndUpdate(
+                    { roomCode: cleanCode },
+                    { $set: { queue: [] } },
+                    { returnDocument: "after" }
+                );
+                if (updatedRoom) {
+                    io.to(cleanCode).emit("queue-updated", {
+                        roomCode: cleanCode,
+                        queue: [],
+                    });
+                }
+            } catch (err) {
+                console.error("queue-clear error:", err.message);
+            }
+            });
+        });
+
+        socket.on("queue-play", async (payload = {}) => {
+            const { roomCode, itemId } = payload || {};
+            if (typeof roomCode !== "string" || !roomCode.trim()) return;
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const cleanItemId = typeof itemId === "string" ? itemId.trim() : "";
+            if (!cleanItemId) return;
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("control-denied", { roomCode: cleanCode, action: "queue-play" });
+                return;
+            }
+
+            enqueueRoomSync(cleanCode, async () => {
+            try {
+                const room = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!room) return;
+                if (!canControlRoom(room, authUserId)) {
+                    socket.emit("control-denied", { roomCode: cleanCode, action: "queue-play" });
+                    return;
+                }
+                const currentQueue = formatRoomQueue(room.queue);
+                const idx = currentQueue.findIndex((q) => q.id === cleanItemId);
+                if (idx === -1) return;
+                const [selected] = currentQueue.splice(idx, 1);
+                const cleanUrl = sanitizeSyncMediaUrl(selected.url);
+                if (!cleanUrl) {
+                    await Room.updateOne({ roomCode: cleanCode }, { $set: { queue: currentQueue } });
+                    io.to(cleanCode).emit("queue-updated", { roomCode: cleanCode, queue: currentQueue });
+                    return;
+                }
+                const resolvedType = normalizeMediaType(selected.mediaType, cleanUrl);
+                const now = Date.now();
+                const initialMeta = buildFallbackRoomMediaMeta(cleanUrl, resolvedType, "", selected.title, "");
+                const updatedRoom = await Room.findOneAndUpdate(
+                    { roomCode: cleanCode },
+                    {
+                        $set: {
+                            mediaUrl: cleanUrl,
+                            mediaType: resolvedType,
+                            mediaTitle: initialMeta.title,
+                            mediaThumbnail: "",
+                            mediaMeta: initialMeta,
+                            localFileName: "",
+                            localFileBy: "",
+                            "playback.isPlaying": true,
+                            "playback.currentTime": 0,
+                            "playback.updatedAt": now,
+                            queue: currentQueue,
+                        },
+                    },
+                    { returnDocument: "after" }
+                );
+                if (!updatedRoom) return;
+                refreshRoomMediaMetaInBackground(cleanCode, cleanUrl, resolvedType, "", selected.title, "");
+                io.to(cleanCode).emit("video-synced", {
+                    action: "load",
+                    url: cleanUrl,
+                    type: resolvedType,
+                    mediaType: resolvedType,
+                    currentTime: 0,
+                    isPlaying: true,
+                    updatedAt: now,
+                    serverTime: now,
+                });
+                io.to(cleanCode).emit("queue-updated", {
+                    roomCode: cleanCode,
+                    queue: formatRoomQueue(updatedRoom.queue),
+                });
+            } catch (err) {
+                console.error("queue-play error:", err.message);
+            }
+            });
+        });
+
+        socket.on("queue-next", async (payload = {}) => {
+            const { roomCode, expectedItemId } = payload || {};
+            if (typeof roomCode !== "string" || !roomCode.trim()) return;
+            const cleanCode = roomCode.trim();
+            if (!socket.rooms.has(cleanCode)) return;
+            const authUserId = await resolveAuthenticatedSocketUserId(socket);
+            if (!authUserId) {
+                socket.emit("control-denied", { roomCode: cleanCode, action: "queue-next" });
+                return;
+            }
+
+            enqueueRoomSync(cleanCode, async () => {
+            try {
+                const room = await Room.findOne({ roomCode: cleanCode }).lean();
+                if (!room) return;
+                if (!canControlRoom(room, authUserId)) {
+                    socket.emit("control-denied", { roomCode: cleanCode, action: "queue-next" });
+                    return;
+                }
+                const currentQueue = formatRoomQueue(room.queue);
+                if (currentQueue.length === 0) return;
+                if (
+                    typeof expectedItemId === "string" &&
+                    expectedItemId.trim() &&
+                    currentQueue[0].id !== expectedItemId.trim()
+                ) {
+                    return;
+                }
+
+                let nextItem = null;
+                let cleanUrl = "";
+                while (currentQueue.length > 0 && !cleanUrl) {
+                    const shifted = currentQueue.shift();
+                    const candidate = sanitizeSyncMediaUrl(shifted.url);
+                    if (candidate) {
+                        nextItem = shifted;
+                        cleanUrl = candidate;
+                    }
+                }
+                if (!nextItem || !cleanUrl) {
+                    await Room.updateOne({ roomCode: cleanCode }, { $set: { queue: currentQueue } });
+                    io.to(cleanCode).emit("queue-updated", { roomCode: cleanCode, queue: currentQueue });
+                    return;
+                }
+
+                const resolvedType = normalizeMediaType(nextItem.mediaType, cleanUrl);
+                const now = Date.now();
+                const initialMeta = buildFallbackRoomMediaMeta(cleanUrl, resolvedType, "", nextItem.title, "");
+                const updatedRoom = await Room.findOneAndUpdate(
+                    { roomCode: cleanCode },
+                    {
+                        $set: {
+                            mediaUrl: cleanUrl,
+                            mediaType: resolvedType,
+                            mediaTitle: initialMeta.title,
+                            mediaThumbnail: "",
+                            mediaMeta: initialMeta,
+                            localFileName: "",
+                            localFileBy: "",
+                            "playback.isPlaying": true,
+                            "playback.currentTime": 0,
+                            "playback.updatedAt": now,
+                            queue: currentQueue,
+                        },
+                    },
+                    { returnDocument: "after" }
+                );
+                if (!updatedRoom) return;
+                refreshRoomMediaMetaInBackground(cleanCode, cleanUrl, resolvedType, "", nextItem.title, "");
+                io.to(cleanCode).emit("video-synced", {
+                    action: "load",
+                    url: cleanUrl,
+                    type: resolvedType,
+                    mediaType: resolvedType,
+                    currentTime: 0,
+                    isPlaying: true,
+                    updatedAt: now,
+                    serverTime: now,
+                });
+                io.to(cleanCode).emit("queue-updated", {
+                    roomCode: cleanCode,
+                    queue: formatRoomQueue(updatedRoom.queue),
+                });
+            } catch (err) {
+                console.error("queue-next error:", err.message);
             }
             });
         });
@@ -4191,6 +5914,14 @@
                 existingRoom.mediaType === "local" &&
                 existingRoom.localFileName === cleanFileName;
 
+                const localMeta = buildFallbackRoomMediaMeta(
+                    "",
+                    "local",
+                    cleanFileName,
+                    payload?.title ?? payload?.mediaTitle,
+                    ""
+                );
+
                 if (!isSameLocalSelection) {
                 const now = Date.now();
                 await Room.updateOne(
@@ -4199,6 +5930,9 @@
                     $set: {
                         mediaUrl: "",
                         mediaType: "local",
+                        mediaTitle: localMeta.title,
+                        mediaThumbnail: "",
+                        mediaMeta: localMeta,
                         localFileName: cleanFileName,
                         localFileBy: senderName,
                         "playback.isPlaying": false,
@@ -4477,6 +6211,9 @@
             };
             if (safeReferer) {
             upstreamHeaders["Referer"] = safeReferer;
+            try {
+                upstreamHeaders["Origin"] = new URL(safeReferer).origin;
+            } catch {}
             }
             if (typeof req.headers.range === "string" && req.headers.range.trim()) {
             upstreamHeaders["Range"] = req.headers.range.trim();
@@ -4553,7 +6290,11 @@
             return res.status(200).send(rewritten);
             }
 
-            if (isHlsSegment && !isVideoOrAudioMime && (isHtmlMime || rawCt === "text/plain" || isM3u8Ext)) {
+            const isOctetOrEmpty =
+            rawCt === "application/octet-stream" ||
+            rawCt === "binary/octet-stream" ||
+            !rawCt;
+            if (isHlsSegment && !isVideoOrAudioMime && (isHtmlMime || rawCt === "text/plain" || isM3u8Ext || isOctetOrEmpty)) {
             if (req.method === "HEAD") {
                 try { await upstreamRes.body?.cancel?.(); } catch {}
                 if (isHtmlMime && upstreamLen > 65536) {
@@ -4561,6 +6302,10 @@
                 }
                 res.status(upstreamRes.status);
                 res.setHeader("Content-Type", rawCt || "application/octet-stream");
+                const headAcceptRanges = upstreamRes.headers.get("accept-ranges");
+                if (headAcceptRanges) res.setHeader("Accept-Ranges", headAcceptRanges);
+                const headContentRange = upstreamRes.headers.get("content-range");
+                if (headContentRange) res.setHeader("Content-Range", headContentRange);
                 return res.end();
             }
 
@@ -4569,14 +6314,17 @@
             }
 
             const reader = upstreamRes.body.getReader();
-            let firstChunk = null;
-            while (!firstChunk) {
+            const peekChunks = [];
+            let peekLen = 0;
+            while (peekLen < 16) {
                 const { done, value } = await reader.read();
                 if (done) break;
                 if (value && value.byteLength > 0) {
-                firstChunk = value;
+                peekChunks.push(value);
+                peekLen += value.byteLength;
                 }
             }
+            let firstChunk = peekChunks.length > 0 ? Buffer.concat(peekChunks) : null;
 
             if (firstChunk && startsWithM3u8Magic(firstChunk)) {
                 const chunks = [firstChunk];
@@ -4674,8 +6422,10 @@
             try { await upstreamRes.body?.cancel?.(); } catch {}
             res.status(upstreamRes.status);
             res.setHeader("Content-Type", rawCt || "application/octet-stream");
-            const acceptRanges = upstreamRes.headers.get("accept-ranges");
-            if (acceptRanges) res.setHeader("Accept-Ranges", acceptRanges);
+            const headAcceptRanges = upstreamRes.headers.get("accept-ranges");
+            if (headAcceptRanges) res.setHeader("Accept-Ranges", headAcceptRanges);
+            const headContentRange = upstreamRes.headers.get("content-range");
+            if (headContentRange) res.setHeader("Content-Range", headContentRange);
             const contentLength = upstreamRes.headers.get("content-length");
             if (contentLength && !upstreamRes.headers.get("content-encoding")) {
                 res.setHeader("Content-Length", contentLength);
@@ -4760,6 +6510,771 @@
             return res.json({ type: "iframe", embedUrl: rawUrl });
             }
             return res.status(500).json({ error: "Could not resolve media link." });
+        }
+        });
+
+        // --- PRIVATE IN-APP DISCOVERY / SEARCH ENDPOINT ---
+        function formatBrowseDuration(totalSeconds) {
+        const secs = Math.floor(Number(totalSeconds) || 0);
+        if (!Number.isFinite(secs) || secs <= 0) return "";
+        const h = Math.floor(secs / 3600);
+        const m = Math.floor((secs % 3600) / 60);
+        const s = secs % 60;
+        if (h > 0) return `${h}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+        return `${m}:${String(s).padStart(2, "0")}`;
+        }
+
+        function decodeXmlEntities(str) {
+        return String(str || "")
+            .replace(/<!\[CDATA\[([\s\S]*?)\]\]>/g, "$1")
+            .replace(/&amp;/gi, "&")
+            .replace(/&lt;/gi, "<")
+            .replace(/&gt;/gi, ">")
+            .replace(/&quot;/gi, '"')
+            .replace(/&#39;|&apos;/gi, "'")
+            .replace(/&#(\d+);/g, (_m, n) => String.fromCharCode(Number(n)))
+            .trim();
+        }
+
+        function extractBalancedJsonFromText(text, startIdx) {
+        const openCh = text[startIdx];
+        const closeCh = openCh === "{" ? "}" : openCh === "[" ? "]" : "";
+        if (!closeCh) return null;
+        let depth = 0;
+        let inStr = "";
+        let escaped = false;
+        const limit = Math.min(text.length, startIdx + 2500000);
+        for (let i = startIdx; i < limit; i += 1) {
+            const ch = text[i];
+            if (inStr) {
+            if (escaped) escaped = false;
+            else if (ch === "\\") escaped = true;
+            else if (ch === inStr) inStr = "";
+            continue;
+            }
+            if (ch === '"' || ch === "'") {
+            inStr = ch;
+            continue;
+            }
+            if (ch === openCh) depth += 1;
+            else if (ch === closeCh) {
+            depth -= 1;
+            if (depth === 0) return text.slice(startIdx, i + 1);
+            }
+        }
+        return null;
+        }
+
+        function extractYouTubeBrowseItems(html, maxItems = 20) {
+        const markerRe = /(?:var\s+ytInitialData|window\["ytInitialData"\])\s*=\s*/;
+        const match = markerRe.exec(html);
+        if (!match) return [];
+        const jsonStart = html.indexOf("{", match.index + match[0].length);
+        if (jsonStart === -1) return [];
+        const rawJson = extractBalancedJsonFromText(html, jsonStart);
+        if (!rawJson) return [];
+        let data;
+        try {
+            data = JSON.parse(rawJson);
+        } catch {
+            return [];
+        }
+        const items = [];
+        const seen = new Set();
+        const walk = (node, depth = 0) => {
+            if (!node || depth > 28 || items.length >= maxItems) return;
+            if (Array.isArray(node)) {
+            for (const child of node) {
+                walk(child, depth + 1);
+                if (items.length >= maxItems) return;
+            }
+            return;
+            }
+            if (typeof node !== "object") return;
+            const vr = node.videoRenderer;
+            if (vr && typeof vr.videoId === "string" && /^[a-zA-Z0-9_-]{11}$/.test(vr.videoId)) {
+            if (!seen.has(vr.videoId)) {
+                seen.add(vr.videoId);
+                const title =
+                vr.title?.runs?.map((r) => r.text).join("") ||
+                vr.title?.simpleText ||
+                "YouTube Video";
+                const author =
+                vr.ownerText?.runs?.[0]?.text ||
+                vr.longBylineText?.runs?.[0]?.text ||
+                "YouTube";
+                const duration = vr.lengthText?.simpleText || "";
+                const views =
+                vr.shortViewCountText?.simpleText ||
+                vr.viewCountText?.simpleText ||
+                vr.shortViewCountText?.runs?.map((r) => r.text).join("") ||
+                vr.viewCountText?.runs?.map((r) => r.text).join("") ||
+                "";
+                const published = vr.publishedTimeText?.simpleText || "";
+                const rawAvatar =
+                vr.channelThumbnailSupportedRenderers?.channelThumbnailWithLinkRenderer?.thumbnail?.thumbnails?.[0]?.url ||
+                vr.avatar?.decoratedAvatarViewModel?.avatar?.avatarViewModel?.image?.sources?.[0]?.url ||
+                "";
+                const avatar = isValidSafeHttpUrl(rawAvatar) ? rawAvatar : "";
+                const thumbs = Array.isArray(vr.thumbnail?.thumbnails) ? vr.thumbnail.thumbnails : [];
+                const lastThumb = thumbs.length ? thumbs[thumbs.length - 1]?.url : "";
+                const thumbnail = isValidSafeHttpUrl(lastThumb)
+                ? lastThumb
+                : `https://i.ytimg.com/vi/${vr.videoId}/hqdefault.jpg`;
+                items.push({
+                id: vr.videoId,
+                title: String(title).trim().slice(0, 120),
+                author: String(author).trim().slice(0, 80),
+                duration: String(duration).trim().slice(0, 20),
+                views: String(views).trim().slice(0, 40),
+                published: String(published).trim().slice(0, 40),
+                avatar,
+                thumbnail,
+                url: `https://www.youtube.com/watch?v=${vr.videoId}`,
+                });
+            }
+            return;
+            }
+            for (const key of Object.keys(node)) {
+            walk(node[key], depth + 1);
+            if (items.length >= maxItems) return;
+            }
+        };
+        walk(data, 0);
+        return items;
+        }
+
+        function extractSoundCloudBrowseItems(html, maxItems = 20) {
+        const items = [];
+        const seen = new Set();
+        const pushTrack = (track) => {
+            if (!track || items.length >= maxItems) return;
+            const rawUrl = String(track.permalink_url || "").trim();
+            if (!isValidSafeHttpUrl(rawUrl)) return;
+            try {
+            const parsed = new URL(rawUrl);
+            if (parsed.hostname !== "soundcloud.com" && !parsed.hostname.endsWith(".soundcloud.com")) return;
+            const segs = parsed.pathname.split("/").filter(Boolean);
+            if (segs.length < 2) return;
+            const cleanUrl = `https://soundcloud.com/${segs.join("/")}`;
+            if (seen.has(cleanUrl)) return;
+            seen.add(cleanUrl);
+            const art = String(track.artwork_url || track.user?.avatar_url || "")
+                .replace("-large.", "-t300x300.");
+            items.push({
+                id: String(track.id || cleanUrl),
+                title: String(track.title || segs[segs.length - 1]).trim().slice(0, 120),
+                author: String(track.user?.username || segs[0] || "SoundCloud").trim().slice(0, 80),
+                duration: formatBrowseDuration((Number(track.duration) || 0) / 1000),
+                thumbnail: isValidSafeHttpUrl(art) ? art : "",
+                url: cleanUrl,
+            });
+            } catch {}
+        };
+
+        const hydMarker = /window\.__sc_hydration\s*=\s*/.exec(html);
+        if (hydMarker) {
+            const arrStart = html.indexOf("[", hydMarker.index + hydMarker[0].length);
+            const rawJson = arrStart !== -1 ? extractBalancedJsonFromText(html, arrStart) : null;
+            if (rawJson) {
+            try {
+                const parsed = JSON.parse(rawJson);
+                const walk = (node, depth = 0) => {
+                if (!node || depth > 14 || items.length >= maxItems) return;
+                if (Array.isArray(node)) {
+                    for (const child of node) {
+                    walk(child, depth + 1);
+                    if (items.length >= maxItems) return;
+                    }
+                    return;
+                }
+                if (typeof node !== "object") return;
+                if ((node.kind === "track" || node.permalink_url) && node.title) {
+                    pushTrack(node);
+                }
+                for (const key of Object.keys(node)) {
+                    walk(node[key], depth + 1);
+                    if (items.length >= maxItems) return;
+                }
+                };
+                walk(parsed, 0);
+            } catch {}
+            }
+        }
+
+        if (items.length === 0) {
+            const linkRe = /<h2[^>]*>\s*<a[^>]*href="(\/[^/"'?#]+\/[^/"'?#]+)"[^>]*>([\s\S]*?)<\/a>\s*<\/h2>/gi;
+            let m;
+            while ((m = linkRe.exec(html)) !== null && items.length < maxItems) {
+            const rel = m[1];
+            if (/^\/(?:search|discover|charts|tags|pages|people|you|upload|settings)\b/i.test(rel)) continue;
+            const cleanUrl = `https://soundcloud.com${rel}`;
+            if (seen.has(cleanUrl)) continue;
+            seen.add(cleanUrl);
+            const artist = rel.split("/").filter(Boolean)[0] || "SoundCloud";
+            items.push({
+                id: cleanUrl,
+                title: decodeXmlEntities(m[2].replace(/<[^>]+>/g, "")).slice(0, 120) || rel,
+                author: artist.replace(/[-_]+/g, " ").slice(0, 80),
+                duration: "",
+                thumbnail: "",
+                url: cleanUrl,
+            });
+            }
+        }
+        return items;
+        }
+
+        function extractVimeoRssItems(xml, maxItems = 20) {
+        const items = [];
+        const seen = new Set();
+        const blockRe = /<item>([\s\S]*?)<\/item>/gi;
+        let m;
+        while ((m = blockRe.exec(xml)) !== null && items.length < maxItems) {
+            const block = m[1];
+            const linkMatch = block.match(/<link>([\s\S]*?)<\/link>/i);
+            const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
+            const authorMatch = block.match(/<dc:creator>([\s\S]*?)<\/dc:creator>/i);
+            const thumbMatch = block.match(/<media:thumbnail[^>]*url="([^"]+)"/i);
+            const durMatch = block.match(/<media:content[^>]*duration="(\d+)"/i);
+            const rawUrl = decodeXmlEntities(linkMatch?.[1] || "");
+            const idMatch = rawUrl.match(/vimeo\.com\/(?:.*\/)?(\d+)/i);
+            if (!idMatch) continue;
+            const id = idMatch[1];
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const thumb = decodeXmlEntities(thumbMatch?.[1] || "");
+            items.push({
+            id,
+            title: decodeXmlEntities(titleMatch?.[1] || `Vimeo Video ${id}`).slice(0, 120),
+            author: decodeXmlEntities(authorMatch?.[1] || "Vimeo").slice(0, 80),
+            duration: durMatch?.[1] ? formatBrowseDuration(durMatch[1]) : "",
+            thumbnail: isValidSafeHttpUrl(thumb) ? thumb : "",
+            url: `https://vimeo.com/${id}`,
+            });
+        }
+        return items;
+        }
+
+        async function enrichSoundCloudThumbnails(items, limit = 10) {
+        const targets = items
+            .map((item, idx) => ({ item, idx }))
+            .filter(({ item }) => !item.thumbnail && item.url)
+            .slice(0, limit);
+        if (targets.length === 0) return items;
+        await Promise.allSettled(
+            targets.map(async ({ item }) => {
+            try {
+                const oembedUrl = `https://soundcloud.com/oembed?format=json&url=${encodeURIComponent(item.url)}`;
+                const { response } = await fetchWithSafeRedirects(oembedUrl, {
+                headers: { "User-Agent": MEDIA_BROWSER_USER_AGENT, Accept: "application/json" },
+                timeoutMs: 3500,
+                });
+                if (!response.ok) return;
+                const data = await response.json().catch(() => null);
+                if (!data) return;
+                if (isValidSafeHttpUrl(data.thumbnail_url)) {
+                item.thumbnail = data.thumbnail_url;
+                }
+                if (typeof data.author_name === "string" && data.author_name.trim()) {
+                item.author = data.author_name.trim().slice(0, 80);
+                }
+            } catch {}
+            })
+        );
+        return items;
+        }
+
+        function extractDailymotionRssItems(xml, maxItems = 20) {
+        const items = [];
+        const seen = new Set();
+        const blockRe = /<item>([\s\S]*?)<\/item>/gi;
+        let m;
+        while ((m = blockRe.exec(xml)) !== null && items.length < maxItems) {
+            const block = m[1];
+            const linkMatch = block.match(/<link>([\s\S]*?)<\/link>/i);
+            const titleMatch = block.match(/<title>([\s\S]*?)<\/title>/i);
+            const authorMatch = block.match(/<dm:author>([\s\S]*?)<\/dm:author>|<dc:creator>([\s\S]*?)<\/dc:creator>/i);
+            const thumbMatch = block.match(/<media:thumbnail[^>]*url="([^"]+)"/i);
+            const durMatch = block.match(/<media:content[^>]*duration="(\d+)"/i);
+            const rawUrl = decodeXmlEntities(linkMatch?.[1] || "");
+            const idMatch = rawUrl.match(/(?:dailymotion\.com\/video\/|dai\.ly\/)([a-zA-Z0-9]+)/i);
+            if (!idMatch) continue;
+            const id = idMatch[1];
+            if (seen.has(id)) continue;
+            seen.add(id);
+            const thumb = decodeXmlEntities(thumbMatch?.[1] || "");
+            items.push({
+            id,
+            title: decodeXmlEntities(titleMatch?.[1] || `Dailymotion Video ${id}`).slice(0, 120),
+            author: decodeXmlEntities(authorMatch?.[1] || authorMatch?.[2] || "Dailymotion").slice(0, 80),
+            duration: durMatch?.[1] ? formatBrowseDuration(durMatch[1]) : "",
+            thumbnail: isValidSafeHttpUrl(thumb) ? thumb : "",
+            url: `https://www.dailymotion.com/video/${id}`,
+            });
+        }
+        return items;
+        }
+
+        async function fetchTwitchChannelCard(slug) {
+        const cleanSlug = String(slug || "").trim();
+        if (!/^[a-zA-Z0-9_]{2,25}$/.test(cleanSlug)) return null;
+        const card = {
+            id: `tw_${cleanSlug.toLowerCase()}`,
+            title: cleanSlug,
+            author: "Twitch Channel",
+            duration: "LIVE",
+            thumbnail: "",
+            url: `https://www.twitch.tv/${encodeURIComponent(cleanSlug)}`,
+        };
+        try {
+            const { response } = await fetchWithSafeRedirects(card.url, {
+            headers: {
+                "User-Agent": MEDIA_BROWSER_USER_AGENT,
+                Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8",
+                "Accept-Language": "en-US,en;q=0.9",
+            },
+            timeoutMs: 4000,
+            });
+            if (response.ok) {
+            const html = await response.text();
+            const ogTitle = extractMetaContent(html, "property", "og:title");
+            const ogImg = extractMetaContent(html, "property", "og:image");
+            if (ogTitle) {
+                card.title = ogTitle.replace(/\s*-\s*Twitch\s*$/i, "").trim().slice(0, 120) || cleanSlug;
+            }
+            if (isValidSafeHttpUrl(ogImg)) {
+                card.thumbnail = ogImg;
+            }
+            }
+        } catch {}
+        return card;
+        }
+
+        app.get("/api/apps/browse", appsBrowseRateLimiter, requireSessionUser, async (req, res) => {
+        const rawApp = String(req.query?.app || "").trim().toLowerCase();
+        const q = String(req.query?.q || "").trim().slice(0, 120);
+        const category = String(req.query?.category || "").trim().slice(0, 60);
+        const ALLOWED_APPS = new Set([
+            "youtube",
+            "soundcloud",
+            "vimeo",
+            "dailymotion",
+            "twitch",
+            "drive",
+            "archive",
+            "audius",
+            "mixcloud",
+        ]);
+        if (!ALLOWED_APPS.has(rawApp)) {
+            return res.status(400).json({ error: "Unsupported app." });
+        }
+
+        const effectiveQuery = q || (category && !/^(all|trending|top live|featured|staff picks)$/i.test(category) ? category : "");
+
+        const browserHeaders = {
+            "User-Agent": MEDIA_BROWSER_USER_AGENT,
+            Accept: "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+            "Accept-Language": "en-US,en;q=0.9",
+        };
+
+        try {
+            if (rawApp === "youtube") {
+            const target = `https://www.youtube.com/results?search_query=${encodeURIComponent(
+                effectiveQuery || "trending music videos"
+            )}`;
+            const { response } = await fetchWithSafeRedirects(target, {
+                headers: browserHeaders,
+                timeoutMs: 10000,
+            });
+            if (!response.ok) {
+                return res.json({ app: rawApp, query: q, items: [], hint: "YouTube search is temporarily unavailable." });
+            }
+            const html = await response.text();
+            const items = extractYouTubeBrowseItems(html, 20);
+            return res.json({
+                app: rawApp,
+                query: q,
+                items,
+                hint: items.length ? "" : "No YouTube videos found for that query.",
+            });
+            }
+
+            if (rawApp === "dailymotion") {
+            let items = [];
+            try {
+                const target = effectiveQuery
+                ? `https://api.dailymotion.com/videos?fields=id,title,owner.screenname,thumbnail_240_url,duration,url&limit=20&search=${encodeURIComponent(effectiveQuery)}`
+                : "https://api.dailymotion.com/videos?fields=id,title,owner.screenname,thumbnail_240_url,duration,url&limit=20&sort=trending";
+                const { response } = await fetchWithSafeRedirects(target, {
+                headers: { "User-Agent": MEDIA_BROWSER_USER_AGENT, Accept: "application/json" },
+                timeoutMs: 8000,
+                });
+                if (response.ok) {
+                const data = await response.json().catch(() => ({}));
+                const list = Array.isArray(data?.list) ? data.list : [];
+                items = list
+                    .map((v) => ({
+                    id: String(v?.id || ""),
+                    title: String(v?.title || "Dailymotion Video").slice(0, 120),
+                    author: String(v?.["owner.screenname"] || "Dailymotion").slice(0, 80),
+                    duration: formatBrowseDuration(v?.duration),
+                    thumbnail: isValidSafeHttpUrl(v?.thumbnail_240_url) ? v.thumbnail_240_url : "",
+                    url: isValidSafeHttpUrl(v?.url) ? v.url : `https://www.dailymotion.com/video/${v?.id}`,
+                    }))
+                    .filter((it) => it.id && isValidSafeHttpUrl(it.url));
+                }
+            } catch {}
+
+            if (items.length === 0) {
+                try {
+                const rssUrl = effectiveQuery
+                    ? `https://www.dailymotion.com/rss/search/${encodeURIComponent(effectiveQuery)}`
+                    : "https://www.dailymotion.com/rss";
+                const { response } = await fetchWithSafeRedirects(rssUrl, {
+                    headers: browserHeaders,
+                    timeoutMs: 7000,
+                });
+                if (response.ok) {
+                    items = extractDailymotionRssItems(await response.text(), 20);
+                }
+                } catch {}
+            }
+
+            return res.json({
+                app: rawApp,
+                query: q,
+                items,
+                hint: items.length
+                ? ""
+                : "Dailymotion could not be reached from this network. Try pasting a Dailymotion link in the top bar.",
+            });
+            }
+
+            if (rawApp === "vimeo") {
+            let items = [];
+            let fallbackUsed = false;
+            if (effectiveQuery) {
+                try {
+                const { response } = await fetchWithSafeRedirects(
+                    `https://vimeo.com/search?q=${encodeURIComponent(effectiveQuery)}`,
+                    { headers: browserHeaders, timeoutMs: 8000 }
+                );
+                if (response.ok) {
+                    const html = await response.text();
+                    const seen = new Set();
+                    const clipRe = /"uri"\s*:\s*"\/videos\/(\d+)"[^{}]{0,600}?"name"\s*:\s*"([^"]{1,160})"/g;
+                    let m;
+                    while ((m = clipRe.exec(html)) !== null && items.length < 20) {
+                    const id = m[1];
+                    if (seen.has(id)) continue;
+                    seen.add(id);
+                    items.push({
+                        id,
+                        title: m[2].replace(/\\"/g, '"').slice(0, 120),
+                        author: "Vimeo",
+                        duration: "",
+                        thumbnail: "",
+                        url: `https://vimeo.com/${id}`,
+                    });
+                    }
+                }
+                } catch {}
+            }
+
+            if (items.length === 0) {
+                try {
+                const { response } = await fetchWithSafeRedirects(
+                    "https://vimeo.com/channels/staffpicks/videos/rss",
+                    { headers: browserHeaders, timeoutMs: 9000 }
+                );
+                if (response.ok) {
+                    const staffItems = extractVimeoRssItems(await response.text(), 20);
+                    if (effectiveQuery) {
+                    const ql = effectiveQuery.toLowerCase();
+                    const filtered = staffItems.filter(
+                        (it) =>
+                        it.title.toLowerCase().includes(ql) ||
+                        it.author.toLowerCase().includes(ql)
+                    );
+                    items = filtered.length > 0 ? filtered : staffItems;
+                    fallbackUsed = filtered.length === 0;
+                    } else {
+                    items = staffItems;
+                    }
+                }
+                } catch {}
+            }
+
+            return res.json({
+                app: rawApp,
+                query: q,
+                items,
+                hint: items.length === 0
+                ? "Vimeo is temporarily unavailable."
+                : fallbackUsed
+                ? `Showing Vimeo Staff Picks (anonymous search unavailable for "${effectiveQuery}").`
+                : "",
+            });
+            }
+
+            if (rawApp === "soundcloud") {
+            const scQuery = effectiveQuery || "popular music";
+            const target = `https://soundcloud.com/search/sounds?q=${encodeURIComponent(scQuery)}`;
+            const { response } = await fetchWithSafeRedirects(target, {
+                headers: browserHeaders,
+                timeoutMs: 10000,
+            });
+            if (!response.ok) {
+                return res.json({
+                app: rawApp,
+                query: q,
+                items: [],
+                hint: "SoundCloud browse is temporarily unavailable.",
+                });
+            }
+            const html = await response.text();
+            const items = extractSoundCloudBrowseItems(html, 16);
+            await enrichSoundCloudThumbnails(items, 10);
+            if (category && category.toLowerCase() !== "all") {
+                items.forEach((it) => { if (!it.genre) it.genre = category; });
+            }
+            return res.json({
+                app: rawApp,
+                query: q,
+                items,
+                hint: items.length
+                ? ""
+                : "No public SoundCloud tracks returned for that search. Try another query.",
+            });
+            }
+
+            if (rawApp === "twitch") {
+            const items = [];
+            const channelSlug = q
+                .replace(/^https?:\/\/(?:www\.)?twitch\.tv\//i, "")
+                .replace(/[/?#].*$/, "")
+                .trim();
+
+            if (process.env.TWITCH_CLIENT_ID && process.env.TWITCH_ACCESS_TOKEN) {
+                try {
+                const helixUrl = effectiveQuery
+                    ? `https://api.twitch.tv/helix/search/channels?query=${encodeURIComponent(effectiveQuery)}&first=15`
+                    : "https://api.twitch.tv/helix/streams?first=15";
+                const { response } = await fetchWithSafeRedirects(helixUrl, {
+                    headers: {
+                    "Client-ID": process.env.TWITCH_CLIENT_ID,
+                    Authorization: `Bearer ${process.env.TWITCH_ACCESS_TOKEN}`,
+                    Accept: "application/json",
+                    },
+                    timeoutMs: 8000,
+                });
+                if (response.ok) {
+                    const data = await response.json().catch(() => ({}));
+                    const list = Array.isArray(data?.data) ? data.data : [];
+                    for (const entry of list) {
+                    const login = String(entry?.broadcaster_login || entry?.user_login || "").trim();
+                    if (!login) continue;
+                    const rawThumb = String(entry?.thumbnail_url || "")
+                        .replace("{width}", "320")
+                        .replace("{height}", "180");
+                    items.push({
+                        id: String(entry?.id || login),
+                        title: String(entry?.title || entry?.display_name || entry?.user_name || login).slice(0, 120),
+                        author: String(entry?.display_name || entry?.user_name || login).slice(0, 80),
+                        duration: entry?.is_live || entry?.type === "live" ? "LIVE" : "",
+                        category: String(entry?.game_name || category || "").slice(0, 40),
+                        viewers: typeof entry?.viewer_count === "number" ? entry.viewer_count : undefined,
+                        thumbnail: isValidSafeHttpUrl(rawThumb) ? rawThumb : "",
+                        url: `https://www.twitch.tv/${encodeURIComponent(login)}`,
+                    });
+                    }
+                }
+                } catch {}
+            }
+
+            if (items.length === 0) {
+                const twitchCatMap = {
+                "top live": ["shroud", "riotgames", "summit1g", "nasa", "pokimane", "lofi_girl"],
+                "just chatting": ["hasanabi", "pokimane", "nmplol", "ironmouse"],
+                "valorant": ["tenz", "tarik", "valorant", "shroud"],
+                "gta v": ["summit1g", "lord_kebun", "buddha", "fuslie"],
+                "minecraft": ["tubbo", "philza", "purpled", "tommyinnit"],
+                "music": ["monstercat", "lofi_girl", "chilledcow", "insomniac"],
+                };
+                const catKey = category.toLowerCase();
+                const slugs = channelSlug && /^[a-zA-Z0-9_]{2,25}$/.test(channelSlug)
+                ? [channelSlug]
+                : twitchCatMap[catKey] || twitchCatMap["top live"];
+                const cards = await Promise.allSettled(slugs.map((s) => fetchTwitchChannelCard(s)));
+                for (const r of cards) {
+                if (r.status === "fulfilled" && r.value) {
+                    r.value.category = category && !/^top live$/i.test(category) ? category : "Live";
+                    items.push(r.value);
+                }
+                }
+            }
+
+            return res.json({
+                app: rawApp,
+                query: q,
+                items,
+                hint: q ? "" : "Type any Twitch channel name above to load it directly.",
+            });
+            }
+
+            if (rawApp === "archive") {
+            const archiveCatQueries = {
+                "feature films": 'subject:"feature_films"',
+                "sci-fi": 'subject:"sci-fi" OR title:"sci-fi" OR subject:"science fiction"',
+                "cartoons & anime": 'subject:"animation" OR subject:"cartoons" OR subject:"anime"',
+                "comedy": 'subject:"comedy"',
+                "documentaries": 'subject:"documentary"',
+                "concerts": 'subject:"concert" OR collection:"etree"',
+            };
+            const clauses = ["mediatype:movies", "format:MPEG4"];
+            const catClause = archiveCatQueries[category.toLowerCase()];
+            if (q) {
+                const safeQ = q.replace(/["\\]/g, " ").trim();
+                if (safeQ) clauses.push(`(title:("${safeQ}") OR description:("${safeQ}") OR creator:("${safeQ}"))`);
+            } else if (catClause) {
+                clauses.push(`(${catClause})`);
+            } else {
+                clauses.push(`(${archiveCatQueries["feature films"]})`);
+            }
+            const queryStr = clauses.join(" AND ");
+            const sortClause = q ? "downloads desc" : "downloads desc";
+            const apiUrl =
+                `https://archive.org/advancedsearch.php?q=${encodeURIComponent(queryStr)}` +
+                `&fl[]=identifier&fl[]=title&fl[]=creator&fl[]=year&fl[]=runtime` +
+                `&sort[]=${encodeURIComponent(sortClause)}&rows=20&output=json`;
+            const { response } = await fetchWithSafeRedirects(apiUrl, {
+                headers: { "User-Agent": MEDIA_BROWSER_USER_AGENT, Accept: "application/json" },
+                timeoutMs: 10000,
+            });
+            if (!response.ok) {
+                return res.json({ app: rawApp, query: q, items: [], hint: "Internet Archive is temporarily unavailable." });
+            }
+            const data = await response.json().catch(() => ({}));
+            const docs = Array.isArray(data?.response?.docs) ? data.response.docs : [];
+            const items = docs
+                .filter((d) => d?.identifier && /^[a-zA-Z0-9._-]+$/.test(String(d.identifier)))
+                .map((d) => {
+                const id = String(d.identifier);
+                const creator = Array.isArray(d.creator) ? d.creator[0] : d.creator;
+                return {
+                    id,
+                    title: String(d.title || id).trim().slice(0, 120),
+                    author: String(creator || "Internet Archive").trim().slice(0, 80),
+                    duration: String(d.runtime || "").trim().slice(0, 20),
+                    year: d.year ? String(d.year).slice(0, 10) : "",
+                    thumbnail: `https://archive.org/services/img/${encodeURIComponent(id)}`,
+                    url: `https://archive.org/details/${encodeURIComponent(id)}`,
+                };
+                });
+            return res.json({
+                app: rawApp,
+                query: q,
+                items,
+                hint: items.length ? "" : "No Internet Archive movies found for that query.",
+            });
+            }
+
+            if (rawApp === "audius") {
+            let apiUrl;
+            if (q) {
+                apiUrl = `https://api.audius.co/v1/tracks/search?query=${encodeURIComponent(q)}&limit=24`;
+            } else if (category && !/^trending$/i.test(category)) {
+                apiUrl = `https://api.audius.co/v1/tracks/trending?genre=${encodeURIComponent(category)}&limit=24`;
+            } else {
+                apiUrl = "https://api.audius.co/v1/tracks/trending?limit=24";
+            }
+            const { response } = await fetchWithSafeRedirects(apiUrl, {
+                headers: { "User-Agent": MEDIA_BROWSER_USER_AGENT, Accept: "application/json" },
+                timeoutMs: 9000,
+            });
+            if (!response.ok) {
+                return res.json({ app: rawApp, query: q, items: [], hint: "Audius API is temporarily unavailable." });
+            }
+            const data = await response.json().catch(() => ({}));
+            const list = Array.isArray(data?.data) ? data.data : [];
+            const items = list
+                .filter((t) => t?.id && t?.title)
+                .map((t) => {
+                const art = t.artwork?.["480x480"] || t.artwork?.["150x150"] || "";
+                return {
+                    id: String(t.id),
+                    title: String(t.title).trim().slice(0, 120),
+                    author: String(t.user?.name || t.user?.handle || "Audius Artist").trim().slice(0, 80),
+                    genre: String(t.genre || "").trim().slice(0, 40),
+                    duration: formatBrowseDuration(t.duration),
+                    thumbnail: isValidSafeHttpUrl(art) ? art : "",
+                    url: `https://api.audius.co/v1/tracks/${encodeURIComponent(String(t.id))}/stream`,
+                };
+                });
+            return res.json({
+                app: rawApp,
+                query: q,
+                items,
+                hint: items.length ? "" : "No Audius tracks found.",
+            });
+            }
+
+            if (rawApp === "mixcloud") {
+            const mcQuery = effectiveQuery || "lofi";
+            const apiUrl = `https://api.mixcloud.com/search/?q=${encodeURIComponent(mcQuery)}&type=cloudcast&limit=20`;
+            const { response } = await fetchWithSafeRedirects(apiUrl, {
+                headers: { "User-Agent": MEDIA_BROWSER_USER_AGENT, Accept: "application/json" },
+                timeoutMs: 9000,
+            });
+            if (!response.ok) {
+                return res.json({ app: rawApp, query: q, items: [], hint: "Mixcloud API is temporarily unavailable." });
+            }
+            const data = await response.json().catch(() => ({}));
+            const list = Array.isArray(data?.data) ? data.data : [];
+            const items = list
+                .filter((c) => c?.url && isValidSafeHttpUrl(c.url))
+                .map((c) => {
+                const pic = c.pictures?.large || c.pictures?.extra_large || c.pictures?.medium || "";
+                const tags = Array.isArray(c.tags)
+                    ? c.tags.slice(0, 3).map((t) => String(t?.name || "").trim()).filter(Boolean)
+                    : [];
+                return {
+                    id: String(c.key || c.url),
+                    title: String(c.name || "Mixcloud Set").trim().slice(0, 120),
+                    author: String(c.user?.name || c.user?.username || "Mixcloud DJ").trim().slice(0, 80),
+                    duration: formatBrowseDuration(c.audio_length),
+                    tags,
+                    thumbnail: isValidSafeHttpUrl(pic) ? pic : "",
+                    url: String(c.url),
+                };
+                });
+            return res.json({
+                app: rawApp,
+                query: q,
+                items,
+                hint: items.length ? "" : "No Mixcloud mixes found.",
+            });
+            }
+
+            if (rawApp === "drive") {
+            return res.json({
+                app: rawApp,
+                query: q,
+                items: [],
+                hint: "Paste a shared Google Drive video link or file ID above (set sharing to 'Anyone with the link').",
+            });
+            }
+
+            return res.json({ app: rawApp, query: q, items: [], hint: "" });
+        } catch (err) {
+            console.error("GET /api/apps/browse error:", err.message);
+            return res.json({
+            app: rawApp,
+            query: q,
+            items: [],
+            hint: "Could not load browse results right now.",
+            });
         }
         });
 

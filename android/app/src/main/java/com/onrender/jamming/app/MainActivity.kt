@@ -10,12 +10,14 @@ import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.Message
+import android.util.Log
 import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
+import android.webkit.WebResourceResponse
 import android.webkit.WebSettings
 import android.webkit.WebView
 import android.webkit.WebViewClient
@@ -61,12 +63,14 @@ class MainActivity : AppCompatActivity() {
 
     private val mainHandler = Handler(Looper.getMainLooper())
     private val jammingOrigin: String by lazy { normalizeOrigin(Uri.parse(JAMMING_URL)) }
+    private val jammingHost: String by lazy { Uri.parse(JAMMING_URL).host?.lowercase().orEmpty() }
     private val videoHookCode: String by lazy { loadVideoHookFromAssets() }
 
     private var useModernWebMessageBridge = false
     private var mainFrameReplyProxy: JavaScriptReplyProxy? = null
     private val subframes = LinkedHashMap<String, SubframeEntry>()
     private var activeFrameId: String? = null
+    private var isolationEnabled = true
 
     private var pingSeq = 0L
     private var pendingPingRunnable: Runnable? = null
@@ -106,6 +110,7 @@ class MainActivity : AppCompatActivity() {
         }
 
         WebView.setWebContentsDebuggingEnabled(true)
+        AdBlocker.init(this)
 
         configureWebView()
         installNativeSyncBridge()
@@ -129,6 +134,8 @@ class MainActivity : AppCompatActivity() {
     @SuppressLint("SetJavaScriptEnabled")
     private fun configureWebView() {
         webView.setBackgroundColor(Color.parseColor("#10162F"))
+        // Clear stale cached ad scripts without touching cookies or localStorage
+        webView.clearCache(true)
 
         webView.settings.apply {
             javaScriptEnabled = true
@@ -150,6 +157,23 @@ class MainActivity : AppCompatActivity() {
         }
 
         webView.webViewClient = object : WebViewClient() {
+            override fun shouldInterceptRequest(
+                view: WebView?,
+                request: WebResourceRequest?
+            ): WebResourceResponse? {
+                val uri = request?.url
+                if (uri != null) {
+                    val host = uri.host?.lowercase().orEmpty()
+                    if (host.isNotEmpty() && host != jammingHost && host != "jamming-lsy7.onrender.com") {
+                        Log.d("JammingNet", "HOST: $host | URL: $uri")
+                    }
+                    if (AdBlocker.shouldBlock(uri, jammingHost)) {
+                        return AdBlocker.emptyResponse()
+                    }
+                }
+                return super.shouldInterceptRequest(view, request)
+            }
+
             override fun shouldOverrideUrlLoading(
                 view: WebView,
                 request: WebResourceRequest
@@ -169,19 +193,29 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
 
+                    if (AdBlocker.shouldBlock(uri, jammingHost)) {
+                        return true
+                    }
+
                     // Keep the user inside Jamming; block external ad redirects
                     return normalizeOrigin(uri) != jammingOrigin
                 }
 
                 // Allow normal web iframe navigations (e.g. hdplay4u.tv, playdrive.vip)
-                // Block intent://, market://, and custom app-redirect ad schemes
+                // Block known ad/popunder hosts and custom app-redirect schemes
+                if (AdBlocker.shouldBlock(uri, jammingHost)) {
+                    return true
+                }
                 return scheme != "http" && scheme != "https" && scheme != "about" && scheme != "blob" && scheme != "data"
             }
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
-                if (url != null && normalizeOrigin(Uri.parse(url)) == jammingOrigin) {
+                val origin = url?.let { normalizeOrigin(Uri.parse(it)) }.orEmpty()
+                if (origin == jammingOrigin) {
                     CookieManager.getInstance().flush()
+                } else if (url != null) {
+                    view.evaluateJavascript(buildSubframeAdBlockScript(), null)
                 }
                 if (!useModernWebMessageBridge && url != null) {
                     // Fallback injection for older WebViews lacking DOCUMENT_START_SCRIPT
@@ -285,6 +319,13 @@ class MainActivity : AppCompatActivity() {
                 val frameId = msg.optString("frameId", "").take(64)
                 if (frameId.isEmpty()) return
                 trackSubframe(frameId, replyProxy)
+                if (!isolationEnabled) {
+                    val isolateMsg = JSONObject().apply {
+                        put("type", "JAMMING_SET_ISOLATION")
+                        put("isolated", false)
+                    }.toString()
+                    safePostToProxy(replyProxy, isolateMsg)
+                }
             }
 
             "reset-target" -> {
@@ -292,6 +333,13 @@ class MainActivity : AppCompatActivity() {
                 cancelPendingPing()
                 cancelPendingSyncFallback()
                 activeFrameId = null
+            }
+
+            "set-isolation" -> {
+                if (!originMatchesJamming) return
+                val isolated = msg.optBoolean("isolated", true)
+                isolationEnabled = isolated
+                broadcastIsolationState(isolated)
             }
 
             "sync-command" -> {
@@ -479,6 +527,23 @@ class MainActivity : AppCompatActivity() {
 
         for ((id, entry) in subframes) {
             if (id == excludeFrameId) continue
+            if (!safePostToProxy(entry.replyProxy, payload)) {
+                deadIds.add(id)
+            }
+        }
+        for (dead in deadIds) {
+            subframes.remove(dead)
+            if (activeFrameId == dead) activeFrameId = null
+        }
+    }
+
+    private fun broadcastIsolationState(isolated: Boolean) {
+        val payload = JSONObject().apply {
+            put("type", "JAMMING_SET_ISOLATION")
+            put("isolated", isolated)
+        }.toString()
+        val deadIds = mutableListOf<String>()
+        for ((id, entry) in subframes) {
             if (!safePostToProxy(entry.replyProxy, payload)) {
                 deadIds.add(id)
             }
@@ -741,6 +806,14 @@ class MainActivity : AppCompatActivity() {
           __bus.postMessage(JSON.stringify({ kind: "reset-target" }));
         } catch (_) {}
       },
+      setIsolation: (isolated) => {
+        try {
+          __bus.postMessage(JSON.stringify({
+            kind: "set-isolation",
+            isolated: Boolean(isolated)
+          }));
+        } catch (_) {}
+      },
       onVideoEvent: (callback) => {
         if (typeof callback !== "function") return () => {};
         __videoListeners.add(callback);
@@ -833,6 +906,7 @@ class MainActivity : AppCompatActivity() {
         }
       }
     };
+    ${buildSubframeAdBlockScript()}
     $hookCode
   };
 
@@ -884,6 +958,14 @@ class MainActivity : AppCompatActivity() {
             __host.postMessage(JSON.stringify({ kind: "reset-target" }));
           } catch (_) {}
         },
+        setIsolation: (isolated) => {
+          try {
+            __host.postMessage(JSON.stringify({
+              kind: "set-isolation",
+              isolated: Boolean(isolated)
+            }));
+          } catch (_) {}
+        },
         onVideoEvent: (callback) => {
           if (typeof callback !== "function") return () => {};
           __videoListeners.add(callback);
@@ -927,7 +1009,155 @@ class MainActivity : AppCompatActivity() {
       }
     }
   };
+  ${buildSubframeAdBlockScript()}
   $hookCode
+})();
+        """.trimIndent()
+    }
+
+    private fun buildSubframeAdBlockScript(): String {
+        return """
+(() => {
+  const __skipHosts = /(?:^|\.)(?:youtube\.com|youtube-nocookie\.com|vimeo\.com|soundcloud\.com|spotify\.com)$/i;
+  try {
+    if (__skipHosts.test(window.location.hostname || "")) return;
+  } catch (_) {}
+
+  if (window.__jammingAdCleanupInstalled) return;
+  window.__jammingAdCleanupInstalled = true;
+
+  try {
+    Object.defineProperty(window, "open", {
+      value: () => null,
+      configurable: true,
+      writable: true
+    });
+  } catch (_) {
+    try { window.open = () => null; } catch (__) {}
+  }
+
+  try {
+    Object.defineProperty(window, "Notification", {
+      value: undefined,
+      configurable: true,
+      writable: true
+    });
+  } catch (_) {
+    try { window.Notification = undefined; } catch (__) {}
+  }
+
+  const AD_STYLE_ID = "jamming-ad-cleanup-style";
+  const PLAYER_PROTECT_RE = /(?:jw-|vjs-|plyr|dplayer|artplayer|shaka|control|subtitle|caption|quality|timeline|seek|volume)/i;
+  const PUSH_TEXT_RE = /(?:today'?s\s+highlights|learn\s+more|breaking\s+news|allow\s+notifications|tap\s+allow|watch\s+now|open\s+now|claim\s+now)/i;
+
+  const injectAdStyle = () => {
+    if (document.getElementById(AD_STYLE_ID)) return;
+    const root = document.head || document.documentElement;
+    if (!root) return;
+    const style = document.createElement("style");
+    style.id = AD_STYLE_ID;
+    style.textContent = `
+      [id*="ad-"]:not([data-jamming-isolated="true"]):not(:has(video)):not(:has(iframe[allowfullscreen])):not([class*="jw-"]):not([class*="vjs-"]):not([class*="plyr"]):not([class*="dplayer"]):not([class*="artplayer"]):not([class*="shaka"]),
+      [id^="ad_"]:not([data-jamming-isolated="true"]):not(:has(video)):not(:has(iframe[allowfullscreen])),
+      [class*="banner-ad"]:not([data-jamming-isolated="true"]):not(:has(video)):not(:has(iframe[allowfullscreen])),
+      [class*="ad-banner"]:not([data-jamming-isolated="true"]):not(:has(video)):not(:has(iframe[allowfullscreen])),
+      [class*="ad-overlay"]:not([data-jamming-isolated="true"]):not(:has(video)):not(:has(iframe[allowfullscreen])),
+      [class*="popunder"]:not([data-jamming-isolated="true"]):not(:has(video)),
+      [class*="inpage"]:not([data-jamming-isolated="true"]):not(:has(video)):not(:has(iframe[allowfullscreen])),
+      [class*="push-notification"]:not([data-jamming-isolated="true"]):not(:has(video)),
+      [class*="popup"]:not([data-jamming-isolated="true"]):not(:has(video)):not(:has(iframe[allowfullscreen])):not([class*="jw-"]):not([class*="vjs-"]):not([class*="plyr"]):not([class*="dplayer"]):not([class*="artplayer"]):not([class*="shaka"]):not([class*="control"]):not([class*="subtitle"]):not([class*="caption"]):not([class*="quality"]):not([role="menu"]) {
+        display: none !important;
+        visibility: hidden !important;
+        pointer-events: none !important;
+      }
+    `;
+    root.appendChild(style);
+  };
+
+  const isExternalLink = (el) => {
+    const anchors = el.tagName === "A" ? [el] : Array.from(el.querySelectorAll ? el.querySelectorAll("a[href]") : []);
+    const pageHost = (window.location.hostname || "").toLowerCase();
+    for (const a of anchors) {
+      const rawHref = (a.getAttribute("href") || "").trim();
+      if (!rawHref || rawHref.startsWith("#") || rawHref.startsWith("javascript:")) continue;
+      try {
+        const parsed = new URL(rawHref, window.location.href);
+        if ((parsed.protocol === "http:" || parsed.protocol === "https:") && parsed.hostname.toLowerCase() !== pageHost) {
+          return true;
+        }
+      } catch (_) {}
+    }
+    return false;
+  };
+
+  const isProtectedPlayerNode = (el) => {
+    if (!el) return true;
+    if (el.getAttribute("data-jamming-isolated") === "true") return true;
+    if (el.getAttribute("role") === "menu") return true;
+    const meta = (el.id || "") + " " + (typeof el.className === "string" ? el.className : "");
+    if (PLAYER_PROTECT_RE.test(meta)) return true;
+    if (el.querySelector && el.querySelector("video, iframe[allowfullscreen]")) return true;
+    return false;
+  };
+
+  const removeInPagePushOverlays = () => {
+    try {
+      const vw = window.innerWidth || 0;
+      const vh = window.innerHeight || 0;
+      if (vw < 150 || vh < 100) return;
+      document.querySelectorAll("div, a, section, aside").forEach((el) => {
+        if (!el.isConnected || isProtectedPlayerNode(el)) return;
+        const st = window.getComputedStyle(el);
+        const pos = st.position;
+        if (pos !== "fixed" && pos !== "sticky" && pos !== "absolute") return;
+        const z = parseInt(st.zIndex, 10);
+        if (!Number.isFinite(z) || z < 9999) return;
+
+        // 1. Transparent full-viewport click-hijack overlays
+        const rect = el.getBoundingClientRect();
+        const text = (el.textContent || "").trim();
+        if (
+          !el.querySelector("video, iframe, button, input") &&
+          rect.width >= vw * 0.75 &&
+          rect.height >= vh * 0.75
+        ) {
+          const bg = st.backgroundColor || "";
+          const isTransparent = st.opacity === "0" || bg === "transparent" || bg === "rgba(0, 0, 0, 0)";
+          if (isTransparent && !text) {
+            el.remove();
+            return;
+          }
+        }
+
+        // 2. Fixed/sticky high-z-index In-Page Push cards with external links or push CTA buttons
+        if ((pos === "fixed" || pos === "sticky") && !el.querySelector("video, iframe")) {
+          const hasExt = isExternalLink(el);
+          const hasPushBtn = Boolean(el.querySelector("button, [role='button']")) && PUSH_TEXT_RE.test(text);
+          const hasPushText = hasExt && PUSH_TEXT_RE.test(text);
+          if (hasExt || hasPushBtn || hasPushText) {
+            el.remove();
+          }
+        }
+      });
+    } catch (_) {}
+  };
+
+  injectAdStyle();
+  removeInPagePushOverlays();
+
+  let timer = null;
+  if (document.documentElement) {
+    try {
+      new MutationObserver(() => {
+        if (timer) return;
+        timer = setTimeout(() => {
+          timer = null;
+          injectAdStyle();
+          removeInPagePushOverlays();
+        }, 250);
+      }).observe(document.documentElement, { childList: true, subtree: true });
+    } catch (_) {}
+  }
 })();
         """.trimIndent()
     }
@@ -957,6 +1187,21 @@ class MainActivity : AppCompatActivity() {
                         if (currentOrigin == jammingOrigin) {
                             activeFrameId = null
                         }
+                    }
+
+                    "set-isolation" -> {
+                        if (currentOrigin != jammingOrigin) return@post
+                        val isolated = msg.optBoolean("isolated", true)
+                        isolationEnabled = isolated
+                        val cmd = JSONObject().apply {
+                            put("type", "JAMMING_SET_ISOLATION")
+                            put("isolated", isolated)
+                        }
+                        val quoted = JSONObject.quote(cmd.toString())
+                        webView.evaluateJavascript(
+                            "if (window.__jammingReceiveLegacyCommand) { window.__jammingReceiveLegacyCommand($quoted); }",
+                            null
+                        )
                     }
 
                     "sync-command" -> {

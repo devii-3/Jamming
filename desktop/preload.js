@@ -44,6 +44,9 @@ if (process.isMainFrame && ipcRenderer.sendSync("jamming:is-allowed-origin") ===
     resetSyncTarget: () => {
       ipcRenderer.send("jamming:reset-sync-target");
     },
+    setIsolation: (isolated) => {
+      ipcRenderer.send("jamming:set-isolation", Boolean(isolated));
+    },
     onVideoEvent: (callback) => {
       if (typeof callback !== "function") return () => {};
       videoEventListeners.add(callback);

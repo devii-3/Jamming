@@ -191,38 +191,50 @@
       </nav>
     </nav>
 
-    <!-- Join Room Keypad Modal -->
+    <!-- Join Room Active Rooms Discovery Modal -->
     <div class="join-modal-overlay" id="join-modal">
-      <div class="join-modal-box">
-        <div class="join-modal-header">
-          <h3>Enter Room Code</h3>
-          <button class="close-join-btn" id="close-join-btn">&times;</button>
+      <div class="join-modal-box join-rooms-modal-box" role="dialog" aria-modal="true" aria-labelledby="join-modal-title">
+        <div class="join-modal-header join-rooms-header">
+          <h3 id="join-modal-title">Join a Room</h3>
+          <div class="join-rooms-header-actions">
+            <button type="button" class="join-rooms-refresh-btn" id="join-rooms-refresh-btn" title="Refresh active rooms" aria-label="Refresh active rooms">
+              <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
+                <polyline points="21 3 21 9 15 9"></polyline>
+              </svg>
+            </button>
+            <button type="button" class="close-join-btn" id="close-join-btn" aria-label="Close">&times;</button>
+          </div>
         </div>
-        <input
-          type="text"
-          class="code-display"
-          id="room-code-display"
-          inputmode="numeric"
-          placeholder="------"
-          autocomplete="off"
-          aria-label="Room Code"
-        />
-        <p id="join-error-msg" style="color:#ff6b6b;font-size:12px;text-align:center;min-height:16px;margin:0 0 8px 0;"></p>
-        <div class="keypad-grid">
-          <button class="num-btn" data-num="1">1</button>
-          <button class="num-btn" data-num="2">2</button>
-          <button class="num-btn" data-num="3">3</button>
-          <button class="num-btn" data-num="4">4</button>
-          <button class="num-btn" data-num="5">5</button>
-          <button class="num-btn" data-num="6">6</button>
-          <button class="num-btn" data-num="7">7</button>
-          <button class="num-btn" data-num="8">8</button>
-          <button class="num-btn" data-num="9">9</button>
-          <button class="action-btn" id="clear-code-btn">C</button>
-          <button class="num-btn" data-num="0">0</button>
-          <button class="action-btn" id="backspace-btn">&#9003;</button>
+
+        <div class="join-rooms-search-wrap">
+          <svg class="join-rooms-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <circle cx="11" cy="11" r="7"></circle>
+            <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+          </svg>
+          <input
+            type="text"
+            class="join-rooms-search-input"
+            id="join-room-search-input"
+            maxlength="60"
+            placeholder="Search room by name or code..."
+            autocomplete="off"
+            aria-label="Search room by name or code"
+          />
+          <button type="button" class="join-rooms-search-clear-btn" id="join-room-search-clear-btn" aria-label="Clear search" hidden>&times;</button>
         </div>
-        <button class="join-submit-btn" id="join-submit-btn">Join Room</button>
+
+        <p id="join-error-msg" class="join-rooms-error-msg"></p>
+
+        <div class="join-rooms-section-row">
+          <span class="modal-section-label">Active Rooms</span>
+          <span class="join-rooms-count-pill" id="join-rooms-count">0</span>
+        </div>
+
+        <div class="join-rooms-grid-scroll">
+          <div class="join-rooms-grid" id="join-rooms-grid" role="list"></div>
+          <div class="join-rooms-empty" id="join-rooms-empty" hidden>No active rooms right now. Create a room or try another search.</div>
+        </div>
       </div>
     </div>
 
@@ -231,7 +243,7 @@
       <div class="join-modal-box create-room-modal-box">
         <div class="join-modal-header">
           <h3>Create a Room</h3>
-          <button class="close-join-btn" id="close-create-btn">&times;</button>
+          <button type="button" class="close-join-btn" id="close-create-btn">&times;</button>
         </div>
 
         <div id="existing-rooms-wrapper" style="display:none;">
@@ -252,6 +264,19 @@
             <span>Saved to your account</span>
           </button>
         </div>
+
+        <div class="create-room-name-wrap">
+          <label class="modal-section-label" for="create-room-name-input">Room Name</label>
+          <input
+            type="text"
+            id="create-room-name-input"
+            class="auth-input create-room-name-input"
+            maxlength="60"
+            placeholder="Room name..."
+            autocomplete="off"
+          />
+        </div>
+        <button type="button" class="join-submit-btn create-room-submit-btn" id="create-room-submit-btn">Create Room</button>
       </div>
     </div>
 
@@ -282,9 +307,12 @@
           </div>
         </div>
 
-        <button type="button" class="local-file-nav-btn" id="nav-local-file-btn" title="Open local video file" aria-label="Open local video file">
+        <button type="button" class="local-file-nav-btn apps-nav-btn" id="nav-apps-btn" title="Apps" aria-label="Apps" aria-expanded="false" aria-controls="room-apps-modal">
           <svg viewBox="0 0 24 24" width="15" height="15" fill="currentColor" aria-hidden="true">
-            <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
+            <rect x="3" y="3" width="7.5" height="7.5" rx="1.7"/>
+            <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.7"/>
+            <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.7"/>
+            <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.7"/>
           </svg>
         </button>
 
@@ -353,13 +381,16 @@
             aria-label="Room actions"
             hidden
           >
-            <button type="button" class="room-mob-menu-item" id="room-mob-local-file-btn" role="menuitem">
+            <button type="button" class="room-mob-menu-item" id="room-mob-apps-btn" role="menuitem">
               <span class="room-mob-menu-icon" aria-hidden="true">
                 <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor">
-                  <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
+                  <rect x="3" y="3" width="7.5" height="7.5" rx="1.7"/>
+                  <rect x="13.5" y="3" width="7.5" height="7.5" rx="1.7"/>
+                  <rect x="3" y="13.5" width="7.5" height="7.5" rx="1.7"/>
+                  <rect x="13.5" y="13.5" width="7.5" height="7.5" rx="1.7"/>
                 </svg>
               </span>
-              <span class="room-mob-menu-label">Open Local File</span>
+              <span class="room-mob-menu-label">Apps</span>
             </button>
 
             <button type="button" class="room-mob-menu-item" id="room-mob-room-code-btn" role="menuitem">
@@ -425,6 +456,9 @@
       </div>
     </nav>
 
+    <!-- Host Floating Join Request Approval Stack -->
+    <div id="room-join-requests-stack" class="room-join-requests-stack" aria-live="polite" hidden></div>
+
     <nav class="box-template">
       <!-- Left: Watch Party Player -->
       <div class="movie-section">
@@ -449,15 +483,18 @@
             <span id="player-time-display">00:00 / 00:00</span>
           </div>
 
-          <input
-            type="range"
-            id="player-timeline"
-            class="timeline-slider"
-            min="0"
-            max="100"
-            step="0.1"
-            value="0"
-          />
+          <div class="timeline-wrap">
+            <input
+              type="range"
+              id="player-timeline"
+              class="timeline-slider"
+              min="0"
+              max="0"
+              step="0.1"
+              value="0"
+              aria-label="Seek timeline"
+            />
+          </div>
 
           <div class="mode-controls-group">
             <span id="synced-tab-status-badge" class="synced-tab-status-badge" hidden aria-live="polite" title="External tab synced via Jamming Sync">
@@ -468,6 +505,9 @@
               <svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor" aria-hidden="true">
                 <path d="M12 4V1L8 5l4 4V6c3.31 0 6 2.69 6 6 0 1.01-.25 1.97-.7 2.8l1.46 1.46A7.93 7.93 0 0 0 20 12c0-4.42-3.58-8-8-8zm0 14c-3.31 0-6-2.69-6-6 0-1.01.25-1.97.7-2.8L5.24 7.74A7.93 7.93 0 0 0 4 12c0 4.42 3.58 8 8 8v3l4-4-4-4v3z" />
               </svg>
+            </button>
+            <button type="button" class="mode mode-toggle-btn" id="toggle-isolate-btn" title="Unhide full webpage" aria-pressed="true" hidden>
+              Full Page
             </button>
             <button type="button" class="mode mode-toggle-btn" id="toggle-sync-bar-btn" title="Hide Sync Bar">
               Hide
@@ -487,6 +527,29 @@
 
       <!-- Right: 2-Person Live Chat Box -->
       <nav class="chat-box" id="room-chat-box">
+        <button
+          type="button"
+          class="room-queue-toggle-btn"
+          id="room-queue-toggle-btn"
+          title="Queue"
+          aria-label="Show Queue"
+          aria-expanded="false"
+          aria-controls="room-queue-panel"
+        >
+          <svg class="room-queue-icon-list" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <line x1="8" y1="6" x2="21" y2="6"></line>
+            <line x1="8" y1="12" x2="21" y2="12"></line>
+            <line x1="8" y1="18" x2="21" y2="18"></line>
+            <circle cx="4" cy="6" r="1.1" fill="currentColor" stroke="none"></circle>
+            <circle cx="4" cy="12" r="1.1" fill="currentColor" stroke="none"></circle>
+            <circle cx="4" cy="18" r="1.1" fill="currentColor" stroke="none"></circle>
+          </svg>
+          <svg class="room-queue-icon-chat" viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.1" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+          </svg>
+          <span class="room-queue-count" id="room-queue-count" hidden>0</span>
+        </button>
+
         <div class="chat-top-blur" id="chat-top-blur" aria-hidden="true">
           <div class="chat-top-blur-step chat-top-blur-step-1"></div>
           <div class="chat-top-blur-step chat-top-blur-step-2"></div>
@@ -589,6 +652,24 @@
           <button type="button" id="gif-toggle-btn" class="chat-icon-btn gif-pill-btn" title="Send GIF">GIF</button>
           <!-- <button type="submit" class="send-btn" title="Send">&#10148;</button>   -->
         </form>
+
+        <!-- Room Queue Panel (toggled via single overlaid #room-queue-toggle-btn) -->
+        <div class="room-queue-panel" id="room-queue-panel" role="region" aria-label="Up Next Queue" hidden>
+          <div class="room-queue-header">
+            <div class="room-queue-title-wrap">
+              <span class="room-queue-title">Up Next</span>
+              <span class="room-queue-total" id="room-queue-total">0</span>
+            </div>
+            <div class="room-queue-header-actions">
+              <button type="button" class="room-queue-hdr-btn room-queue-clear-btn" id="room-queue-clear-btn" title="Clear queue" hidden>Clear</button>
+            </div>
+          </div>
+
+          <div class="room-queue-list" id="room-queue-list"></div>
+          <div class="room-queue-empty" id="room-queue-empty">
+            Nothing queued yet. Open Apps to add videos &amp; tracks.
+          </div>
+        </div>
       </nav>
 
       <!-- Floating Restore Pill for Hidden Video Bubbles (Cinema Fullscreen Mode) -->
@@ -679,6 +760,123 @@
         <form id="room-social-composer-form" class="room-social-composer-form">
           <input type="text" id="room-social-message-input" class="room-social-message-input" placeholder="Message" autocomplete="off" />
         </form>
+      </div>
+    </div>
+
+    <!-- Crystal-Glass Apps Picker Modal (strictly inside #section-2 active room) -->
+    <div id="room-apps-modal" class="room-apps-modal-overlay" role="dialog" aria-modal="true" aria-labelledby="room-apps-title" hidden>
+      <div class="room-apps-modal-card">
+        <div class="room-apps-header">
+          <div class="room-apps-header-left">
+            <h3 id="room-apps-title" class="room-apps-title">Apps</h3>
+          </div>
+          <button type="button" id="room-apps-close-btn" class="room-apps-close-btn" title="Close" aria-label="Close Apps">&times;</button>
+        </div>
+
+        <div id="room-apps-grid-view" class="room-apps-grid-view">
+          <div id="room-apps-grid" class="room-apps-grid" role="list">
+            <button type="button" class="room-app-tile" data-app-id="youtube" title="YouTube" aria-label="YouTube" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="30" height="30">
+                  <path fill="#FF0000" d="M23.5 6.2a3.02 3.02 0 0 0-2.12-2.14C19.5 3.55 12 3.55 12 3.55s-7.5 0-9.38.51A3.02 3.02 0 0 0 .5 6.2 31.6 31.6 0 0 0 0 12a31.6 31.6 0 0 0 .5 5.8 3.02 3.02 0 0 0 2.12 2.14c1.88.51 9.38.51 9.38.51s7.5 0 9.38-.51a3.02 3.02 0 0 0 2.12-2.14A31.6 31.6 0 0 0 24 12a31.6 31.6 0 0 0-.5-5.8z"/>
+                  <path fill="#FFFFFF" d="M9.6 15.57V8.43L15.82 12 9.6 15.57z"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">YouTube</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="soundcloud" title="SoundCloud" aria-label="SoundCloud" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="30" height="30">
+                  <path fill="#FF5500" d="M18.4 10.6a4.1 4.1 0 0 0-1.15.16 5.45 5.45 0 0 0-5.4-4.66c-.56 0-1.1.09-1.61.25-.2.06-.24.13-.24.27v10.62c0 .15.12.27.27.27h8.13a3.46 3.46 0 0 0 0-6.91zM8.55 7.45a.55.55 0 0 0-.55.55v8.96a.55.55 0 0 0 1.1 0V8a.55.55 0 0 0-.55-.55zm-2.1 1.45a.55.55 0 0 0-.55.55v7.51a.55.55 0 0 0 1.1 0V9.45a.55.55 0 0 0-.55-.55zm-2.1 1.65a.55.55 0 0 0-.55.55v5.86a.55.55 0 0 0 1.1 0V11.1a.55.55 0 0 0-.55-.55zm-2.1 1.35a.55.55 0 0 0-.55.55v4a.55.55 0 0 0 1.1 0v-4a.55.55 0 0 0-.55-.55z"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">SoundCloud</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="vimeo" title="Vimeo" aria-label="Vimeo" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                  <path fill="#1AB7EA" d="M22.875 9.222c-.097 2.137-1.588 5.06-4.474 8.77-2.98 3.876-5.505 5.814-7.571 5.814-1.279 0-2.36-1.18-3.246-3.541l-1.77-6.494c-.655-2.361-1.359-3.542-2.112-3.542-.164 0-.738.344-1.722 1.033L1 9.93c1.082-.951 2.148-1.902 3.197-2.853 1.442-1.246 2.525-1.902 3.246-1.968 1.705-.164 2.754 1.001 3.148 3.492.426 2.689.721 4.361.885 5.017.492 2.23 1.033 3.344 1.623 3.344.459 0 1.148-.721 2.066-2.164.918-1.443 1.41-2.541 1.475-3.295.131-1.246-.36-1.869-1.475-1.869-.525 0-1.066.115-1.623.344 1.082-3.541 3.148-5.263 6.198-5.165 2.262.066 3.328 1.541 3.195 4.429z"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">Vimeo</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="dailymotion" title="Dailymotion" aria-label="Dailymotion" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                  <rect x="2" y="2" width="20" height="20" rx="5" fill="#0066DC"/>
+                  <path fill="#FFFFFF" d="M13.92 6v4.12c-.57-.58-1.36-.88-2.31-.88-2.22 0-3.83 1.77-3.83 4.24 0 2.48 1.56 4.28 3.84 4.28.98 0 1.78-.34 2.38-1.01v.83h2.39V6h-2.47zm-1.8 9.6c-1.15 0-1.92-.85-1.92-2.12s.77-2.11 1.92-2.11c1.13 0 1.88.85 1.88 2.11s-.75 2.12-1.88 2.12z"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">Dailymotion</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="twitch" title="Twitch" aria-label="Twitch" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                  <path fill="#9146FF" d="M4.285 2 2 5.429V20h5.143v2.571L10.571 20h3.429L22 12V2H4.285z"/>
+                  <path fill="#FFFFFF" d="M6.571 4.286H19.714v6.857l-3.428 3.428h-4.572l-2.857 2.858v-2.858H6.571V4.286z"/>
+                  <path fill="#9146FF" d="M15.714 7.143h2v4.857h-2V7.143zm-4.571 0h2v4.857h-2V7.143z"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">Twitch</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="drive" title="Google Drive" aria-label="Google Drive" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                  <path fill="#0066DA" d="M4.2 18.6l1.7 2.9c.35.6.85 1.05 1.45 1.35l2.75-4.75H4.2c-.02.17.02.34 0 .5z"/>
+                  <path fill="#00AC47" d="M12 6.8L8.95 1.55c-.6.35-1.1.85-1.45 1.45L1.2 13.9c-.35.6-.55 1.28-.55 1.98h5.5L12 6.8z"/>
+                  <path fill="#EA4335" d="M16.65 22.85c.6-.3 1.1-.75 1.45-1.35l4.7-8.1c.35-.6.55-1.28.55-1.98h-5.5l-1.2 2.08v9.35z"/>
+                  <path fill="#00832D" d="M12 6.8l3.05-5.25C14.45 1.2 13.75 1 13.02 1h-2.05c-.73 0-1.43.2-2.02.55L12 6.8z"/>
+                  <path fill="#2684FC" d="M17.85 15.88H6.15L3.4 20.63c.55.33 1.2.52 1.88.52h13.44c.68 0 1.33-.19 1.88-.52l-2.75-4.75z"/>
+                  <path fill="#FFBA00" d="M19.8 11.42L16.75 6.1c-.35-.6-.85-1.1-1.45-1.45L12 6.8l5.85 9.08h5.5c0-.7-.2-1.38-.55-1.98l-3-2.48z"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">Drive</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="archive" title="Internet Archive" aria-label="Internet Archive" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="#FFFFFF">
+                  <path d="M12 2 2 6.2V8h20V6.2L12 2zM4 9.5v8.5h2.5V9.5H4zm5 0v8.5h2.5V9.5H9zm4.5 0v8.5H16V9.5h-2.5zm4.5 0v8.5H20V9.5h-2zM2 19.5V22h20v-2.5H2z"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">Archive</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="audius" title="Audius" aria-label="Audius" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                  <path fill="#CC0FE0" d="M12 2.5a1.5 1.5 0 0 0-1.3.76L2.8 17.08A1.5 1.5 0 0 0 4.1 19.3h3.05a1.5 1.5 0 0 0 1.3-.75L12 12.25l3.55 6.3a1.5 1.5 0 0 0 1.3.75h3.05a1.5 1.5 0 0 0 1.3-2.22L13.3 3.26A1.5 1.5 0 0 0 12 2.5z"/>
+                  <polygon fill="#FFFFFF" points="12,13.6 15.1,19.3 8.9,19.3"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">Audius</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="mixcloud" title="Mixcloud" aria-label="Mixcloud" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28">
+                  <path fill="#5000FF" d="M6.4 17.5h11a3.6 3.6 0 0 0 .5-7.16A5.2 5.2 0 0 0 7.75 9.1a3.7 3.7 0 0 0-1.35 8.4z"/>
+                  <path fill="none" stroke="#FFFFFF" stroke-width="1.8" stroke-linecap="round" d="M9.6 11.4 12 13.8m0-2.4-2.4 2.4M13.6 11.4l2.4 2.4m0-2.4-2.4 2.4"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">Mixcloud</span>
+            </button>
+
+            <button type="button" class="room-app-tile" data-app-id="local" id="room-app-local-card" title="Local File" aria-label="Local File" role="listitem">
+              <span class="room-app-tile-icon" aria-hidden="true">
+                <svg viewBox="0 0 24 24" width="28" height="28" fill="#FFFFFF">
+                  <path d="M10 4H4c-1.1 0-1.99.9-1.99 2L2 18c0 1.1.9 2 2 2h16c1.1 0 2-.9 2-2V8c0-1.1-.9-2-2-2h-8l-2-2z"/>
+                </svg>
+              </span>
+              <span class="room-app-tile-label">Local File</span>
+            </button>
+          </div>
+        </div>
       </div>
     </div>
   </div>

@@ -29,6 +29,7 @@ const VALID_SYNC_COMMANDS = new Set(["play", "pause", "seek"]);
 let mainWindow = null;
 let cachedVideoHookCode = null;
 let activeTargetToken = null;
+let isolationEnabled = true;
 let headerStripperInstalled = false;
 let eventQueue = Promise.resolve();
 
@@ -248,6 +249,9 @@ async function injectVideoHookIntoFrame(frame) {
   const script = buildInjectedScript(hookCode, token, APP_CONFIG.origin, dispatchKey);
   try {
     await frame.executeJavaScript(script, false);
+    if (!isolationEnabled) {
+      await sendToFrame(entry, { type: "JAMMING_SET_ISOLATION", isolated: false });
+    }
   } catch {
     if (tokenByFrameKey.get(frameKey) === token) {
       unregisterFrameByKey(frameKey);
@@ -343,6 +347,18 @@ function registerIpcHandlers() {
     if (!isMainFrameOriginAllowed(event)) return;
     enqueueSyncTask(async () => {
       activeTargetToken = null;
+    });
+  });
+
+  ipcMain.on("jamming:set-isolation", (event, rawIsolated) => {
+    if (!isMainFrameOriginAllowed(event)) return;
+    isolationEnabled = rawIsolated !== false;
+    const msg = { type: "JAMMING_SET_ISOLATION", isolated: isolationEnabled };
+    enqueueSyncTask(async () => {
+      pruneDeadFrames();
+      for (const entry of frameRegistry.values()) {
+        await sendToFrame(entry, msg);
+      }
     });
   });
 

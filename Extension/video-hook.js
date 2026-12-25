@@ -171,14 +171,326 @@
 
   function scanVideos(root = document) {
     collectAllVideos(root).forEach(attachToVideo);
+    scheduleIsolationUpdate();
+  }
+
+  // =========================================================================
+  // EDGE-TO-EDGE VIDEO / PLAYER IFRAME ISOLATION (Embedded frames only)
+  // =========================================================================
+  const ISOLATE_STYLE_ID = "jamming-isolate-style";
+  const ISOLATED_ATTR = "data-jamming-isolated";
+  const ISOLATED_ANCESTOR_ATTR = "data-jamming-isolated-ancestor";
+  const SKIP_ISOLATION_HOST_RE =
+    /(?:^|\.)(?:youtube\.com|youtube-nocookie\.com|vimeo\.com|soundcloud\.com|spotify\.com)$/i;
+  const IGNORED_IFRAME_SRC_RE =
+    /(?:googletagmanager|googlesyndication|doubleclick|recaptcha|hcaptcha|challenges\.cloudflare|facebook\.com\/plugins|platform\.twitter\.com|disqus\.com)/i;
+  const PLAYER_CONTAINER_SELECTOR = [
+    ".jwplayer",
+    ".plyr",
+    ".video-js",
+    ".dplayer",
+    ".artplayer-app",
+    ".clappr-player",
+    ".flowplayer",
+    ".shaka-video-container",
+    "[data-player]",
+    ".player-container",
+    ".player-wrapper",
+    "#player",
+  ].join(", ");
+  const PAGE_CHROME_SELECTOR = "header, nav, footer, input[type='search'], form[role='search']";
+  const VIDEO_IFRAME_HINT_RE = /(?:embed|player|video|stream|play|hdplay|watch|hls|m3u8|vid)/i;
+
+  const isEmbeddedSubframe = (() => {
+    try {
+      return window.self !== window.top;
+    } catch (_) {
+      return true;
+    }
+  })();
+
+  const shouldRunIsolationHere = (() => {
+    if (!isEmbeddedSubframe || isJammingOrigin) return false;
+    try {
+      return !SKIP_ISOLATION_HOST_RE.test(window.location.hostname || "");
+    } catch (_) {
+      return true;
+    }
+  })();
+
+  let isolationEnabled = true;
+  let currentIsolatedTarget = null;
+  let isolationTimer = null;
+
+  function ensureIsolationStyle() {
+    if (document.getElementById(ISOLATE_STYLE_ID)) return;
+    const parent = document.head || document.documentElement;
+    if (!parent) return;
+    const style = document.createElement("style");
+    style.id = ISOLATE_STYLE_ID;
+    style.textContent = `
+html, body {
+  overflow: hidden !important;
+  background: #000 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+}
+[${ISOLATED_ANCESTOR_ATTR}="true"] {
+  transform: none !important;
+  filter: none !important;
+  perspective: none !important;
+  backdrop-filter: none !important;
+  contain: none !important;
+  will-change: auto !important;
+  overflow: visible !important;
+  clip-path: none !important;
+  z-index: auto !important;
+}
+[${ISOLATED_ATTR}="true"] {
+  position: fixed !important;
+  inset: 0 !important;
+  top: 0 !important;
+  left: 0 !important;
+  right: 0 !important;
+  bottom: 0 !important;
+  width: 100vw !important;
+  height: 100vh !important;
+  max-width: 100vw !important;
+  max-height: 100vh !important;
+  min-width: 0 !important;
+  min-height: 0 !important;
+  margin: 0 !important;
+  padding: 0 !important;
+  transform: none !important;
+  z-index: 2147483647 !important;
+  background: #000 !important;
+  border: none !important;
+  visibility: visible !important;
+  opacity: 1 !important;
+  pointer-events: auto !important;
+}
+video[${ISOLATED_ATTR}="true"] {
+  object-fit: contain !important;
+}
+`.trim();
+    parent.appendChild(style);
+  }
+
+  function clearIsolation() {
+    currentIsolatedTarget = null;
+    try {
+      document.getElementById(ISOLATE_STYLE_ID)?.remove();
+      document.querySelectorAll(`[${ISOLATED_ATTR}="true"]`).forEach((el) => {
+        el.removeAttribute(ISOLATED_ATTR);
+      });
+      document.querySelectorAll(`[${ISOLATED_ANCESTOR_ATTR}="true"]`).forEach((el) => {
+        el.removeAttribute(ISOLATED_ANCESTOR_ATTR);
+      });
+    } catch (_) {}
+  }
+
+  function isElementDisplayed(el) {
+    if (!el || !el.isConnected) return false;
+    try {
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || style.opacity === "0") {
+        return false;
+      }
+    } catch (_) {}
+    return true;
+  }
+
+  function collectAllIframes(root, result = []) {
+    if (!root || typeof root.querySelectorAll !== "function") return result;
+    root.querySelectorAll("iframe").forEach((f) => result.push(f));
+    root.querySelectorAll("*").forEach((el) => {
+      if (el.shadowRoot) {
+        observeRoot(el.shadowRoot);
+        collectAllIframes(el.shadowRoot, result);
+      }
+    });
+    return result;
+  }
+
+  function isSafePlayerWrapper(el) {
+    if (!el || el === document.body || el === document.documentElement) return false;
+    const tag = (el.tagName || "").toLowerCase();
+    if (tag === "main" || tag === "body" || tag === "html") return false;
+    try {
+      if (el.querySelector(PAGE_CHROME_SELECTOR)) return false;
+    } catch (_) {}
+    return true;
+  }
+
+  function resolvePlayerContainer(video) {
+    if (!video || !video.isConnected) return video;
+    try {
+      const known = video.closest?.(PLAYER_CONTAINER_SELECTOR);
+      if (known && isSafePlayerWrapper(known)) {
+        return known;
+      }
+    } catch (_) {}
+
+    const videoRect =
+      typeof video.getBoundingClientRect === "function" ? video.getBoundingClientRect() : null;
+    if (!videoRect || videoRect.width <= 0 || videoRect.height <= 0) return video;
+
+    let best = video;
+    let node = video.parentElement;
+    let depth = 0;
+    while (node && depth < 4 && isSafePlayerWrapper(node)) {
+      const r =
+        typeof node.getBoundingClientRect === "function" ? node.getBoundingClientRect() : null;
+      if (
+        !r ||
+        r.width > videoRect.width * 1.25 + 48 ||
+        r.height > videoRect.height * 1.25 + 96
+      ) {
+        break;
+      }
+      best = node;
+      node = node.parentElement;
+      depth++;
+    }
+    return best;
+  }
+
+  function findBestVideoForIsolation() {
+    const videos = collectAllVideos(document).filter((v) => {
+      if (!isElementDisplayed(v)) return false;
+      if (v === currentIsolatedTarget || currentIsolatedTarget?.contains?.(v)) return true;
+      return isEligibleVideo(v);
+    });
+    if (!videos.length) return null;
+
+    return videos
+      .map((v) => {
+        const rect =
+          typeof v.getBoundingClientRect === "function" ? v.getBoundingClientRect() : null;
+        const area = rect ? Math.max(0, rect.width) * Math.max(0, rect.height) : 0;
+        const readyBonus = v.readyState > 0 ? 1e9 : 0;
+        const durationBonus = Number.isFinite(v.duration) && v.duration > 0 ? 5e8 : 0;
+        const sourceBonus = hasMediaSource(v) ? 2e8 : 0;
+        return { el: v, score: readyBonus + durationBonus + sourceBonus + area };
+      })
+      .sort((a, b) => b.score - a.score)[0].el;
+  }
+
+  function findBestIframeForIsolation() {
+    const iframes = collectAllIframes(document).filter((frame) => {
+      if (!isElementDisplayed(frame)) return false;
+      const src = frame.getAttribute("src") || frame.src || "";
+      if (src && IGNORED_IFRAME_SRC_RE.test(src)) return false;
+      if (frame === currentIsolatedTarget) return true;
+      const rect =
+        typeof frame.getBoundingClientRect === "function" ? frame.getBoundingClientRect() : null;
+      return Boolean(rect && rect.width >= 250 && rect.height >= 150);
+    });
+    if (!iframes.length) return null;
+
+    return iframes
+      .map((frame) => {
+        const rect =
+          typeof frame.getBoundingClientRect === "function" ? frame.getBoundingClientRect() : null;
+        const area = rect ? Math.max(0, rect.width) * Math.max(0, rect.height) : 0;
+        const meta = `${frame.getAttribute("src") || ""} ${frame.id || ""} ${frame.className || ""}`;
+        const hintBonus =
+          VIDEO_IFRAME_HINT_RE.test(meta) || frame.hasAttribute("allowfullscreen") ? 2e5 : 0;
+        return { el: frame, score: hintBonus + area };
+      })
+      .sort((a, b) => b.score - a.score)[0].el;
+  }
+
+  function applyIsolationTarget(target) {
+    if (!target || !target.isConnected) return;
+    ensureIsolationStyle();
+    if (currentIsolatedTarget === target && target.getAttribute(ISOLATED_ATTR) === "true") {
+      return;
+    }
+    document.querySelectorAll(`[${ISOLATED_ATTR}="true"]`).forEach((el) => {
+      if (el !== target) el.removeAttribute(ISOLATED_ATTR);
+    });
+    document.querySelectorAll(`[${ISOLATED_ANCESTOR_ATTR}="true"]`).forEach((el) => {
+      el.removeAttribute(ISOLATED_ANCESTOR_ATTR);
+    });
+
+    currentIsolatedTarget = target;
+    target.setAttribute(ISOLATED_ATTR, "true");
+
+    let parent = target.parentElement;
+    while (parent && parent !== document.body && parent !== document.documentElement) {
+      parent.setAttribute(ISOLATED_ANCESTOR_ATTR, "true");
+      parent = parent.parentElement;
+    }
+  }
+
+  function updateIsolation() {
+    if (!shouldRunIsolationHere) return;
+    if (!isolationEnabled) {
+      clearIsolation();
+      return;
+    }
+
+    const bestVideo = findBestVideoForIsolation();
+    if (bestVideo) {
+      const container =
+        currentIsolatedTarget && currentIsolatedTarget.contains(bestVideo)
+          ? currentIsolatedTarget
+          : resolvePlayerContainer(bestVideo);
+      applyIsolationTarget(container);
+      return;
+    }
+
+    if (
+      currentIsolatedTarget &&
+      currentIsolatedTarget.isConnected &&
+      currentIsolatedTarget.tagName === "IFRAME"
+    ) {
+      applyIsolationTarget(currentIsolatedTarget);
+      return;
+    }
+
+    const bestIframe = findBestIframeForIsolation();
+    if (bestIframe) {
+      applyIsolationTarget(bestIframe);
+    }
+  }
+
+  function scheduleIsolationUpdate(delayMs = 150) {
+    if (!shouldRunIsolationHere || !isolationEnabled) return;
+    clearTimeout(isolationTimer);
+    isolationTimer = setTimeout(() => {
+      isolationTimer = null;
+      updateIsolation();
+    }, delayMs);
   }
 
   if (document.documentElement) {
     observeRoot(document.documentElement);
   }
   scanVideos(document);
+  if (shouldRunIsolationHere) {
+    updateIsolation();
+    window.addEventListener("load", () => scheduleIsolationUpdate(100), { once: true });
+    setTimeout(() => scheduleIsolationUpdate(0), 600);
+    setTimeout(() => scheduleIsolationUpdate(0), 1800);
+  }
 
   chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+    if (msg?.type === "JAMMING_SET_ISOLATION") {
+      isolationEnabled = msg.isolated !== false;
+      if (!shouldRunIsolationHere) {
+        sendResponse?.({ isolated: false });
+        return;
+      }
+      if (isolationEnabled) {
+        updateIsolation();
+      } else {
+        clearIsolation();
+      }
+      sendResponse?.({ isolated: isolationEnabled });
+      return;
+    }
     if (msg?.type === "JAMMING_PING_FRAME") {
       sendResponse?.({ hasVideo: Boolean(getPrimaryVideo()) });
       return;
