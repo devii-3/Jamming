@@ -1,9 +1,11 @@
 package com.onrender.jamming.app
 
+import android.Manifest
 import android.annotation.SuppressLint
 import android.content.ActivityNotFoundException
 import android.content.Intent
 import android.content.pm.ActivityInfo
+import android.content.pm.PackageManager
 import android.graphics.Color
 import android.net.Uri
 import android.os.Bundle
@@ -15,6 +17,7 @@ import android.view.View
 import android.view.ViewGroup
 import android.webkit.CookieManager
 import android.webkit.JavascriptInterface
+import android.webkit.PermissionRequest
 import android.webkit.WebChromeClient
 import android.webkit.WebResourceRequest
 import android.webkit.WebResourceResponse
@@ -23,8 +26,10 @@ import android.webkit.WebView
 import android.webkit.WebViewClient
 import android.widget.FrameLayout
 import androidx.activity.OnBackPressedCallback
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.appcompat.app.AppCompatActivity
 import androidx.browser.customtabs.CustomTabsIntent
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
@@ -83,6 +88,29 @@ class MainActivity : AppCompatActivity() {
 
     private var customView: View? = null
     private var customViewCallback: WebChromeClient.CustomViewCallback? = null
+    private var pendingPermissionRequest: PermissionRequest? = null
+
+    private val mediaPermissionLauncher = registerForActivityResult(
+        ActivityResultContracts.RequestMultiplePermissions()
+    ) { permissions ->
+        val request = pendingPermissionRequest
+        pendingPermissionRequest = null
+        if (request == null) return@registerForActivityResult
+
+        val allowedResources = filterAllowedMediaResources(request.resources)
+        val allGranted = permissions.isNotEmpty() &&
+            permissions.values.all { it } &&
+            allowedResources.isNotEmpty() &&
+            getMissingMediaPermissions(allowedResources).isEmpty()
+
+        runOnUiThread {
+            if (allGranted) {
+                request.grant(allowedResources)
+            } else {
+                request.deny()
+            }
+        }
+    }
 
     @SuppressLint("SetJavaScriptEnabled")
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -265,6 +293,36 @@ class MainActivity : AppCompatActivity() {
 
             override fun onHideCustomView() {
                 exitFullscreenVideo()
+            }
+
+            override fun onPermissionRequest(request: PermissionRequest) {
+                if (!isTrustedMediaOrigin(request.origin)) {
+                    runOnUiThread { request.deny() }
+                    return
+                }
+
+                val allowedResources = filterAllowedMediaResources(request.resources)
+                if (allowedResources.isEmpty()) {
+                    runOnUiThread { request.deny() }
+                    return
+                }
+
+                val missingPermissions = getMissingMediaPermissions(allowedResources)
+                if (missingPermissions.isEmpty()) {
+                    runOnUiThread { request.grant(allowedResources) }
+                } else {
+                    pendingPermissionRequest?.let { stale ->
+                        runOnUiThread { stale.deny() }
+                    }
+                    pendingPermissionRequest = request
+                    mediaPermissionLauncher.launch(missingPermissions.toTypedArray())
+                }
+            }
+
+            override fun onPermissionRequestCanceled(request: PermissionRequest?) {
+                if (request != null && pendingPermissionRequest === request) {
+                    pendingPermissionRequest = null
+                }
             }
         }
     }
@@ -740,6 +798,34 @@ class MainActivity : AppCompatActivity() {
 
     private fun isJammingCallbackUri(uri: Uri): Boolean {
         return normalizeOrigin(uri) == jammingOrigin
+    }
+
+    private fun isTrustedMediaOrigin(origin: Uri?): Boolean {
+        val scheme = origin?.scheme?.lowercase() ?: return false
+        val host = origin.host?.lowercase() ?: return false
+        return (scheme == "https" && host == "jamming-lsy7.onrender.com") ||
+            ((scheme == "http" || scheme == "https") && host == "localhost")
+    }
+
+    private fun filterAllowedMediaResources(resources: Array<String>?): Array<String> {
+        if (resources.isNullOrEmpty()) return emptyArray()
+        return resources.filter { resource ->
+            resource == PermissionRequest.RESOURCE_VIDEO_CAPTURE ||
+                resource == PermissionRequest.RESOURCE_AUDIO_CAPTURE
+        }.toTypedArray()
+    }
+
+    private fun getMissingMediaPermissions(resources: Array<String>): List<String> {
+        val required = linkedSetOf<String>()
+        for (resource in resources) {
+            when (resource) {
+                PermissionRequest.RESOURCE_VIDEO_CAPTURE -> required.add(Manifest.permission.CAMERA)
+                PermissionRequest.RESOURCE_AUDIO_CAPTURE -> required.add(Manifest.permission.RECORD_AUDIO)
+            }
+        }
+        return required.filter { permission ->
+            ContextCompat.checkSelfPermission(this, permission) != PackageManager.PERMISSION_GRANTED
+        }
     }
 
     private fun normalizeOrigin(uri: Uri?): String {
@@ -1250,6 +1336,8 @@ class MainActivity : AppCompatActivity() {
     }
 
     override fun onDestroy() {
+        pendingPermissionRequest?.deny()
+        pendingPermissionRequest = null
         clearFrameState()
         customViewCallback?.onCustomViewHidden()
         customView = null

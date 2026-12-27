@@ -375,6 +375,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const settingShowOnline = document.getElementById("setting-show-online");
   const settingAllowInvites = document.getElementById("setting-allow-invites");
   const settingShareListening = document.getElementById("setting-share-listening");
+  const settingShowActivity = document.getElementById("setting-show-activity");
   const clearLocalCacheBtn = document.getElementById("clear-local-cache-btn");
   const clearCacheStatus = document.getElementById("clear-cache-status");
 
@@ -423,9 +424,16 @@ window.addEventListener("DOMContentLoaded", () => {
   const settingLanguage = document.getElementById("setting-language");
   const setting24hClock = document.getElementById("setting-24h-clock");
 
-  const settingsWebsiteLink = document.getElementById("settings-website-link");
+  const settingsWebsiteAddBtn = document.getElementById("settings-website-add-btn");
+  const settingsWebsiteForm = document.getElementById("settings-website-form");
+  const settingsWebsiteUrlInput = document.getElementById("settings-website-url-input");
+  const settingsWebsiteSaveBtn = document.getElementById("settings-website-save-btn");
+  const settingsWebsiteSpinner = document.getElementById("settings-website-spinner");
+  const settingsWebsiteSaveLabel = document.getElementById("settings-website-save-label");
+  const settingsWebsiteCancelBtn = document.getElementById("settings-website-cancel-btn");
+  const settingsWebsiteError = document.getElementById("settings-website-error");
+  const settingsWebsiteLinksList = document.getElementById("settings-website-links-list");
   const settingsWebsiteEmpty = document.getElementById("settings-website-empty");
-  const settingsWebsiteEditBtn = document.getElementById("settings-website-edit-btn");
 
   const uaUsernameValue = document.getElementById("ua-username-value");
   const uaEditUsernameBtn = document.getElementById("ua-edit-username-btn");
@@ -501,6 +509,11 @@ window.addEventListener("DOMContentLoaded", () => {
   const pvStatusInput = document.getElementById("pv-status-input");
   const profileViewDisplayName = document.getElementById("profile-view-display-name");
   const pvNameInput = document.getElementById("pv-name-input");
+  const profileViewPresenceBadge = document.getElementById("profile-view-presence-badge");
+  const profileViewPresenceBadgeDot = document.getElementById("profile-view-presence-badge-dot");
+  const profileViewPresenceBadgeLabel = document.getElementById("profile-view-presence-badge-label");
+  const profileViewActivitySection = document.getElementById("profile-view-activity-section");
+  const profileViewActivityCard = document.getElementById("profile-view-activity-card");
   const profileViewMetaRow = document.getElementById("profile-view-meta-row");
   const profileViewUsername = document.getElementById("profile-view-username");
   const profileViewPronounsWrap = document.getElementById("profile-view-pronouns-wrap");
@@ -527,9 +540,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const profileViewSpotifySong = document.getElementById("profile-view-spotify-song");
   const profileViewSpotifyArtist = document.getElementById("profile-view-spotify-artist");
   const profileViewConnectionsSection = document.getElementById("profile-view-connections-section");
-  const profileViewWebsiteRow = document.getElementById("profile-view-website-row");
-  const profileViewWebsiteLabel = document.getElementById("profile-view-website-label");
-  const pvWebsiteInput = document.getElementById("pv-website-input");
+  const profileViewSocialLinks = document.getElementById("profile-view-social-links");
   const profileViewSpotifyConnRow = document.getElementById("profile-view-spotify-conn-row");
   const uaBlockedList = document.getElementById("ua-blocked-list");
   const pvSaveBar = document.getElementById("pv-save-bar");
@@ -582,7 +593,6 @@ window.addEventListener("DOMContentLoaded", () => {
     country: "",
     favoriteGenre: "",
     bio: "",
-    website: "",
   };
   let pvDraft = { ...pvOriginal };
   let helpFeedbackToastTimer = null;
@@ -2305,7 +2315,6 @@ window.addEventListener("DOMContentLoaded", () => {
       country: (currentUser?.country || "").trim(),
       favoriteGenre: (currentUser?.favoriteGenre || "").trim(),
       bio: (currentUser?.bio || "").trim(),
-      website: (currentUser?.website || "").trim(),
     };
   }
 
@@ -2318,8 +2327,7 @@ window.addEventListener("DOMContentLoaded", () => {
       pvDraft.pronouns.trim() !== pvOriginal.pronouns.trim() ||
       pvDraft.country.trim() !== pvOriginal.country.trim() ||
       pvDraft.favoriteGenre.trim() !== pvOriginal.favoriteGenre.trim() ||
-      pvDraft.bio.trim() !== pvOriginal.bio.trim() ||
-      pvDraft.website.trim() !== pvOriginal.website.trim()
+      pvDraft.bio.trim() !== pvOriginal.bio.trim()
     );
   }
 
@@ -2330,8 +2338,7 @@ window.addEventListener("DOMContentLoaded", () => {
         (pvPronounsInput && !pvPronounsInput.hidden) ||
         (pvCountryInput && !pvCountryInput.hidden) ||
         (pvGenresInput && !pvGenresInput.hidden) ||
-        (pvBioInput && !pvBioInput.hidden) ||
-        (pvWebsiteInput && !pvWebsiteInput.hidden)
+        (pvBioInput && !pvBioInput.hidden)
     );
   }
 
@@ -2343,7 +2350,6 @@ window.addEventListener("DOMContentLoaded", () => {
       [profileViewCountry, pvCountryInput, null, "country"],
       [profileViewGenres, pvGenresInput, null, "favoriteGenre"],
       [profileViewBio, pvBioInput, null, "bio"],
-      [profileViewWebsiteLabel, pvWebsiteInput, profileViewWebsiteRow, "website"],
     ].forEach(([disp, inp, pillEl, key]) => {
       if (inp && !inp.hidden) {
         if (commit) {
@@ -2451,42 +2457,269 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  const VALID_PRESENCE_KEYS = new Set(["online", "idle", "dnd", "invisible"]);
+  const VALID_PRESENCE_KEYS = new Set(["online", "benching", "dnd", "ghosted"]);
+  const LEGACY_PRESENCE_MAP = {
+    idle: "benching",
+    invisible: "ghosted",
+  };
   const PRESENCE_META = {
     online: {
       label: "Online",
       dotClass: "status-online",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#23a55a"/></svg>',
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#22c55e"/></svg>',
     },
-    idle: {
-      label: "Idle",
-      dotClass: "status-idle",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><path d="M6.8 1.1A5 5 0 1 0 10.9 8.2 4.1 4.1 0 0 1 6.8 1.1z" fill="#f0b232"/></svg>',
+    benching: {
+      label: "Benching",
+      dotClass: "status-benching",
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#f59e0b"/></svg>',
     },
     dnd: {
       label: "Do Not Disturb",
       dotClass: "status-dnd",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#f23f43"/><rect x="3" y="5.1" width="6" height="1.8" rx="0.9" fill="#0b0c18"/></svg>',
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#ef4444"/><rect x="3" y="5.1" width="6" height="1.8" rx="0.9" fill="#0b0c18"/></svg>',
     },
-    invisible: {
-      label: "Invisible",
-      dotClass: "status-invisible",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="#80848e" stroke-width="2"/></svg>',
+    ghosted: {
+      label: "Ghosted",
+      dotClass: "status-ghosted",
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="#94a3b8" stroke-width="2"/></svg>',
+    },
+    offline: {
+      label: "Offline",
+      dotClass: "status-offline",
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="#94a3b8" stroke-width="2"/></svg>',
     },
   };
 
+  function normalizePresenceKey(raw) {
+    const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+    if (LEGACY_PRESENCE_MAP[clean]) return LEGACY_PRESENCE_MAP[clean];
+    if (clean === "offline") return "offline";
+    return VALID_PRESENCE_KEYS.has(clean) ? clean : "online";
+  }
+
   function getUserPresence(userObj = currentUser) {
-    const raw = (userObj?.presence || "").trim().toLowerCase();
-    return VALID_PRESENCE_KEYS.has(raw) ? raw : "online";
+    const key = normalizePresenceKey(userObj?.presence);
+    return key === "offline" ? "offline" : key;
+  }
+
+  function getDisplayPresenceForUser(userObj, { isSelf = false } = {}) {
+    if (!userObj) return "offline";
+    const key = normalizePresenceKey(userObj.presence);
+    if (isSelf) {
+      return VALID_PRESENCE_KEYS.has(key) ? key : "online";
+    }
+    if (userObj.isOnline === false || key === "ghosted" || key === "offline") {
+      return "offline";
+    }
+    return VALID_PRESENCE_KEYS.has(key) ? key : "online";
   }
 
   function isDndActive() {
-    return String(currentUser?.presence || "").trim().toLowerCase() === "dnd";
+    return getUserPresence(currentUser) === "dnd";
+  }
+
+  function updatePresenceBadgeEl(badgeEl, labelEl, presenceKey) {
+    if (!badgeEl || !labelEl) return;
+    const meta = PRESENCE_META[presenceKey] || PRESENCE_META.offline;
+    badgeEl.className = `pv-presence-badge ${meta.dotClass}`;
+    labelEl.textContent = meta.label;
+  }
+
+  function createDmStatusLineEl(userObj) {
+    const key = getDisplayPresenceForUser(userObj, { isSelf: false });
+    const meta = PRESENCE_META[key] || PRESENCE_META.offline;
+    const line = document.createElement("span");
+    line.className = `dm-status-line ${meta.dotClass}`;
+    const dot = document.createElement("span");
+    dot.className = "dm-status-dot";
+    dot.setAttribute("aria-hidden", "true");
+    const label = document.createElement("span");
+    label.className = "dm-status-label";
+    label.textContent = meta.label;
+    line.appendChild(dot);
+    line.appendChild(label);
+    return line;
+  }
+
+  let liveActivityTimerInterval = null;
+
+  function formatElapsedActivityTime(startedAt) {
+    const startMs = Number(startedAt);
+    if (!Number.isFinite(startMs) || startMs <= 0) return "";
+    const totalSec = Math.max(0, Math.floor((Date.now() - startMs) / 1000));
+    const hrs = Math.floor(totalSec / 3600);
+    const mins = Math.floor((totalSec % 3600) / 60);
+    const secs = totalSec % 60;
+    const pad = (n) => String(n).padStart(2, "0");
+    return hrs > 0 ? `${hrs}:${pad(mins)}:${pad(secs)} elapsed` : `${mins}:${pad(secs)} elapsed`;
+  }
+
+  function refreshLiveActivityTimers() {
+    const nodes = document.querySelectorAll("[data-activity-started-at]");
+    let anyVisible = false;
+    nodes.forEach((el) => {
+      if (el.offsetParent === null) return;
+      anyVisible = true;
+      el.textContent = formatElapsedActivityTime(el.getAttribute("data-activity-started-at"));
+    });
+    if (!anyVisible && liveActivityTimerInterval) {
+      clearInterval(liveActivityTimerInterval);
+      liveActivityTimerInterval = null;
+    }
+  }
+
+  function ensureLiveActivityTimerRunning() {
+    if (liveActivityTimerInterval) return;
+    liveActivityTimerInterval = setInterval(refreshLiveActivityTimers, 1000);
+  }
+
+  function renderLiveActivitySection(sectionEl, cardEl, activity, { isSelf = false, onCloseModal = null } = {}) {
+    if (!sectionEl || !cardEl) return false;
+    if (!activity || typeof activity !== "object" || !activity.type) {
+      cardEl.innerHTML = "";
+      if (sectionEl.id === "profile-view-activity-section") {
+        sectionEl.style.display = "none";
+      } else {
+        sectionEl.hidden = true;
+      }
+      return false;
+    }
+
+    cardEl.innerHTML = "";
+    const top = document.createElement("div");
+    top.className = "live-activity-top";
+
+    if (activity.type === "room" && activity.roomCode) {
+      const safePoster = parseSafeHttpUrl(activity.mediaPoster || "");
+      if (safePoster) {
+        const img = document.createElement("img");
+        img.className = "live-activity-thumb";
+        img.src = safePoster;
+        img.alt = activity.mediaTitle || activity.roomName || "Room media";
+        img.loading = "lazy";
+        img.addEventListener("error", () => {
+          const fallbackIcon = document.createElement("div");
+          fallbackIcon.className = "live-activity-icon";
+          fallbackIcon.innerHTML =
+            '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><path d="M8 5v14l11-7z"/></svg>';
+          img.replaceWith(fallbackIcon);
+        });
+        top.appendChild(img);
+      } else {
+        const icon = document.createElement("div");
+        icon.className = "live-activity-icon";
+        icon.setAttribute("aria-hidden", "true");
+        icon.innerHTML =
+          '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor"><path d="M8 5v14l11-7z"/></svg>';
+        top.appendChild(icon);
+      }
+
+      const meta = document.createElement("div");
+      meta.className = "live-activity-meta";
+      const titleEl = document.createElement("span");
+      titleEl.className = "live-activity-title";
+      titleEl.textContent = activity.roomName
+        ? `In a Room — ${activity.roomName}`
+        : "In a Room";
+      meta.appendChild(titleEl);
+
+      if (activity.mediaTitle) {
+        const subEl = document.createElement("span");
+        subEl.className = "live-activity-sub";
+        subEl.textContent = activity.mediaTitle;
+        meta.appendChild(subEl);
+      }
+
+      if (activity.startedAt) {
+        const timerEl = document.createElement("span");
+        timerEl.className = "live-activity-timer";
+        timerEl.setAttribute("data-activity-started-at", String(activity.startedAt));
+        timerEl.textContent = formatElapsedActivityTime(activity.startedAt);
+        meta.appendChild(timerEl);
+        ensureLiveActivityTimerRunning();
+      }
+      top.appendChild(meta);
+      cardEl.appendChild(top);
+
+      if (!isSelf && currentUser) {
+        const joinBtn = document.createElement("button");
+        joinBtn.type = "button";
+        joinBtn.className = "live-activity-join-btn";
+        const code = String(activity.roomCode);
+        if (activeRoomCode && activeRoomCode === code) {
+          joinBtn.textContent = "In Room";
+          joinBtn.disabled = true;
+        } else if (pendingJoinRequestCodes.has(code)) {
+          joinBtn.textContent = "Requested";
+          joinBtn.disabled = true;
+        } else {
+          joinBtn.textContent = activity.isMember ? "Join Room" : "Request to Join";
+          joinBtn.addEventListener("click", () => {
+            if (!currentUser || !code) return;
+            joinBtn.disabled = true;
+            joinBtn.textContent = activity.isMember ? "Joining..." : "Requesting...";
+            socket.emit("room-join-request", { roomCode: code }, async (ack) => {
+              if (!ack?.ok) {
+                joinBtn.disabled = false;
+                joinBtn.textContent = activity.isMember ? "Join Room" : "Request to Join";
+                showGlobalToast(ack?.error || "Unable to join room.", 3500);
+                return;
+              }
+              if (ack.status === "approved" && ack.room) {
+                pendingJoinRequestCodes.delete(code);
+                onCloseModal?.();
+                await enterRoom(ack.room);
+                emitSpotifyStatusToRoom();
+                return;
+              }
+              if (ack.status === "pending") {
+                pendingJoinRequestCodes.add(code);
+                joinBtn.textContent = "Requested";
+                joinBtn.disabled = true;
+                showGlobalToast("Join request sent to the room host!", 3500);
+              }
+            });
+          });
+        }
+        cardEl.appendChild(joinBtn);
+      }
+    } else {
+      const icon = document.createElement("div");
+      icon.className = "live-activity-icon is-browsing";
+      icon.setAttribute("aria-hidden", "true");
+      icon.innerHTML =
+        '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19M12 2.5a14.5 14.5 0 0 1 0 19M12 2.5a14.5 14.5 0 0 0 0 19"/></svg>';
+      top.appendChild(icon);
+
+      const meta = document.createElement("div");
+      meta.className = "live-activity-meta";
+      const titleEl = document.createElement("span");
+      titleEl.className = "live-activity-title";
+      titleEl.textContent = activity.label || "Browsing Jamming";
+      meta.appendChild(titleEl);
+      if (activity.startedAt) {
+        const timerEl = document.createElement("span");
+        timerEl.className = "live-activity-timer";
+        timerEl.setAttribute("data-activity-started-at", String(activity.startedAt));
+        timerEl.textContent = formatElapsedActivityTime(activity.startedAt);
+        meta.appendChild(timerEl);
+        ensureLiveActivityTimerRunning();
+      }
+      top.appendChild(meta);
+      cardEl.appendChild(top);
+    }
+
+    if (sectionEl.id === "profile-view-activity-section") {
+      sectionEl.style.display = "block";
+    } else {
+      sectionEl.hidden = false;
+    }
+    return true;
   }
 
   function renderPresenceBadge(presenceKey, { editMode = false, forceShow = false } = {}) {
-    const key = VALID_PRESENCE_KEYS.has(presenceKey) ? presenceKey : "online";
-    const meta = PRESENCE_META[key];
+    const key = normalizePresenceKey(presenceKey);
+    const meta = PRESENCE_META[key] || PRESENCE_META.offline;
     if (profileViewStatusDot) {
       profileViewStatusDot.className = `profile-view-status-dot ${meta.dotClass}`;
       profileViewStatusDot.title = editMode ? `${meta.label} — Click to change status` : meta.label;
@@ -2499,8 +2732,9 @@ window.addEventListener("DOMContentLoaded", () => {
       profileViewStatusDot.disabled = !editMode;
       profileViewStatusDot.tabIndex = editMode ? 0 : -1;
     }
+    updatePresenceBadgeEl(profileViewPresenceBadge, profileViewPresenceBadgeLabel, key);
     pvPresenceOptions.forEach((opt) => {
-      const selected = opt.dataset.presence === key;
+      const selected = normalizePresenceKey(opt.dataset.presence) === key;
       opt.classList.toggle("is-selected", selected);
       opt.setAttribute("aria-checked", selected ? "true" : "false");
     });
@@ -2646,7 +2880,6 @@ window.addEventListener("DOMContentLoaded", () => {
           country: (activeUser.country || "").trim(),
           favoriteGenre: (activeUser.favoriteGenre || "").trim(),
           bio: (activeUser.bio || "").trim(),
-          website: (activeUser.website || "").trim(),
         };
 
     profileViewModal?.classList.toggle("is-editing", editing);
@@ -2662,7 +2895,7 @@ window.addEventListener("DOMContentLoaded", () => {
       pvAvatarOverlay.tabIndex = editing ? 0 : -1;
     }
 
-    renderPresenceBadge(getUserPresence(activeUser), {
+    renderPresenceBadge(getDisplayPresenceForUser(activeUser, { isSelf: !viewingOther }), {
       editMode: editing,
       forceShow: viewingOther,
     });
@@ -2908,46 +3141,17 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
 
-    // Section 4: Connections (Website + Spotify)
-    const rawSite = (dataSource.website || "").trim();
-    const candidateSite = rawSite
-      ? /^https?:\/\//i.test(rawSite)
-        ? rawSite
-        : `https://${rawSite}`
-      : "";
-    const safeWebsiteHref = parseSafeHttpUrl(candidateSite);
-    const displaySite = safeWebsiteHref
-      ? safeWebsiteHref.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
-      : rawSite;
+    // Section 4: Connections (Social/Website Links + Spotify)
+    const socialLinks = getClientSocialLinks(activeUser);
     const hasSpotifyConnection = Boolean(activeUser.spotifyConnected);
 
-    if (profileViewWebsiteRow && profileViewWebsiteLabel) {
-      if (editing) {
-        profileViewWebsiteRow.removeAttribute("href");
-        profileViewWebsiteRow.removeAttribute("target");
-        profileViewWebsiteRow.removeAttribute("rel");
-        profileViewWebsiteRow.setAttribute("role", "button");
-        profileViewWebsiteRow.tabIndex = 0;
-        profileViewWebsiteRow.title = "Click to edit website link";
-        profileViewWebsiteLabel.textContent = displaySite || "Add website link";
-        profileViewWebsiteLabel.classList.toggle("is-placeholder", !displaySite);
-        profileViewWebsiteRow.style.display = "flex";
-      } else {
-        profileViewWebsiteLabel.classList.remove("is-placeholder");
-        profileViewWebsiteRow.removeAttribute("role");
-        profileViewWebsiteRow.removeAttribute("tabindex");
-        profileViewWebsiteRow.removeAttribute("title");
-        if (safeWebsiteHref) {
-          profileViewWebsiteRow.href = safeWebsiteHref;
-          profileViewWebsiteRow.target = "_blank";
-          profileViewWebsiteRow.rel = "noopener noreferrer";
-          profileViewWebsiteLabel.textContent = displaySite;
-          profileViewWebsiteRow.style.display = "flex";
-        } else {
-          profileViewWebsiteRow.removeAttribute("href");
-          profileViewWebsiteRow.style.display = "none";
-        }
-      }
+    if (profileViewSocialLinks) {
+      profileViewSocialLinks.innerHTML = "";
+      socialLinks.forEach((link) => {
+        profileViewSocialLinks.appendChild(
+          createPublicSocialLinkRow(link, "profile-view-connection-row", "profile-view-connection-left", "profile-view-ext-arrow")
+        );
+      });
     }
 
     if (profileViewSpotifyConnRow) {
@@ -2962,13 +3166,24 @@ window.addEventListener("DOMContentLoaded", () => {
 
     if (profileViewConnectionsSection) {
       profileViewConnectionsSection.style.display =
-        editing || safeWebsiteHref || hasSpotifyConnection ? "block" : "none";
+        socialLinks.length > 0 || hasSpotifyConnection ? "block" : "none";
     }
+
+    renderLiveActivitySection(
+      profileViewActivitySection,
+      profileViewActivityCard,
+      activeUser.activity || null,
+      {
+        isSelf: !viewingOther,
+        onCloseModal: () => closeProfileViewModal(),
+      }
+    );
 
     // Apply subtle dividers only between visible info sections & hide wrapper if all empty
     const orderedSections = [
       profileViewBioSection,
       profileViewMemberSection,
+      profileViewActivitySection,
       profileViewSpotifySection,
       profileViewConnectionsSection,
     ];
@@ -3157,8 +3372,11 @@ window.addEventListener("DOMContentLoaded", () => {
       pronouns: targetUser.pronouns || "",
       country: targetUser.country || "",
       status: targetUser.status || "",
-      presence: targetUser.presence || "online",
+      presence: targetUser.presence || "offline",
+      isOnline: Boolean(targetUser.isOnline),
+      activity: targetUser.activity || null,
       website: targetUser.website || "",
+      socialLinks: Array.isArray(targetUser.socialLinks) ? targetUser.socialLinks : [],
       favoriteGenre: targetUser.favoriteGenre || "",
       bio: targetUser.bio || "",
       spotifyConnected: Boolean(targetUser.spotifyConnected),
@@ -3395,25 +3613,356 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
   }
 
-  function renderConnectionsWebsiteRow() {
-    if (!settingsWebsiteLink || !settingsWebsiteEmpty) return;
-    const rawSite = (currentUser?.website || "").trim();
-    const candidate = rawSite
-      ? /^https?:\/\//i.test(rawSite)
-        ? rawSite
-        : `https://${rawSite}`
-      : "";
-    const safeUrl = parseSafeHttpUrl(candidate);
-    if (safeUrl) {
-      settingsWebsiteLink.href = safeUrl;
-      settingsWebsiteLink.textContent = safeUrl;
-      settingsWebsiteLink.style.display = "inline-block";
-      settingsWebsiteEmpty.style.display = "none";
+  const MAX_SOCIAL_LINKS = 8;
+  const SOCIAL_DISALLOWED_SCHEMES = new Set([
+    "javascript",
+    "data",
+    "vbscript",
+    "file",
+    "ftp",
+    "blob",
+    "about",
+    "mailto",
+    "tel",
+  ]);
+  const SOCIAL_GLOBE_ICON_SVG =
+    '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9.5"/><path d="M2.5 12h19M12 2.5a14.5 14.5 0 0 1 0 19M12 2.5a14.5 14.5 0 0 0 0 19"/></svg>';
+  const SOCIAL_EDIT_ICON_SVG =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 20h9"/><path d="M16.5 3.5a2.12 2.12 0 1 1 3 3L7 19l-4 1 1-4Z"/></svg>';
+  const SOCIAL_DELETE_ICON_SVG =
+    '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="3 6 5 6 21 6"/><path d="M19 6l-1 14a2 2 0 0 1-2 2H8a2 2 0 0 1-2-2L5 6"/><path d="M10 11v6M14 11v6"/><path d="M9 6V4a1 1 0 0 1 1-1h4a1 1 0 0 1 1 1v2"/></svg>';
+
+  let editingSocialLinkId = null;
+  let socialLinkSaving = false;
+
+  function normalizeClientSocialUrl(raw) {
+    if (typeof raw !== "string") {
+      return { ok: false, error: "Please enter a valid http/https website URL." };
+    }
+    const trimmed = raw.trim();
+    if (!trimmed) {
+      return { ok: false, error: "Please paste a profile or website link." };
+    }
+    if (trimmed.length > 500 || /\s/.test(trimmed) || trimmed.startsWith("//")) {
+      return { ok: false, error: "Please enter a valid http/https website URL." };
+    }
+    const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+    let candidate = trimmed;
+    if (schemeMatch) {
+      const scheme = schemeMatch[1].toLowerCase();
+      if (scheme === "http" || scheme === "https") {
+        if (!/^https?:\/\/[^/]/i.test(trimmed)) {
+          return { ok: false, error: "Please enter a valid http/https website URL." };
+        }
+      } else if (
+        SOCIAL_DISALLOWED_SCHEMES.has(scheme) ||
+        /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)
+      ) {
+        return { ok: false, error: "Only http:// and https:// links are allowed." };
+      } else {
+        const afterColon = trimmed.slice(schemeMatch[0].length);
+        if (!/^\d{1,5}(?:[/?#]|$)/.test(afterColon)) {
+          return { ok: false, error: "Only http:// and https:// links are allowed." };
+        }
+        candidate = `https://${trimmed}`;
+      }
     } else {
-      settingsWebsiteLink.removeAttribute("href");
-      settingsWebsiteLink.textContent = "";
-      settingsWebsiteLink.style.display = "none";
-      settingsWebsiteEmpty.style.display = "block";
+      candidate = `https://${trimmed}`;
+    }
+    try {
+      const parsed = new URL(candidate);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return { ok: false, error: "Only http:// and https:// links are allowed." };
+      }
+      if (parsed.username || parsed.password) {
+        return { ok: false, error: "Please remove credentials from the link URL." };
+      }
+      const host = parsed.hostname.toLowerCase();
+      if (!host || !host.includes(".")) {
+        return { ok: false, error: "Please enter a valid website URL (e.g. https://example.com)." };
+      }
+      return {
+        ok: true,
+        url: candidate,
+        domain: host.replace(/^(?:www|m|mobile)\./, ""),
+      };
+    } catch (_) {
+      return { ok: false, error: "Please enter a valid http/https website URL." };
+    }
+  }
+
+  function sanitizeSocialIconSrc(rawIconUrl) {
+    const clean = typeof rawIconUrl === "string" ? rawIconUrl.trim() : "";
+    if (!clean || clean.length > 4000) return "";
+    if (clean.startsWith("data:image/svg+xml;charset=utf-8,")) return clean;
+    return parseSafeHttpUrl(clean);
+  }
+
+  function formatDomainFallbackLabel(domain) {
+    const clean = String(domain || "").toLowerCase().trim().replace(/^(?:www|m|mobile)\./, "");
+    if (!clean) return "Website";
+    const parts = clean.split(".").filter(Boolean);
+    let stem = parts[0] || clean;
+    if (parts.length >= 3 && parts[parts.length - 1].length === 2 && ["co", "com", "org", "net", "gov", "edu", "ac"].includes(parts[parts.length - 2])) {
+      stem = parts[parts.length - 3] || stem;
+    } else if (parts.length >= 2) {
+      stem = parts[parts.length - 2] || stem;
+    }
+    const words = stem.split(/[-_]+/).filter(Boolean);
+    if (!words.length) return "Website";
+    return words.map((w) => w.charAt(0).toUpperCase() + w.slice(1)).join(" ").slice(0, 48);
+  }
+
+  function getClientSocialLinks(user) {
+    const list = Array.isArray(user?.socialLinks) ? user.socialLinks : [];
+    const normalized = [];
+    for (const item of list) {
+      if (!item || typeof item !== "object") continue;
+      const checked = normalizeClientSocialUrl(item.url || "");
+      if (!checked.ok) continue;
+      const domain = String(item.domain || checked.domain || "").trim().toLowerCase() || checked.domain;
+      const label = String(item.label || "").trim() || formatDomainFallbackLabel(domain);
+      normalized.push({
+        id: String(item.id || "").trim() || checked.url,
+        url: checked.url,
+        label,
+        iconUrl: sanitizeSocialIconSrc(item.iconUrl),
+        domain,
+      });
+      if (normalized.length >= MAX_SOCIAL_LINKS) break;
+    }
+    if (normalized.length > 0) return normalized;
+
+    const legacyRaw =
+      (typeof user?.website === "string" && user.website.trim()) ||
+      (typeof user?.socialLink === "string" && user.socialLink.trim()) ||
+      "";
+    if (legacyRaw) {
+      const checked = normalizeClientSocialUrl(legacyRaw);
+      if (checked.ok) {
+        return [
+          {
+            id: "legacy-website",
+            url: checked.url,
+            label: formatDomainFallbackLabel(checked.domain),
+            iconUrl: `https://www.google.com/s2/favicons?domain=${encodeURIComponent(checked.domain)}&sz=64`,
+            domain: checked.domain,
+          },
+        ];
+      }
+    }
+    return [];
+  }
+
+  function createSocialConnectionIconEl(iconUrl, label) {
+    const wrap = document.createElement("span");
+    wrap.className = "social-conn-icon";
+    const safeIcon = sanitizeSocialIconSrc(iconUrl);
+    if (!safeIcon) {
+      wrap.innerHTML = SOCIAL_GLOBE_ICON_SVG;
+      return wrap;
+    }
+    const img = document.createElement("img");
+    img.src = safeIcon;
+    img.alt = `${label || "Website"} icon`;
+    img.loading = "lazy";
+    img.referrerPolicy = "no-referrer";
+    img.addEventListener("error", () => {
+      wrap.innerHTML = SOCIAL_GLOBE_ICON_SVG;
+    });
+    wrap.appendChild(img);
+    return wrap;
+  }
+
+  function createPublicSocialLinkRow(link, rowClass, leftClass, arrowClass) {
+    const anchor = document.createElement("a");
+    anchor.className = `${rowClass} social-conn-row`;
+    anchor.href = link.url;
+    anchor.target = "_blank";
+    anchor.rel = "noopener noreferrer";
+    anchor.title = link.url;
+
+    const left = document.createElement("span");
+    left.className = leftClass;
+    left.appendChild(createSocialConnectionIconEl(link.iconUrl, link.label));
+
+    const textWrap = document.createElement("span");
+    textWrap.className = "social-conn-text";
+
+    const nameEl = document.createElement("span");
+    nameEl.className = "social-conn-name";
+    nameEl.textContent = link.label || "Website";
+
+    const urlEl = document.createElement("span");
+    urlEl.className = "social-conn-url";
+    urlEl.textContent = link.url;
+
+    textWrap.appendChild(nameEl);
+    textWrap.appendChild(urlEl);
+    left.appendChild(textWrap);
+
+    const arrow = document.createElement("span");
+    arrow.className = arrowClass;
+    arrow.setAttribute("aria-hidden", "true");
+    arrow.innerHTML = "&#8599;";
+
+    anchor.appendChild(left);
+    anchor.appendChild(arrow);
+    return anchor;
+  }
+
+  function setSocialLinkError(msg) {
+    if (!settingsWebsiteError) return;
+    const text = String(msg || "").trim();
+    settingsWebsiteError.textContent = text;
+    settingsWebsiteError.hidden = !text;
+  }
+
+  function setSocialLinkSavingState(saving) {
+    socialLinkSaving = Boolean(saving);
+    if (settingsWebsiteUrlInput) settingsWebsiteUrlInput.disabled = socialLinkSaving;
+    if (settingsWebsiteSaveBtn) settingsWebsiteSaveBtn.disabled = socialLinkSaving;
+    if (settingsWebsiteCancelBtn) settingsWebsiteCancelBtn.disabled = socialLinkSaving;
+    if (settingsWebsiteSpinner) settingsWebsiteSpinner.hidden = !socialLinkSaving;
+    if (settingsWebsiteSaveLabel) {
+      settingsWebsiteSaveLabel.textContent = socialLinkSaving ? "Saving..." : "Save";
+    }
+  }
+
+  function openSocialLinkForm(linkToEdit = null) {
+    if (!settingsWebsiteForm || !settingsWebsiteUrlInput) return;
+    editingSocialLinkId = linkToEdit?.id || null;
+    settingsWebsiteUrlInput.value = linkToEdit?.url || "";
+    settingsWebsiteUrlInput.placeholder = "Paste any profile or website link...";
+    setSocialLinkError("");
+    setSocialLinkSavingState(false);
+    settingsWebsiteForm.hidden = false;
+    setTimeout(() => {
+      settingsWebsiteUrlInput.focus();
+      if (linkToEdit?.url) settingsWebsiteUrlInput.select();
+    }, 20);
+  }
+
+  function closeSocialLinkForm() {
+    editingSocialLinkId = null;
+    setSocialLinkSavingState(false);
+    setSocialLinkError("");
+    if (settingsWebsiteUrlInput) settingsWebsiteUrlInput.value = "";
+    if (settingsWebsiteForm) settingsWebsiteForm.hidden = true;
+  }
+
+  function applyUpdatedSocialUser(data) {
+    if (!currentUser) return;
+    if (data?.user && typeof data.user === "object") {
+      currentUser = { ...currentUser, ...data.user };
+    } else if (Array.isArray(data?.socialLinks)) {
+      currentUser = {
+        ...currentUser,
+        socialLinks: data.socialLinks,
+        website: data.socialLinks[0]?.url || "",
+      };
+    }
+    localStorage.setItem("jamming_user", JSON.stringify(currentUser));
+    renderConnectionsWebsiteRow();
+    if (profileViewModal?.classList.contains("active") && !profileViewTargetUser) {
+      populateProfileViewModal();
+    }
+  }
+
+  async function deleteSocialLink(link, btnEl) {
+    if (!link?.id || socialLinkSaving) return;
+    setSocialLinkError("");
+    if (btnEl) btnEl.disabled = true;
+    try {
+      const res = await fetch(`/api/user/links/${encodeURIComponent(link.id)}`, {
+        method: "DELETE",
+        credentials: "same-origin",
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSocialLinkError(data.error || "Could not remove link.");
+        return;
+      }
+      if (editingSocialLinkId === link.id) {
+        closeSocialLinkForm();
+      }
+      applyUpdatedSocialUser(data);
+    } catch (_) {
+      setSocialLinkError("Server unreachable. Please try again.");
+    } finally {
+      if (btnEl && btnEl.isConnected) btnEl.disabled = false;
+    }
+  }
+
+  function renderConnectionsWebsiteRow() {
+    if (!settingsWebsiteLinksList || !settingsWebsiteEmpty) return;
+    const links = getClientSocialLinks(currentUser);
+    settingsWebsiteLinksList.innerHTML = "";
+
+    links.forEach((link) => {
+      const row = document.createElement("div");
+      row.className = "settings-website-link-row";
+
+      const anchor = document.createElement("a");
+      anchor.className = "settings-website-link-anchor";
+      anchor.href = link.url;
+      anchor.target = "_blank";
+      anchor.rel = "noopener noreferrer";
+      anchor.title = link.url;
+      anchor.appendChild(createSocialConnectionIconEl(link.iconUrl, link.label));
+
+      const textWrap = document.createElement("span");
+      textWrap.className = "social-conn-text";
+
+      const nameEl = document.createElement("span");
+      nameEl.className = "social-conn-name";
+      nameEl.textContent = link.label || "Website";
+
+      const urlEl = document.createElement("span");
+      urlEl.className = "social-conn-url";
+      urlEl.textContent = link.url;
+
+      textWrap.appendChild(nameEl);
+      textWrap.appendChild(urlEl);
+      anchor.appendChild(textWrap);
+
+      const actions = document.createElement("div");
+      actions.className = "settings-website-row-actions";
+
+      const editBtn = document.createElement("button");
+      editBtn.type = "button";
+      editBtn.className = "settings-website-icon-btn";
+      editBtn.setAttribute("aria-label", `Edit ${link.label || "link"}`);
+      editBtn.title = "Edit link";
+      editBtn.innerHTML = SOCIAL_EDIT_ICON_SVG;
+      editBtn.addEventListener("click", () => openSocialLinkForm(link));
+
+      const deleteBtn = document.createElement("button");
+      deleteBtn.type = "button";
+      deleteBtn.className = "settings-website-icon-btn is-delete";
+      deleteBtn.setAttribute("aria-label", `Delete ${link.label || "link"}`);
+      deleteBtn.title = "Delete link";
+      deleteBtn.innerHTML = SOCIAL_DELETE_ICON_SVG;
+      deleteBtn.addEventListener("click", () => deleteSocialLink(link, deleteBtn));
+
+      actions.appendChild(editBtn);
+      actions.appendChild(deleteBtn);
+
+      row.appendChild(anchor);
+      row.appendChild(actions);
+      settingsWebsiteLinksList.appendChild(row);
+    });
+
+    const hasLinks = links.length > 0;
+    settingsWebsiteLinksList.hidden = !hasLinks;
+    settingsWebsiteEmpty.style.display = hasLinks ? "none" : "block";
+
+    if (settingsWebsiteAddBtn) {
+      const atLimit = links.length >= MAX_SOCIAL_LINKS;
+      settingsWebsiteAddBtn.disabled = atLimit;
+      settingsWebsiteAddBtn.title = atLimit
+        ? `Maximum of ${MAX_SOCIAL_LINKS} links reached`
+        : "Add a website or social link";
     }
   }
 
@@ -3458,6 +4007,9 @@ window.addEventListener("DOMContentLoaded", () => {
     if (settingShowOnline) settingShowOnline.checked = Boolean(appSettings.showOnlineStatus);
     if (settingAllowInvites) settingAllowInvites.checked = Boolean(appSettings.allowRoomInvites);
     if (settingShareListening) settingShareListening.checked = Boolean(appSettings.shareListeningActivity);
+    if (settingShowActivity) {
+      settingShowActivity.checked = currentUser?.privacy?.showActivity !== false;
+    }
 
     if (settingMsgSound) settingMsgSound.checked = Boolean(appSettings.newMessageSound);
     if (settingCallSound) settingCallSound.checked = Boolean(appSettings.incomingCallSound);
@@ -3661,8 +4213,63 @@ window.addEventListener("DOMContentLoaded", () => {
     navigateTo("/account");
   });
 
-  settingsWebsiteEditBtn?.addEventListener("click", () => {
-    openUaMiniModal("website");
+  settingsWebsiteAddBtn?.addEventListener("click", () => {
+    const links = getClientSocialLinks(currentUser);
+    if (links.length >= MAX_SOCIAL_LINKS) return;
+    openSocialLinkForm(null);
+  });
+
+  settingsWebsiteCancelBtn?.addEventListener("click", () => {
+    if (socialLinkSaving) return;
+    closeSocialLinkForm();
+  });
+
+  settingsWebsiteUrlInput?.addEventListener("keydown", (e) => {
+    if (e.key === "Escape" && !socialLinkSaving) {
+      e.preventDefault();
+      e.stopPropagation();
+      closeSocialLinkForm();
+    }
+  });
+
+  settingsWebsiteForm?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (!currentUser || socialLinkSaving) return;
+
+    const checked = normalizeClientSocialUrl(settingsWebsiteUrlInput?.value || "");
+    if (!checked.ok) {
+      setSocialLinkError(checked.error);
+      settingsWebsiteUrlInput?.focus();
+      return;
+    }
+
+    const targetId = editingSocialLinkId;
+    const endpoint = targetId
+      ? `/api/user/links/${encodeURIComponent(targetId)}`
+      : "/api/user/links";
+    const method = targetId ? "PUT" : "POST";
+
+    setSocialLinkError("");
+    setSocialLinkSavingState(true);
+    try {
+      const res = await fetch(endpoint, {
+        method,
+        credentials: "same-origin",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ url: checked.url }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        setSocialLinkError(data.error || "Could not save link.");
+        return;
+      }
+      applyUpdatedSocialUser(data);
+      closeSocialLinkForm();
+    } catch (_) {
+      setSocialLinkError("Server unreachable. Please try again.");
+    } finally {
+      setSocialLinkSavingState(false);
+    }
   });
 
   settingShowOnline?.addEventListener("change", () => {
@@ -3678,6 +4285,42 @@ window.addEventListener("DOMContentLoaded", () => {
     appSettings.shareListeningActivity = settingShareListening.checked;
     saveAppSettings();
     applyLivePreferences();
+  });
+  settingShowActivity?.addEventListener("change", async () => {
+    if (!currentUser) return;
+    const nextVal = Boolean(settingShowActivity.checked);
+    const prevVal = currentUser?.privacy?.showActivity !== false;
+    currentUser = {
+      ...currentUser,
+      privacy: { ...(currentUser.privacy || {}), showActivity: nextVal },
+    };
+    localStorage.setItem("jamming_user", JSON.stringify(currentUser));
+    try {
+      const result = await savePartialProfileToBackend({ privacy: { showActivity: nextVal } });
+      if (!result.ok || !result.user) {
+        currentUser = {
+          ...currentUser,
+          privacy: { ...(currentUser.privacy || {}), showActivity: prevVal },
+        };
+        settingShowActivity.checked = prevVal;
+        localStorage.setItem("jamming_user", JSON.stringify(currentUser));
+        showGlobalToast(result.error || "Could not update activity privacy setting.", 3500);
+        return;
+      }
+      currentUser = { ...currentUser, ...result.user };
+      localStorage.setItem("jamming_user", JSON.stringify(currentUser));
+      if (profileViewModal?.classList.contains("active") && !profileViewTargetUser) {
+        populateProfileViewModal();
+      }
+    } catch (_) {
+      currentUser = {
+        ...currentUser,
+        privacy: { ...(currentUser.privacy || {}), showActivity: prevVal },
+      };
+      settingShowActivity.checked = prevVal;
+      localStorage.setItem("jamming_user", JSON.stringify(currentUser));
+      showGlobalToast("Server unreachable. Please try again.", 3500);
+    }
   });
 
   let clearCacheTimer = null;
@@ -4360,7 +5003,7 @@ window.addEventListener("DOMContentLoaded", () => {
     opt.addEventListener("click", (e) => {
       e.stopPropagation();
       if (!currentUser) return;
-      const nextPresence = (opt.dataset.presence || "").trim().toLowerCase();
+      const nextPresence = normalizePresenceKey(opt.dataset.presence);
       if (!VALID_PRESENCE_KEYS.has(nextPresence)) return;
 
       closePresenceMenu();
@@ -4378,10 +5021,16 @@ window.addEventListener("DOMContentLoaded", () => {
             if (result.ok && result.user) {
               currentUser = {
                 ...currentUser,
-                presence: result.user.presence || nextPresence,
+                presence: normalizePresenceKey(result.user.presence || nextPresence),
+                activity: result.user.activity ?? null,
               };
               localStorage.setItem("jamming_user", JSON.stringify(currentUser));
-              renderPresenceBadge(getUserPresence(currentUser), { editMode: isProfileViewEditing });
+              renderPresenceBadge(getDisplayPresenceForUser(currentUser, { isSelf: true }), {
+                editMode: isProfileViewEditing,
+              });
+              if (profileViewModal?.classList.contains("active") && !profileViewTargetUser) {
+                populateProfileViewModal();
+              }
             }
           } catch (_) {}
         });
@@ -4477,9 +5126,6 @@ window.addEventListener("DOMContentLoaded", () => {
   bindProfileViewInlineField(profileViewCountry, profileViewCountry, pvCountryInput, "country");
   bindProfileViewInlineField(profileViewGenres, profileViewGenres, pvGenresInput, "favoriteGenre");
   bindProfileViewInlineField(profileViewBio, profileViewBio, pvBioInput, "bio", { isMultiline: true });
-  bindProfileViewInlineField(profileViewWebsiteRow, profileViewWebsiteLabel, pvWebsiteInput, "website", {
-    pillEl: profileViewWebsiteRow,
-  });
 
   // Prevent active inline input/textarea blur from shifting the Save/Cancel bar on mousedown
   [pvCancelBtn, pvSaveBtn].forEach((btn) => {
@@ -4505,18 +5151,6 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
 
-    const rawSite = (pvDraft.website || "").trim();
-    let cleanWebsite = "";
-    if (rawSite) {
-      const candidate = /^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`;
-      if (!parseSafeHttpUrl(candidate)) {
-        if (pvErrorMsg) pvErrorMsg.textContent = "Please enter a valid http/https website URL.";
-        profileViewWebsiteRow?.click();
-        return;
-      }
-      cleanWebsite = candidate.slice(0, 200);
-    }
-
     const cleanFavoriteGenre = (pvDraft.favoriteGenre || "")
       .split(",")
       .map((g) => g.trim())
@@ -4532,7 +5166,6 @@ window.addEventListener("DOMContentLoaded", () => {
       country: (pvDraft.country || "").trim().slice(0, 80),
       favoriteGenre: cleanFavoriteGenre,
       bio: (pvDraft.bio || "").trim().slice(0, 160),
-      website: cleanWebsite,
       profilePic: pvDraft.profilePic || "img/dev.jpg",
       bannerUrl: (pvDraft.bannerUrl || "").trim(),
     };
@@ -7438,6 +8071,8 @@ window.addEventListener("DOMContentLoaded", () => {
     if (roomCode) pendingJoinRequestCodes.delete(roomCode);
     if (joinErrorMsg) joinErrorMsg.textContent = "";
     closeJoinModal();
+    closeProfileViewModal();
+    closeSocialFriendProfileModal();
     if (room?.roomCode) {
       await enterRoom(room);
       emitSpotifyStatusToRoom();
@@ -7451,6 +8086,8 @@ window.addEventListener("DOMContentLoaded", () => {
       if (joinErrorMsg) joinErrorMsg.textContent = msg;
       filterAndRenderCachedActiveRooms();
     }
+    if (profileViewModal?.classList.contains("active")) populateProfileViewModal();
+    if (socialFriendProfileModal && !socialFriendProfileModal.hidden) renderSocialFriendProfileCard();
     showGlobalToast(msg, 4000);
   });
 
@@ -11132,6 +11769,8 @@ window.addEventListener("DOMContentLoaded", () => {
   const dmChatBackBtn = document.getElementById("dm-chat-back-btn");
   const dmHeaderAvatarWrap = document.getElementById("dm-header-avatar-wrap");
   const dmHeaderName = document.getElementById("dm-header-name");
+  const dmHeaderStatus = document.getElementById("dm-header-status");
+  const dmHeaderStatusLabel = document.getElementById("dm-header-status-label");
   const dmVoiceCallBtn = document.getElementById("dm-voice-call-btn");
   const dmChatSearchBtn = document.getElementById("dm-chat-search-btn");
   const dmHeaderMoreBtn = document.getElementById("dm-header-more-btn");
@@ -11258,14 +11897,17 @@ window.addEventListener("DOMContentLoaded", () => {
   const sfpStatusDot = document.getElementById("sfp-status-dot");
   const sfpThoughtText = document.getElementById("sfp-thought-text");
   const sfpDisplayName = document.getElementById("sfp-display-name");
+  const sfpPresenceBadge = document.getElementById("sfp-presence-badge");
+  const sfpPresenceBadgeLabel = document.getElementById("sfp-presence-badge-label");
+  const sfpActivitySection = document.getElementById("sfp-activity-section");
+  const sfpActivityCard = document.getElementById("sfp-activity-card");
   const sfpUsername = document.getElementById("sfp-username");
   const sfpPronouns = document.getElementById("sfp-pronouns");
   const sfpCountry = document.getElementById("sfp-country");
   const sfpGenres = document.getElementById("sfp-genres");
   const sfpBio = document.getElementById("sfp-bio");
   const sfpMemberSince = document.getElementById("sfp-member-since");
-  const sfpWebsiteRow = document.getElementById("sfp-website-row");
-  const sfpWebsiteLabel = document.getElementById("sfp-website-label");
+  const sfpSocialLinks = document.getElementById("sfp-social-links");
   const sfpSpotifyRow = document.getElementById("sfp-spotify-row");
   const sfpSpotifyLabel = document.getElementById("sfp-spotify-label");
   const sfpConnectionsEmpty = document.getElementById("sfp-connections-empty");
@@ -12335,6 +12977,9 @@ window.addEventListener("DOMContentLoaded", () => {
       }
 
       body.appendChild(top);
+      if (!conv.isSavedMessages) {
+        body.appendChild(createDmStatusLineEl(conv));
+      }
       body.appendChild(bottom);
 
       row.appendChild(avatarWrap);
@@ -12383,6 +13028,7 @@ window.addEventListener("DOMContentLoaded", () => {
         bottom.appendChild(subtitleEl);
 
         body.appendChild(top);
+        body.appendChild(createDmStatusLineEl(person));
         body.appendChild(bottom);
 
         const actionBtn = document.createElement("button");
@@ -12535,6 +13181,9 @@ window.addEventListener("DOMContentLoaded", () => {
       }
 
       body.appendChild(top);
+      if (!conv.isSavedMessages) {
+        body.appendChild(createDmStatusLineEl(conv));
+      }
       body.appendChild(bottom);
       row.appendChild(avatarWrap);
       row.appendChild(body);
@@ -12720,6 +13369,21 @@ window.addEventListener("DOMContentLoaded", () => {
     renderDmAvatarWrap(dmHeaderAvatarWrap, dmActiveFriend);
     if (dmHeaderName) dmHeaderName.textContent = getDmDisplayName(dmActiveFriend);
     const isSaved = Boolean(dmActiveFriend.isSavedMessages);
+    if (dmHeaderStatus && dmHeaderStatusLabel) {
+      if (isSaved) {
+        dmHeaderStatus.hidden = true;
+      } else if (dmTypingUserId && dmTypingUserId === dmActiveFriend.friendId) {
+        dmHeaderStatus.hidden = false;
+        dmHeaderStatus.className = "dm-status-line dm-header-status is-typing";
+        dmHeaderStatusLabel.textContent = "Typing...";
+      } else {
+        const key = getDisplayPresenceForUser(dmActiveFriend, { isSelf: false });
+        const meta = PRESENCE_META[key] || PRESENCE_META.offline;
+        dmHeaderStatus.hidden = false;
+        dmHeaderStatus.className = `dm-status-line dm-header-status ${meta.dotClass}`;
+        dmHeaderStatusLabel.textContent = meta.label;
+      }
+    }
     if (dmVoiceCallBtn) dmVoiceCallBtn.hidden = isSaved;
     if (dmMenuVideoBtn) dmMenuVideoBtn.hidden = isSaved;
     if (dmMenuInviteBtn) dmMenuInviteBtn.hidden = isSaved;
@@ -14419,25 +15083,17 @@ window.addEventListener("DOMContentLoaded", () => {
       if (sfpAvatarFallback) sfpAvatarFallback.hidden = false;
     }
 
+    const displayPresenceKey = getDisplayPresenceForUser(friend, { isSelf: false });
+    const displayPresenceMeta = PRESENCE_META[displayPresenceKey] || PRESENCE_META.offline;
+
     if (sfpStatusDot) {
-      sfpStatusDot.classList.remove("is-online", "is-idle", "is-dnd");
-      const presence = getUserPresence(friend);
-      let dotTitle = "Offline";
-      if (friend.isOnline && presence !== "invisible") {
-        if (presence === "idle") {
-          sfpStatusDot.classList.add("is-idle");
-          dotTitle = "Idle";
-        } else if (presence === "dnd") {
-          sfpStatusDot.classList.add("is-dnd");
-          dotTitle = "Do not disturb";
-        } else {
-          sfpStatusDot.classList.add("is-online");
-          dotTitle = "Online";
-        }
-      }
-      sfpStatusDot.title = dotTitle;
-      sfpStatusDot.setAttribute("aria-label", dotTitle);
+      sfpStatusDot.classList.remove("is-online", "is-idle", "is-benching", "is-dnd", "is-ghosted", "is-offline");
+      sfpStatusDot.classList.add(`is-${displayPresenceKey}`);
+      sfpStatusDot.title = displayPresenceMeta.label;
+      sfpStatusDot.setAttribute("aria-label", displayPresenceMeta.label);
     }
+
+    updatePresenceBadgeEl(sfpPresenceBadge, sfpPresenceBadgeLabel, displayPresenceKey);
 
     const cleanThought = typeof friend.status === "string" ? friend.status.trim() : "";
     if (sfpThoughtText) {
@@ -14489,26 +15145,24 @@ window.addEventListener("DOMContentLoaded", () => {
       sfpMemberSince.textContent = formatMemberSince(friend.createdAt) || "Unknown";
     }
 
-    const rawSite = typeof friend.website === "string" ? friend.website.trim() : "";
-    const candidateSite = rawSite
-      ? /^https?:\/\//i.test(rawSite)
-        ? rawSite
-        : `https://${rawSite}`
-      : "";
-    const safeWebsiteHref = parseSafeHttpUrl(candidateSite);
-    const displaySite = safeWebsiteHref
-      ? safeWebsiteHref.replace(/^https?:\/\//i, "").replace(/\/+$/, "")
-      : "";
-
-    if (sfpWebsiteRow && sfpWebsiteLabel) {
-      if (safeWebsiteHref) {
-        sfpWebsiteRow.href = safeWebsiteHref;
-        sfpWebsiteRow.hidden = false;
-        sfpWebsiteLabel.textContent = displaySite;
-      } else {
-        sfpWebsiteRow.hidden = true;
-        sfpWebsiteRow.removeAttribute("href");
+    renderLiveActivitySection(
+      sfpActivitySection,
+      sfpActivityCard,
+      friend.activity || null,
+      {
+        isSelf: false,
+        onCloseModal: () => closeSocialFriendProfileModal(),
       }
+    );
+
+    const socialLinks = getClientSocialLinks(friend);
+    if (sfpSocialLinks) {
+      sfpSocialLinks.innerHTML = "";
+      socialLinks.forEach((link) => {
+        sfpSocialLinks.appendChild(
+          createPublicSocialLinkRow(link, "sfp-connection-pill", "sfp-connection-left", "sfp-ext-arrow")
+        );
+      });
     }
 
     const liveTrack =
@@ -14529,16 +15183,36 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     if (sfpConnectionsEmpty) {
-      sfpConnectionsEmpty.hidden = Boolean(safeWebsiteHref || hasSpotify);
+      sfpConnectionsEmpty.hidden = Boolean(socialLinks.length > 0 || hasSpotify);
     }
   }
 
-  function openSocialFriendProfileModal() {
+  async function openSocialFriendProfileModal() {
     if (!dmActiveFriend || dmActiveFriend.isSavedMessages || !socialFriendProfileModal) return;
+    const targetId = dmActiveFriend.friendId || dmActiveFriend.userId;
     closeSuiMoreMenu();
     renderSocialFriendProfileCard();
     socialFriendProfileModal.hidden = false;
     socialFriendProfileModal.setAttribute("aria-hidden", "false");
+    if (!targetId) return;
+    try {
+      const res = await fetch(`/api/users/${encodeURIComponent(targetId)}`, {
+        credentials: "same-origin",
+      });
+      const data = await res.json().catch(() => null);
+      if (res.ok && data?.user && dmActiveFriend && (dmActiveFriend.friendId === targetId || dmActiveFriend.userId === targetId)) {
+        dmActiveFriend = { ...dmActiveFriend, ...data.user };
+        const conv = dmConversations.find((c) => c.friendId === targetId);
+        if (conv) {
+          conv.isOnline = Boolean(data.user.isOnline);
+          conv.presence = data.user.presence || conv.presence;
+          conv.activity = data.user.activity ?? null;
+        }
+        if (!socialFriendProfileModal.hidden) {
+          renderSocialFriendProfileCard();
+        }
+      }
+    } catch (_) {}
   }
 
   function openSocialUserInfoModal() {
@@ -15403,16 +16077,32 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  socket.on("user-presence-updated", ({ userId, isOnline, lastSeenAt } = {}) => {
+  function handleIncomingUserStatusUpdate({ userId, isOnline, presence, activity, lastSeenAt } = {}) {
     if (!userId) return;
+    const hasPresence = typeof presence === "string" && presence.trim() !== "";
+    const hasActivity = activity !== undefined;
+
     const conv = dmConversations.find((c) => c.friendId === userId);
     if (conv) {
       conv.isOnline = Boolean(isOnline);
+      if (hasPresence) conv.presence = presence;
+      if (hasActivity) conv.activity = activity || null;
       if (lastSeenAt) conv.lastSeenAt = lastSeenAt;
       renderDmConversationList();
     }
+
+    const searchEntry = dmGlobalUserResults.find((u) => u && u.userId === userId);
+    if (searchEntry) {
+      searchEntry.isOnline = Boolean(isOnline);
+      if (hasPresence) searchEntry.presence = presence;
+      if (hasActivity) searchEntry.activity = activity || null;
+      renderDmConversationList();
+    }
+
     if (dmActiveFriend && !dmActiveFriend.isSavedMessages && dmActiveFriend.friendId === userId) {
       dmActiveFriend.isOnline = Boolean(isOnline);
+      if (hasPresence) dmActiveFriend.presence = presence;
+      if (hasActivity) dmActiveFriend.activity = activity || null;
       if (lastSeenAt) dmActiveFriend.lastSeenAt = lastSeenAt;
       renderDmHeader();
       if (socialUserInfoModal && !socialUserInfoModal.hidden) {
@@ -15422,7 +16112,19 @@ window.addEventListener("DOMContentLoaded", () => {
         renderSocialFriendProfileCard();
       }
     }
-  });
+
+    if (profileViewTargetUser && profileViewTargetUser.userId === userId) {
+      profileViewTargetUser.isOnline = Boolean(isOnline);
+      if (hasPresence) profileViewTargetUser.presence = presence;
+      if (hasActivity) profileViewTargetUser.activity = activity || null;
+      if (profileViewModal?.classList.contains("active")) {
+        populateProfileViewModal();
+      }
+    }
+  }
+
+  socket.on("user-status-updated", handleIncomingUserStatusUpdate);
+  socket.on("user-presence-updated", handleIncomingUserStatusUpdate);
 
   socket.on("friend-removed", ({ friendId } = {}) => {
     if (!friendId) return;

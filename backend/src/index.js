@@ -125,9 +125,668 @@
         };
         }
 
-        const VALID_PRESENCE_VALUES = new Set(["online", "idle", "dnd", "invisible"]);
+        const VALID_PRESENCE_VALUES = new Set(["online", "benching", "dnd", "ghosted"]);
+        const LEGACY_PRESENCE_MAP = {
+            idle: "benching",
+            invisible: "ghosted",
+        };
+        const userLiveState = new Map();
+
+        function normalizePresenceValue(raw) {
+            const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+            if (LEGACY_PRESENCE_MAP[clean]) return LEGACY_PRESENCE_MAP[clean];
+            return VALID_PRESENCE_VALUES.has(clean) ? clean : "online";
+        }
+
+        function parseStrictPresenceInput(raw) {
+            const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
+            if (LEGACY_PRESENCE_MAP[clean]) return LEGACY_PRESENCE_MAP[clean];
+            return VALID_PRESENCE_VALUES.has(clean) ? clean : "";
+        }
+
+        function getUserShowActivity(user) {
+            return user?.privacy?.showActivity !== false;
+        }
+
+        function formatRoomActivityFromDoc(room, startedAt) {
+            if (!room?.roomCode) return null;
+            const ownerPart = Array.isArray(room.participants)
+                ? room.participants.find((p) => p?.userId === room.ownerId)
+                : null;
+            const hostName = ownerPart?.fullName || "Jammer";
+            const roomName = String(room.roomName || "").trim() || `${hostName}'s Room`.slice(0, 60);
+            const mediaType = room.mediaType || (room.mediaUrl ? inferMediaTypeFromUrl(room.mediaUrl) : "");
+            const hasMedia = Boolean(room.mediaUrl || room.localFileName);
+            const meta = hasMedia
+                ? normalizeRoomMediaMeta(
+                    room.mediaMeta,
+                    room.mediaUrl || "",
+                    mediaType,
+                    room.localFileName || "",
+                    room.mediaTitle || "",
+                    room.mediaThumbnail || ""
+                )
+                : null;
+            return {
+                type: "room",
+                roomCode: String(room.roomCode),
+                roomName,
+                mediaTitle: hasMedia ? (meta?.title || String(room.mediaTitle || "").trim()) : "",
+                mediaPoster: hasMedia ? sanitizeOptionalHttpThumbnail(meta?.poster || room.mediaThumbnail || "") : "",
+                mediaType: hasMedia ? String(meta?.mediaType || mediaType || "") : "",
+                label: `In a Room — ${roomName}`,
+                startedAt: startedAt || Date.now(),
+            };
+        }
+
+        async function buildUserLiveActivity(userId, fallbackRoom = null, existingSockets = null) {
+            if (!userId) return null;
+            const sockets = existingSockets || (await io.in(`user:${userId}`).fetchSockets());
+            if (!Array.isArray(sockets) || sockets.length === 0) {
+                userLiveState.delete(userId);
+                return null;
+            }
+            const prev = userLiveState.get(userId)?.activity || null;
+
+            let activeRoomCode = "";
+            for (const s of sockets) {
+                const rc = typeof s.data?.roomCode === "string" ? s.data.roomCode.trim() : "";
+                if (rc) {
+                    activeRoomCode = rc;
+                    if (fallbackRoom?.roomCode === rc) break;
+                }
+            }
+
+            if (activeRoomCode) {
+                const roomDoc =
+                    fallbackRoom?.roomCode === activeRoomCode
+                        ? fallbackRoom
+                        : await Room.findOne({ roomCode: activeRoomCode }).lean().catch(() => null);
+                if (roomDoc) {
+                    const startedAt =
+                        prev?.type === "room" && prev?.roomCode === activeRoomCode && prev?.startedAt
+                            ? prev.startedAt
+                            : Date.now();
+                    return formatRoomActivityFromDoc(roomDoc, startedAt);
+                }
+            }
+
+            const startedAt =
+                prev?.type === "browsing" && prev?.startedAt ? prev.startedAt : Date.now();
+            return {
+                type: "browsing",
+                label: "Browsing Jamming",
+                startedAt,
+            };
+        }
+
+        async function decorateActivityForViewer(activity, viewerId = "") {
+            if (!activity) return null;
+            if (activity.type !== "room" || !activity.roomCode) {
+                return { ...activity };
+            }
+            let isMember = false;
+            if (viewerId) {
+                const roomDoc = await Room.findOne({ roomCode: activity.roomCode })
+                    .select("ownerId participants.userId")
+                    .lean()
+                    .catch(() => null);
+                if (roomDoc) {
+                    isMember =
+                        roomDoc.ownerId === viewerId ||
+                        (Array.isArray(roomDoc.participants) &&
+                            roomDoc.participants.some((p) => p?.userId === viewerId));
+                }
+            }
+            return { ...activity, isMember };
+        }
+
+        async function buildEnrichedProfilePayload(user, { viewerId = "", onlineSet = null, isSelf = false } = {}) {
+            const base = isSelf ? formatUserResponse(user) : formatPublicProfileResponse(user);
+            const userId = user.userId;
+            const isSocketOnline = onlineSet
+                ? onlineSet.has(userId)
+                : (await io.in(`user:${userId}`).fetchSockets()).length > 0;
+            const realPresence = normalizePresenceValue(user.presence);
+            const showActivity = getUserShowActivity(user);
+            const visibleOnline = Boolean(isSocketOnline && realPresence !== "ghosted");
+            const publicPresence = isSelf ? realPresence : (visibleOnline ? realPresence : "offline");
+
+            let activity = null;
+            if (isSocketOnline && realPresence !== "ghosted" && showActivity) {
+                const rawActivity = await buildUserLiveActivity(userId);
+                activity = rawActivity ? await decorateActivityForViewer(rawActivity, viewerId) : null;
+            }
+
+            return {
+                ...base,
+                isOnline: isSelf ? Boolean(isSocketOnline) : visibleOnline,
+                presence: publicPresence,
+                activity,
+            };
+        }
+        const MAX_SOCIAL_LINKS = 8;
+        const SOCIAL_LINK_META_TIMEOUT_MS = 3000;
+        const LEGACY_WEBSITE_LINK_ID = "legacy-website";
+        const DISALLOWED_LINK_SCHEMES = new Set([
+            "javascript",
+            "data",
+            "vbscript",
+            "file",
+            "ftp",
+            "blob",
+            "about",
+            "mailto",
+            "tel",
+        ]);
+
+        function svgToDataUri(svg) {
+            return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg.trim())}`;
+        }
+
+        const KNOWN_SOCIAL_PLATFORMS = [
+            {
+                key: "pinterest",
+                label: "Pinterest",
+                domain: "pinterest.com",
+                match: (host) =>
+                    host === "pin.it" ||
+                    host.endsWith(".pin.it") ||
+                    host === "pinterest.com" ||
+                    host.endsWith(".pinterest.com") ||
+                    /^(?:[a-z0-9-]+\.)*pinterest\.(?:com|co\.[a-z]{2}|[a-z]{2,3})(?:\.[a-z]{2})?$/.test(host),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#E60023"/><path fill="#fff" d="M12.1 5.6c-3.9 0-5.9 2.6-5.9 5.3 0 1.3.7 2.9 1.9 3.4.2.1.3 0 .4-.2l.3-1.1c0-.1 0-.2-.1-.4-.4-.5-.7-1.2-.7-2 0-1.9 1.5-3.8 3.9-3.8 2.1 0 3.5 1.4 3.5 3.3 0 2.3-1.2 4.1-2.8 4.1-.9 0-1.5-.7-1.3-1.6.2-1 .7-2.1.7-2.8 0-.6-.4-1.2-1.1-1.2-.8 0-1.5.8-1.5 1.9 0 .7.2 1.2.2 1.2l-.9 3.9c-.2 1-.1 2.4 0 2.6 0 .1.1.1.2 0 .1-.1 1.1-1.4 1.4-2.5l.6-2.2c.3.6 1.2 1 2.1 1 2.7 0 4.6-2.5 4.6-5.7 0-2.9-2.4-5.2-5.5-5.2z"/></svg>'
+                ),
+            },
+            {
+                key: "instagram",
+                label: "Instagram",
+                domain: "instagram.com",
+                match: (host) =>
+                    host === "instagram.com" ||
+                    host.endsWith(".instagram.com") ||
+                    host === "instagr.am" ||
+                    host.endsWith(".instagr.am"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><defs><linearGradient id="ig" x1="0" y1="1" x2="1" y2="0"><stop offset="0%" stop-color="#FEDA75"/><stop offset="28%" stop-color="#FA7E1E"/><stop offset="56%" stop-color="#D62976"/><stop offset="82%" stop-color="#962FBF"/><stop offset="100%" stop-color="#4F5BD5"/></linearGradient></defs><rect x="1.5" y="1.5" width="21" height="21" rx="6" fill="url(#ig)"/><rect x="5.5" y="5.5" width="13" height="13" rx="3.8" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="12" cy="12" r="3.1" fill="none" stroke="#fff" stroke-width="1.8"/><circle cx="15.9" cy="8.1" r="1.05" fill="#fff"/></svg>'
+                ),
+            },
+            {
+                key: "youtube",
+                label: "YouTube",
+                domain: "youtube.com",
+                match: (host) =>
+                    host === "youtube.com" ||
+                    host.endsWith(".youtube.com") ||
+                    host === "youtu.be" ||
+                    host.endsWith(".youtu.be"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="4.5" width="21" height="15" rx="4.5" fill="#FF0000"/><path fill="#fff" d="M10 8.8l6 3.2-6 3.2V8.8z"/></svg>'
+                ),
+            },
+            {
+                key: "github",
+                label: "GitHub",
+                domain: "github.com",
+                match: (host) => host === "github.com" || host.endsWith(".github.com"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#181717" stroke="rgba(255,255,255,0.22)" stroke-width="0.8"/><path fill="#fff" fill-rule="evenodd" d="M12 4.8a7.2 7.2 0 0 0-2.28 14.03c.36.07.49-.16.49-.35v-1.22c-2 .44-2.42-.97-2.42-.97-.33-.83-.8-1.05-.8-1.05-.65-.45.05-.44.05-.44.72.05 1.1.74 1.1.74.64 1.1 1.68.78 2.09.6.06-.47.25-.78.46-.96-1.6-.18-3.28-.8-3.28-3.56 0-.79.28-1.43.74-1.93-.08-.18-.32-.91.07-1.9 0 0 .6-.19 1.98.74a6.8 6.8 0 0 1 3.6 0c1.38-.93 1.98-.74 1.98-.74.39.99.15 1.72.07 1.9.46.5.74 1.14.74 1.93 0 2.77-1.68 3.38-3.29 3.56.26.22.49.66.49 1.33v1.97c0 .19.13.42.5.35A7.2 7.2 0 0 0 12 4.8z"/></svg>'
+                ),
+            },
+            {
+                key: "x",
+                label: "X",
+                domain: "x.com",
+                match: (host) =>
+                    host === "x.com" ||
+                    host.endsWith(".x.com") ||
+                    host === "twitter.com" ||
+                    host.endsWith(".twitter.com"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#0B0B0F" stroke="rgba(255,255,255,0.24)" stroke-width="0.9"/><path fill="#fff" d="M16.9 6h2.2l-4.8 5.5 5.65 7.5h-4.42l-3.46-4.53L8.1 19H5.9l5.14-5.88L5.62 6h4.53l3.13 4.14L16.9 6zm-.77 11.7h1.22L9.5 7.23H8.19l7.94 10.47z"/></svg>'
+                ),
+            },
+            {
+                key: "discord",
+                label: "Discord",
+                domain: "discord.com",
+                match: (host) =>
+                    host === "discord.gg" ||
+                    host.endsWith(".discord.gg") ||
+                    host === "discord.com" ||
+                    host.endsWith(".discord.com") ||
+                    host === "discordapp.com" ||
+                    host.endsWith(".discordapp.com"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#5865F2"/><path fill="#fff" d="M16.8 8.3a11.3 11.3 0 0 0-2.8-.87l-.35.72a10.4 10.4 0 0 0-3.3 0l-.35-.72a11.3 11.3 0 0 0-2.8.87C5.42 10.95 4.94 13.53 5.18 16.07a11.4 11.4 0 0 0 3.43 1.73l.74-1.2a7.4 7.4 0 0 1-1.15-.55l.28-.22a8.2 8.2 0 0 0 7.04 0l.28.22c-.37.22-.76.4-1.15.55l.74 1.2a11.4 11.4 0 0 0 3.43-1.73c.29-2.95-.49-5.51-2.02-7.77zM9.8 14.53c-.68 0-1.23-.62-1.23-1.38 0-.77.54-1.39 1.23-1.39.69 0 1.24.62 1.23 1.39 0 .76-.54 1.38-1.23 1.38zm4.4 0c-.68 0-1.23-.62-1.23-1.38 0-.77.54-1.39 1.23-1.39.69 0 1.24.62 1.23 1.39 0 .76-.54 1.38-1.23 1.38z"/></svg>'
+                ),
+            },
+            {
+                key: "linkedin",
+                label: "LinkedIn",
+                domain: "linkedin.com",
+                match: (host) => host === "linkedin.com" || host.endsWith(".linkedin.com"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="4.5" fill="#0A66C2"/><path fill="#fff" d="M7.6 9.9H5.2v7.9h2.4V9.9zM6.4 6.1a1.42 1.42 0 1 0 0 2.84 1.42 1.42 0 0 0 0-2.84zM18.8 13.3c0-2.34-1.25-3.43-2.91-3.43-1.34 0-1.94.74-2.28 1.26V9.9h-2.4c.03.68 0 7.9 0 7.9h2.4v-4.41c0-.24.02-.47.09-.64.19-.47.62-.96 1.34-.96.95 0 1.33.72 1.33 1.78v4.23h2.4v-4.5z"/></svg>'
+                ),
+            },
+            {
+                key: "tiktok",
+                label: "TikTok",
+                domain: "tiktok.com",
+                match: (host) => host === "tiktok.com" || host.endsWith(".tiktok.com"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#0B0B0F" stroke="rgba(255,255,255,0.22)" stroke-width="0.9"/><path fill="#25F4EE" d="M14.3 5.6h-2.1v8.7a1.85 1.85 0 1 1-1.3-1.77V10.4a3.95 3.95 0 1 0 3.4 3.9V9.6a5.1 5.1 0 0 0 2.9.9V8.4a3 3 0 0 1-2.9-2.8z" transform="translate(-0.45,-0.3)"/><path fill="#FE2C55" d="M14.3 5.6h-2.1v8.7a1.85 1.85 0 1 1-1.3-1.77V10.4a3.95 3.95 0 1 0 3.4 3.9V9.6a5.1 5.1 0 0 0 2.9.9V8.4a3 3 0 0 1-2.9-2.8z" transform="translate(0.45,0.3)"/><path fill="#fff" d="M14.3 5.6h-2.1v8.7a1.85 1.85 0 1 1-1.3-1.77V10.4a3.95 3.95 0 1 0 3.4 3.9V9.6a5.1 5.1 0 0 0 2.9.9V8.4a3 3 0 0 1-2.9-2.8z"/></svg>'
+                ),
+            },
+            {
+                key: "twitch",
+                label: "Twitch",
+                domain: "twitch.tv",
+                match: (host) => host === "twitch.tv" || host.endsWith(".twitch.tv"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#9146FF"/><path fill="#fff" d="M7.3 5.5L5.8 8.3v8.4h3v2.3l2.3-2.3h2.3l4.8-4.8V5.5H7.3zm9.4 5.9l-2.1 2.1h-2.5l-1.9 1.9v-1.9H7.6V7h9.1v4.4zM14 8.7h1.4v3.4H14V8.7zm-3.1 0h1.4v3.4h-1.4V8.7z"/></svg>'
+                ),
+            },
+            {
+                key: "reddit",
+                label: "Reddit",
+                domain: "reddit.com",
+                match: (host) => host === "reddit.com" || host.endsWith(".reddit.com"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#FF4500"/><path fill="#fff" d="M18.4 11.7a1.5 1.5 0 0 0-2.54-1.06 7.3 7.3 0 0 0-3.5-.98l.6-2.8 1.95.42a1.1 1.1 0 1 0 .16-.75l-2.25-.48a.38.38 0 0 0-.45.29l-.67 3.16a7.3 7.3 0 0 0-3.55.98 1.5 1.5 0 1 0-1.64 2.46c-.03.2-.05.4-.05.6 0 2.75 3.18 4.98 7.1 4.98s7.1-2.23 7.1-4.98c0-.2-.02-.4-.05-.6a1.5 1.5 0 0 0 .84-1.24zM9.4 13.7a1.1 1.1 0 1 1 2.2 0 1.1 1.1 0 0 1-2.2 0zm5.2 2.9c-.74.74-2.16.8-2.6.8s-1.86-.06-2.6-.8a.38.38 0 0 1 .54-.54c.47.47 1.48.59 2.06.59s1.59-.12 2.06-.59a.38.38 0 0 1 .54.54zm-.2-1.8a1.1 1.1 0 1 1 0-2.2 1.1 1.1 0 0 1 0 2.2z"/></svg>'
+                ),
+            },
+            {
+                key: "snapchat",
+                label: "Snapchat",
+                domain: "snapchat.com",
+                match: (host) => host === "snapchat.com" || host.endsWith(".snapchat.com"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#FFFC00"/><path fill="#fff" stroke="#000" stroke-width="1.25" stroke-linejoin="round" d="M12 5.4c2.4 0 3.9 1.68 3.9 4.2v1.25l1.05-.33a.62.62 0 0 1 .4 1.17l-1.35.62c.12.76.82 2.13 2.35 2.52.27.07.3.42.06.55-.52.28-1.15.42-1.84.51-.12.34-.18.7-.42.84-.27.15-.74.05-1.35.14-.62.08-1.26.78-2.8.78s-2.18-.7-2.8-.78c-.61-.09-1.08.01-1.35-.14-.24-.14-.3-.5-.42-.84-.69-.09-1.32-.23-1.84-.51-.24-.13-.21-.48.06-.55 1.53-.39 2.23-1.76 2.35-2.52l-1.35-.62a.62.62 0 0 1 .4-1.17l1.05.33V9.6c0-2.52 1.5-4.2 3.9-4.2z"/></svg>'
+                ),
+            },
+            {
+                key: "soundcloud",
+                label: "SoundCloud",
+                domain: "soundcloud.com",
+                match: (host) => host === "soundcloud.com" || host.endsWith(".soundcloud.com"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><rect x="1.5" y="1.5" width="21" height="21" rx="5.5" fill="#FF5500"/><path fill="#fff" d="M16.9 11.4a2.4 2.4 0 0 0-.62.08 3.6 3.6 0 0 0-6.83-.68v4.85h7.45a2.12 2.12 0 0 0 0-4.25zM8.2 11.3h-.95v4.35h.95V11.3zm-1.85.95H5.4v3.4h.95v-3.4zm-1.85 1.1H3.7v2.3h.8v-2.3z"/></svg>'
+                ),
+            },
+            {
+                key: "spotify",
+                label: "Spotify",
+                domain: "open.spotify.com",
+                match: (host) =>
+                    host === "open.spotify.com" ||
+                    host === "spotify.com" ||
+                    host.endsWith(".spotify.com") ||
+                    host === "spoti.fi" ||
+                    host.endsWith(".spoti.fi"),
+                iconUrl: svgToDataUri(
+                    '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24"><circle cx="12" cy="12" r="11" fill="#1DB954"/><path fill="#fff" d="M16.59 14.42c-.18.3-.56.39-.86.21-2.35-1.44-5.3-1.76-8.79-.96-.33.07-.67-.14-.74-.47-.08-.34.13-.67.47-.75 3.81-.87 7.07-.5 9.71 1.12.29.18.39.56.21.85zm1.22-2.72c-.23.37-.71.48-1.07.26-2.69-1.65-6.79-2.13-9.97-1.17-.41.13-.85-.1-.97-.52-.13-.41.11-.85.52-.97 3.63-1.1 8.15-.57 11.23 1.33.37.23.48.71.26 1.07zm.11-2.84c-3.23-1.91-8.54-2.09-11.62-1.15-.49.15-1.02-.13-1.17-.62-.15-.49.13-1.02.62-1.17 3.53-1.07 9.4-.86 13.12 1.34.44.26.59.84.33 1.28-.27.44-.84.59-1.28.32z"/></svg>'
+                ),
+            },
+        ];
+
+        function stripCommonSubdomain(hostname) {
+            return String(hostname || "").toLowerCase().trim().replace(/^(?:www|m|mobile)\./, "");
+        }
+
+        function matchKnownSocialPlatform(rawUrl) {
+            try {
+                const host = stripCommonSubdomain(new URL(rawUrl).hostname);
+                return KNOWN_SOCIAL_PLATFORMS.find((p) => p.match(host)) || null;
+            } catch {
+                return null;
+            }
+        }
+
+        function capitalizeDomainLabel(domain) {
+            const clean = stripCommonSubdomain(domain);
+            if (!clean) return "Website";
+            const parts = clean.split(".").filter(Boolean);
+            let stem = parts[0] || clean;
+            if (parts.length >= 3 && parts[parts.length - 1].length === 2 && ["co", "com", "org", "net", "gov", "edu", "ac"].includes(parts[parts.length - 2])) {
+                stem = parts[parts.length - 3] || stem;
+            } else if (parts.length >= 2) {
+                stem = parts[parts.length - 2] || stem;
+            }
+            const words = stem.split(/[-_]+/).filter(Boolean);
+            if (!words.length) return "Website";
+            return words
+                .map((w) => w.charAt(0).toUpperCase() + w.slice(1))
+                .join(" ")
+                .slice(0, 48);
+        }
+
+        function buildGoogleFaviconUrl(domain) {
+            const clean = stripCommonSubdomain(domain);
+            if (!clean) return "";
+            return `https://www.google.com/s2/favicons?domain=${encodeURIComponent(clean)}&sz=64`;
+        }
+
+        function isSafeSocialIconUrl(raw) {
+            const clean = typeof raw === "string" ? raw.trim() : "";
+            if (!clean || clean.length > 4000) return false;
+            if (clean.startsWith("data:image/svg+xml;charset=utf-8,")) return true;
+            return isValidSafeHttpUrl(clean);
+        }
+
+        function normalizeSocialLinkInputUrl(raw) {
+            if (typeof raw !== "string") {
+                return { ok: false, error: "Please enter a valid http/https website URL." };
+            }
+            const trimmed = raw.trim();
+            if (!trimmed) {
+                return { ok: false, error: "Please paste a profile or website link." };
+            }
+            if (trimmed.length > 500 || /\s/.test(trimmed) || trimmed.startsWith("//")) {
+                return { ok: false, error: "Please enter a valid http/https website URL." };
+            }
+
+            const schemeMatch = trimmed.match(/^([a-zA-Z][a-zA-Z0-9+.-]*):/);
+            let candidate = trimmed;
+            if (schemeMatch) {
+                const scheme = schemeMatch[1].toLowerCase();
+                if (scheme === "http" || scheme === "https") {
+                    if (!/^https?:\/\/[^/]/i.test(trimmed)) {
+                        return { ok: false, error: "Please enter a valid http/https website URL." };
+                    }
+                    candidate = trimmed;
+                } else if (DISALLOWED_LINK_SCHEMES.has(scheme) || /^[a-zA-Z][a-zA-Z0-9+.-]*:\/\//.test(trimmed)) {
+                    return { ok: false, error: "Only http:// and https:// links are allowed." };
+                } else {
+                    const afterColon = trimmed.slice(schemeMatch[0].length);
+                    if (!/^\d{1,5}(?:[/?#]|$)/.test(afterColon)) {
+                        return { ok: false, error: "Only http:// and https:// links are allowed." };
+                    }
+                    candidate = `https://${trimmed}`;
+                }
+            } else {
+                candidate = `https://${trimmed}`;
+            }
+
+            try {
+                const parsed = new URL(candidate);
+                if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+                    return { ok: false, error: "Only http:// and https:// links are allowed." };
+                }
+                if (parsed.username || parsed.password) {
+                    return { ok: false, error: "Please remove credentials from the link URL." };
+                }
+                const host = parsed.hostname.toLowerCase();
+                if (!host || !host.includes(".")) {
+                    return { ok: false, error: "Please enter a valid website URL (e.g. https://example.com)." };
+                }
+                return { ok: true, url: candidate, domain: stripCommonSubdomain(host) };
+            } catch {
+                return { ok: false, error: "Please enter a valid http/https website URL." };
+            }
+        }
+
+        function buildSyncSocialLinkFallback(rawUrl, id = LEGACY_WEBSITE_LINK_ID) {
+            const normalized = normalizeSocialLinkInputUrl(rawUrl);
+            if (!normalized.ok) return null;
+            const known = matchKnownSocialPlatform(normalized.url);
+            if (known) {
+                return {
+                    id,
+                    url: normalized.url,
+                    label: known.label,
+                    iconUrl: known.iconUrl,
+                    domain: known.domain,
+                };
+            }
+            return {
+                id,
+                url: normalized.url,
+                label: capitalizeDomainLabel(normalized.domain),
+                iconUrl: buildGoogleFaviconUrl(normalized.domain),
+                domain: normalized.domain,
+            };
+        }
+
+        function cleanCustomSiteName(rawName, domain) {
+            let s = String(rawName || "").replace(/[\u0000-\u001F\u007F]/g, " ").replace(/\s+/g, " ").trim();
+            if (!s || isGenericBlockedPageTitle(s) || looksLikeRawUrlOrId(s)) {
+                return capitalizeDomainLabel(domain);
+            }
+            const parts = s.split(/\s*(?:\||—|–|·|•|\s-\s)\s*/).map((p) => p.trim()).filter(Boolean);
+            if (parts.length > 1) {
+                const picked = parts.find((p) => !isGenericBlockedPageTitle(p) && !looksLikeRawUrlOrId(p) && p.length >= 2) || parts[0];
+                s = picked;
+            }
+            if (!s || isGenericBlockedPageTitle(s)) {
+                return capitalizeDomainLabel(domain);
+            }
+            return s.slice(0, 48);
+        }
+
+        function extractHtmlFaviconUrl(html, baseUrl) {
+            const linkTags = html.match(/<link\b[^>]*>/gi) || [];
+            const candidates = [];
+            for (const tag of linkTags) {
+                const relMatch = tag.match(/\brel\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+                const hrefMatch = tag.match(/\bhref\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+                if (!relMatch || !hrefMatch) continue;
+                const rel = decodeHtmlEntitiesBasic(relMatch[1] ?? relMatch[2] ?? relMatch[3] ?? "").toLowerCase().trim();
+                const rawHref = decodeHtmlEntitiesBasic(hrefMatch[1] ?? hrefMatch[2] ?? hrefMatch[3] ?? "").trim();
+                if (!rawHref) continue;
+
+                const tokens = rel.split(/\s+/);
+                let score = 0;
+                if (tokens.includes("apple-touch-icon") || tokens.includes("apple-touch-icon-precomposed")) {
+                    score = 300;
+                } else if (tokens.includes("icon")) {
+                    score = 200;
+                } else {
+                    continue;
+                }
+
+                const sizesMatch = tag.match(/\bsizes\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+                const sizes = (sizesMatch?.[1] ?? sizesMatch?.[2] ?? sizesMatch?.[3] ?? "").toLowerCase();
+                if (sizes === "any") {
+                    score += 80;
+                } else {
+                    const sizeNumMatch = sizes.match(/(\d{2,4})x\1/);
+                    if (sizeNumMatch) {
+                        const px = Math.min(Number(sizeNumMatch[1]) || 0, 256);
+                        score += Math.round(px / 4);
+                    }
+                }
+                const typeMatch = tag.match(/\btype\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'=<>`]+))/i);
+                const mime = (typeMatch?.[1] ?? typeMatch?.[2] ?? typeMatch?.[3] ?? "").toLowerCase();
+                if (mime.includes("svg")) score += 40;
+                else if (mime.includes("png")) score += 20;
+
+                try {
+                    const resolved = new URL(rawHref, baseUrl).href;
+                    const safe = sanitizeOptionalHttpThumbnail(resolved);
+                    if (safe) candidates.push({ url: safe, score });
+                } catch {}
+            }
+            candidates.sort((a, b) => b.score - a.score);
+            return candidates[0]?.url || "";
+        }
+
+        async function resolveSocialLinkMetadata(rawUrl) {
+            const fallback = buildSyncSocialLinkFallback(rawUrl, "");
+            if (!fallback) return null;
+
+            const pastedUrl = fallback.url;
+            const totalController = new AbortController();
+            const totalTimer = setTimeout(() => totalController.abort(), SOCIAL_LINK_META_TIMEOUT_MS);
+            let resolvedUrl = pastedUrl;
+            let resolvedDomain = fallback.domain;
+
+            try {
+                const { response, finalUrl } = await fetchWithSafeRedirects(
+                    pastedUrl,
+                    {
+                        headers: {
+                            "User-Agent": MEDIA_BROWSER_USER_AGENT,
+                            Accept: "text/html,application/xhtml+xml;q=0.9,*/*;q=0.5",
+                            "Accept-Language": "en-US,en;q=0.9",
+                        },
+                        timeoutMs: SOCIAL_LINK_META_TIMEOUT_MS,
+                        signal: totalController.signal,
+                    },
+                    5
+                );
+                if (finalUrl && isValidSafeHttpUrl(finalUrl)) {
+                    resolvedUrl = finalUrl;
+                    try {
+                        resolvedDomain = stripCommonSubdomain(new URL(finalUrl).hostname) || fallback.domain;
+                    } catch {}
+                }
+
+                const knownAfterRedirect = matchKnownSocialPlatform(resolvedUrl);
+                if (knownAfterRedirect) {
+                    try { await response.body?.cancel?.(); } catch {}
+                    return {
+                        url: pastedUrl,
+                        label: knownAfterRedirect.label,
+                        iconUrl: knownAfterRedirect.iconUrl,
+                        domain: knownAfterRedirect.domain,
+                    };
+                }
+
+                const knownOriginal = matchKnownSocialPlatform(pastedUrl);
+                if (knownOriginal) {
+                    try { await response.body?.cancel?.(); } catch {}
+                    return {
+                        url: pastedUrl,
+                        label: knownOriginal.label,
+                        iconUrl: knownOriginal.iconUrl,
+                        domain: knownOriginal.domain,
+                    };
+                }
+
+                const ct = String(response.headers.get("content-type") || "").toLowerCase();
+                if (response.ok && (ct.includes("text/html") || ct.includes("application/xhtml"))) {
+                    let html = "";
+                    const maxBytes = 102400;
+                    if (response.body?.getReader) {
+                        const reader = response.body.getReader();
+                        const chunks = [];
+                        let bytes = 0;
+                        while (bytes < maxBytes) {
+                            const { done, value } = await reader.read();
+                            if (done) break;
+                            if (value && value.byteLength > 0) {
+                                chunks.push(value);
+                                bytes += value.byteLength;
+                            }
+                        }
+                        try { await reader.cancel(); } catch {}
+                        html = Buffer.concat(chunks).subarray(0, maxBytes).toString("utf8");
+                    } else {
+                        html = (await response.text()).slice(0, maxBytes);
+                    }
+
+                    const ogSiteName = extractHtmlMetaContent(html, "property", "og:site_name");
+                    const titleTagMatch = html.match(/<title\b[^>]*>([\s\S]*?)<\/title>/i);
+                    const rawTitle = titleTagMatch?.[1] ? decodeHtmlEntitiesBasic(titleTagMatch[1]).trim() : "";
+                    const label = ogSiteName
+                        ? cleanCustomSiteName(ogSiteName, resolvedDomain)
+                        : rawTitle
+                        ? cleanCustomSiteName(rawTitle, resolvedDomain)
+                        : capitalizeDomainLabel(resolvedDomain);
+                    const faviconUrl = extractHtmlFaviconUrl(html, resolvedUrl) || buildGoogleFaviconUrl(resolvedDomain);
+
+                    return {
+                        url: pastedUrl,
+                        label,
+                        iconUrl: faviconUrl,
+                        domain: resolvedDomain,
+                    };
+                }
+                try { await response.body?.cancel?.(); } catch {}
+            } catch {} finally {
+                clearTimeout(totalTimer);
+            }
+
+            const knownFallback = matchKnownSocialPlatform(resolvedUrl) || matchKnownSocialPlatform(pastedUrl);
+            if (knownFallback) {
+                return {
+                    url: pastedUrl,
+                    label: knownFallback.label,
+                    iconUrl: knownFallback.iconUrl,
+                    domain: knownFallback.domain,
+                };
+            }
+
+            return {
+                url: pastedUrl,
+                label: capitalizeDomainLabel(resolvedDomain),
+                iconUrl: buildGoogleFaviconUrl(resolvedDomain),
+                domain: resolvedDomain,
+            };
+        }
+
+        function formatSocialLinksForUser(user) {
+            const rawList = Array.isArray(user?.socialLinks) ? user.socialLinks : [];
+            const sanitized = [];
+            for (const entry of rawList) {
+                if (!entry || typeof entry !== "object") continue;
+                const normalized = normalizeSocialLinkInputUrl(entry.url);
+                if (!normalized.ok) continue;
+                const id = typeof entry.id === "string" && entry.id.trim()
+                    ? entry.id.trim().slice(0, 64)
+                    : crypto.randomUUID();
+                const known = matchKnownSocialPlatform(normalized.url) ||
+                    (entry.domain ? KNOWN_SOCIAL_PLATFORMS.find((p) => p.match(stripCommonSubdomain(entry.domain))) : null);
+                const domain = stripCommonSubdomain(entry.domain || known?.domain || normalized.domain) || normalized.domain;
+                const label = known
+                    ? known.label
+                    : (typeof entry.label === "string" && entry.label.trim()
+                        ? entry.label.trim().slice(0, 48)
+                        : capitalizeDomainLabel(domain));
+                const iconUrl = known
+                    ? known.iconUrl
+                    : (isSafeSocialIconUrl(entry.iconUrl)
+                        ? entry.iconUrl.trim()
+                        : buildGoogleFaviconUrl(domain));
+                sanitized.push({ id, url: normalized.url, label, iconUrl, domain });
+                if (sanitized.length >= MAX_SOCIAL_LINKS) break;
+            }
+            if (sanitized.length > 0) return sanitized;
+
+            const legacyRaw =
+                (typeof user?.website === "string" && user.website.trim()) ||
+                (typeof user?.socialLink === "string" && user.socialLink.trim()) ||
+                "";
+            if (legacyRaw) {
+                const legacyEntry = buildSyncSocialLinkFallback(legacyRaw, LEGACY_WEBSITE_LINK_ID);
+                if (legacyEntry) return [legacyEntry];
+            }
+            return [];
+        }
+
+        function ensureUserSocialLinksArray(user) {
+            if (!Array.isArray(user.socialLinks)) {
+                user.socialLinks = [];
+            }
+            if (user.socialLinks.length === 0) {
+                const legacyRaw =
+                    (typeof user.website === "string" && user.website.trim()) ||
+                    (typeof user.socialLink === "string" && user.socialLink.trim()) ||
+                    "";
+                if (legacyRaw) {
+                    const legacyEntry = buildSyncSocialLinkFallback(legacyRaw, LEGACY_WEBSITE_LINK_ID);
+                    if (legacyEntry) {
+                        user.socialLinks.push(legacyEntry);
+                    }
+                }
+            }
+        }
 
         function formatPublicProfileResponse(user) {
+        const socialLinks = formatSocialLinksForUser(user);
         return {
             userId: user.userId,
             fullName: user.fullName || "Jammer",
@@ -137,8 +796,9 @@
             pronouns: user.pronouns || "",
             country: user.country || "",
             status: user.status || "",
-            presence: VALID_PRESENCE_VALUES.has(user.presence) ? user.presence : "online",
-            website: user.website || "",
+            presence: normalizePresenceValue(user.presence),
+            website: socialLinks[0]?.url || "",
+            socialLinks,
             favoriteGenre: user.favoriteGenre || "",
             bio: user.bio || "",
             spotifyConnected: Boolean(user.spotifyRefreshToken || user.spotifyAccessToken),
@@ -149,6 +809,9 @@
         function formatUserResponse(user) {
         return {
             ...formatPublicProfileResponse(user),
+            privacy: {
+                showActivity: getUserShowActivity(user),
+            },
             email: user.email || "",
             phone: user.phone || "",
             provider: user.provider,
@@ -1955,12 +2618,13 @@
             if (authenticatedUserId === userId && !viewerId) {
             setJammingSessionCookie(req, res, user.userId);
             }
-            res.json({
-            user:
-                !isViewingOther && authenticatedUserId === userId
-                ? formatUserResponse(user)
-                : formatPublicProfileResponse(user),
+            const isSelf = !isViewingOther && authenticatedUserId === userId;
+            const viewerForPrivacy = isSelf ? userId : (authenticatedUserId || viewerId || "");
+            const enriched = await buildEnrichedProfilePayload(user, {
+                viewerId: viewerForPrivacy,
+                isSelf,
             });
+            res.json({ user: enriched });
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
@@ -1984,6 +2648,8 @@
             profilePic,
             bannerUrl,
             mfaEnabled,
+            privacy,
+            showActivity,
             } = req.body || {};
 
             if (fullName !== undefined && (typeof fullName !== "string" || !fullName.trim())) {
@@ -2059,23 +2725,51 @@
             if (typeof status === "string") {
             user.status = status.trim().slice(0, 40);
             }
+            let presenceChanged = false;
+            let showActivityChanged = false;
             if (presence !== undefined) {
-            const cleanPresence = typeof presence === "string" ? presence.trim().toLowerCase() : "";
-            if (!VALID_PRESENCE_VALUES.has(cleanPresence)) {
+            const cleanPresence = parseStrictPresenceInput(presence);
+            if (!cleanPresence) {
                 return res.status(400).json({ error: "Invalid presence status value." });
             }
             user.presence = cleanPresence;
+            presenceChanged = true;
+            }
+            const nextShowActivity =
+                typeof privacy?.showActivity === "boolean"
+                    ? privacy.showActivity
+                    : typeof showActivity === "boolean"
+                    ? showActivity
+                    : undefined;
+            if (nextShowActivity !== undefined) {
+                const prevShow = getUserShowActivity(user);
+                user.privacy = { showActivity: nextShowActivity };
+                showActivityChanged = prevShow !== nextShowActivity;
             }
             if (typeof website === "string") {
             const rawSite = website.trim();
             if (!rawSite) {
+                if ((user.website || "").trim()) {
                 user.website = "";
+                if (Array.isArray(user.socialLinks) && user.socialLinks.length === 1 && user.socialLinks[0]?.id === LEGACY_WEBSITE_LINK_ID) {
+                    user.socialLinks = [];
+                }
+                }
             } else {
                 const candidate = /^https?:\/\//i.test(rawSite) ? rawSite : `https://${rawSite}`;
                 if (!isValidSafeHttpUrl(candidate)) {
                 return res.status(400).json({ error: "Please enter a valid http/https website URL." });
                 }
-                user.website = candidate.slice(0, 200);
+                const nextSite = candidate.slice(0, 200);
+                if (nextSite !== (user.website || "").trim()) {
+                user.website = nextSite;
+                if (!Array.isArray(user.socialLinks) || user.socialLinks.length === 0) {
+                    const resolved = await resolveSocialLinkMetadata(nextSite);
+                    if (resolved) {
+                    user.socialLinks = [{ id: crypto.randomUUID(), ...resolved }];
+                    }
+                }
+                }
             }
             }
             if (typeof favoriteGenre === "string") {
@@ -2103,15 +2797,162 @@
             }
 
             await user.save();
-            if (presence !== undefined) {
+            if (presenceChanged || showActivityChanged) {
             const activeSockets = await io.in(`user:${user.userId}`).fetchSockets();
-            broadcastUserPresence(user.userId, activeSockets.length > 0);
+            await broadcastUserPresence(user.userId, activeSockets.length > 0);
             }
-            res.json({ message: "Saved!", user: formatUserResponse(user) });
+            const enrichedSelf = await buildEnrichedProfilePayload(user, {
+                viewerId: user.userId,
+                isSelf: true,
+            });
+            res.json({ message: "Saved!", user: enrichedSelf });
         } catch (err) {
             if (err?.code === 11000) {
             return res.status(409).json({ error: "That email or phone number is already in use." });
             }
+            res.status(500).json({ error: err.message });
+        }
+        });
+
+        // 2d-ter. Social / Website Connection Links CRUD
+        app.get("/api/user/links", requireSessionUser, async (req, res) => {
+        try {
+            const user = await User.findOne({ userId: req.authUserId }).lean();
+            if (!user) {
+            return res.status(404).json({ error: "User account not found." });
+            }
+            res.json({
+            socialLinks: formatSocialLinksForUser(user),
+            maxLinks: MAX_SOCIAL_LINKS,
+            });
+        } catch (err) {
+            res.status(500).json({ error: err.message });
+        }
+        });
+
+        app.post("/api/user/links", requireSessionUser, async (req, res) => {
+        try {
+            const rawUrl = typeof req.body?.url === "string" ? req.body.url : "";
+            const check = normalizeSocialLinkInputUrl(rawUrl);
+            if (!check.ok) {
+            return res.status(400).json({ error: check.error });
+            }
+
+            const user = await User.findOne({ userId: req.authUserId });
+            if (!user) {
+            return res.status(404).json({ error: "User account not found." });
+            }
+
+            ensureUserSocialLinksArray(user);
+            if (user.socialLinks.length >= MAX_SOCIAL_LINKS) {
+            return res.status(400).json({ error: `You can add up to ${MAX_SOCIAL_LINKS} links.` });
+            }
+
+            const meta = await resolveSocialLinkMetadata(check.url);
+            if (!meta) {
+            return res.status(400).json({ error: "Please enter a valid http/https website URL." });
+            }
+
+            const newLink = {
+            id: crypto.randomUUID(),
+            url: meta.url,
+            label: meta.label,
+            iconUrl: meta.iconUrl,
+            domain: meta.domain,
+            };
+            user.socialLinks.push(newLink);
+            user.website = user.socialLinks[0]?.url || "";
+            await user.save();
+
+            const socialLinks = formatSocialLinksForUser(user);
+            res.status(201).json({
+            link: newLink,
+            socialLinks,
+            user: formatUserResponse(user),
+            });
+        } catch (err) {
+            res.status(500).json({ error: err.message });
+        }
+        });
+
+        app.put("/api/user/links/:id", requireSessionUser, async (req, res) => {
+        try {
+            const linkId = typeof req.params?.id === "string" ? req.params.id.trim() : "";
+            if (!linkId) {
+            return res.status(400).json({ error: "Link ID is required." });
+            }
+            const rawUrl = typeof req.body?.url === "string" ? req.body.url : "";
+            const check = normalizeSocialLinkInputUrl(rawUrl);
+            if (!check.ok) {
+            return res.status(400).json({ error: check.error });
+            }
+
+            const user = await User.findOne({ userId: req.authUserId });
+            if (!user) {
+            return res.status(404).json({ error: "User account not found." });
+            }
+
+            ensureUserSocialLinksArray(user);
+            const idx = user.socialLinks.findIndex((item) => item && item.id === linkId);
+            if (idx === -1) {
+            return res.status(404).json({ error: "Link not found." });
+            }
+
+            const meta = await resolveSocialLinkMetadata(check.url);
+            if (!meta) {
+            return res.status(400).json({ error: "Please enter a valid http/https website URL." });
+            }
+
+            const updatedLink = {
+            id: linkId,
+            url: meta.url,
+            label: meta.label,
+            iconUrl: meta.iconUrl,
+            domain: meta.domain,
+            };
+            user.socialLinks.splice(idx, 1, updatedLink);
+            user.website = user.socialLinks[0]?.url || "";
+            await user.save();
+
+            const socialLinks = formatSocialLinksForUser(user);
+            res.json({
+            link: updatedLink,
+            socialLinks,
+            user: formatUserResponse(user),
+            });
+        } catch (err) {
+            res.status(500).json({ error: err.message });
+        }
+        });
+
+        app.delete("/api/user/links/:id", requireSessionUser, async (req, res) => {
+        try {
+            const linkId = typeof req.params?.id === "string" ? req.params.id.trim() : "";
+            if (!linkId) {
+            return res.status(400).json({ error: "Link ID is required." });
+            }
+
+            const user = await User.findOne({ userId: req.authUserId });
+            if (!user) {
+            return res.status(404).json({ error: "User account not found." });
+            }
+
+            ensureUserSocialLinksArray(user);
+            const prevLen = user.socialLinks.length;
+            user.socialLinks = user.socialLinks.filter((item) => item && item.id !== linkId);
+            if (user.socialLinks.length === prevLen) {
+            return res.status(404).json({ error: "Link not found." });
+            }
+
+            user.website = user.socialLinks[0]?.url || "";
+            await user.save();
+
+            const socialLinks = formatSocialLinksForUser(user);
+            res.json({
+            socialLinks,
+            user: formatUserResponse(user),
+            });
+        } catch (err) {
             res.status(500).json({ error: err.message });
         }
         });
@@ -3308,16 +4149,24 @@
                 .filter(Boolean)
             );
 
-            const users = docs.map((u) => {
-            let relationship = "none";
-            if (friendSet.has(u.userId)) relationship = "friend";
-            else if (sentSet.has(u.userId)) relationship = "sent";
-            else if (incomingSet.has(u.userId)) relationship = "incoming";
-            return {
-                ...formatPublicProfileResponse(u),
-                relationship,
-            };
-            });
+            const onlineSet = await getOnlineUserIdSet();
+            const users = await Promise.all(
+            docs.map(async (u) => {
+                let relationship = "none";
+                if (friendSet.has(u.userId)) relationship = "friend";
+                else if (sentSet.has(u.userId)) relationship = "sent";
+                else if (incomingSet.has(u.userId)) relationship = "incoming";
+                const enriched = await buildEnrichedProfilePayload(u, {
+                    viewerId: userId,
+                    onlineSet,
+                    isSelf: false,
+                });
+                return {
+                    ...enriched,
+                    relationship,
+                };
+            })
+            );
 
             res.json({ users });
         } catch (err) {
@@ -3376,21 +4225,28 @@
             lastMessage: latestByKey.get(savedKey) || null,
             };
 
-            const conversations = friendDocs
-            .filter((friend) => !isEitherUserBlocked(currentUser, friend))
-            .map((friend) => {
-                const key = buildDmConversationKey(userId, friend.userId);
-                const visibleOnline = onlineSet.has(friend.userId) && friend.presence !== "invisible";
-                return {
-                ...formatPublicProfileResponse(friend),
-                friendId: friend.userId,
-                isSavedMessages: false,
-                isOnline: visibleOnline,
-                lastSeenAt: friend.lastSeenAt ? new Date(friend.lastSeenAt).toISOString() : null,
-                unreadCount: unreadBySender.get(friend.userId) || 0,
-                lastMessage: latestByKey.get(key) || null,
-                };
-            })
+            const conversations = (
+            await Promise.all(
+                friendDocs
+                .filter((friend) => !isEitherUserBlocked(currentUser, friend))
+                .map(async (friend) => {
+                    const key = buildDmConversationKey(userId, friend.userId);
+                    const enriched = await buildEnrichedProfilePayload(friend, {
+                        viewerId: userId,
+                        onlineSet,
+                        isSelf: false,
+                    });
+                    return {
+                        ...enriched,
+                        friendId: friend.userId,
+                        isSavedMessages: false,
+                        lastSeenAt: friend.lastSeenAt ? new Date(friend.lastSeenAt).toISOString() : null,
+                        unreadCount: unreadBySender.get(friend.userId) || 0,
+                        lastMessage: latestByKey.get(key) || null,
+                    };
+                })
+            )
+            )
             .sort((a, b) => {
                 const timeA = a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0;
                 const timeB = b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0;
@@ -3445,7 +4301,11 @@
             const onlineSet = isSaved ? new Set([userId]) : await getOnlineUserIdSet();
             const friendPayload = isSaved
             ? {
-                ...formatPublicProfileResponse(currentUser),
+                ...(await buildEnrichedProfilePayload(currentUser, {
+                    viewerId: userId,
+                    onlineSet,
+                    isSelf: true,
+                })),
                 friendId: "saved",
                 isSavedMessages: true,
                 fullName: "Saved messages",
@@ -3453,10 +4313,13 @@
                 lastSeenAt: null,
                 }
             : {
-                ...formatPublicProfileResponse(friendUser),
+                ...(await buildEnrichedProfilePayload(friendUser, {
+                    viewerId: userId,
+                    onlineSet,
+                    isSelf: false,
+                })),
                 friendId: friendUser.userId,
                 isSavedMessages: false,
-                isOnline: onlineSet.has(friendUser.userId) && friendUser.presence !== "invisible",
                 lastSeenAt: friendUser.lastSeenAt ? new Date(friendUser.lastSeenAt).toISOString() : null,
                 };
 
@@ -3589,6 +4452,29 @@
             if (!currentUser) return res.status(404).json({ error: "User account not found." });
             const blockedUsers = await formatBlockedUsersList(currentUser.blockedUsers);
             res.json({ blockedUsers });
+        } catch (err) {
+            res.status(500).json({ error: err.message });
+        }
+        });
+
+        app.get("/api/users/:id", async (req, res) => {
+        try {
+            const targetId = String(req.params?.id || "").trim();
+            if (!targetId) {
+                return res.status(400).json({ error: "User ID is required." });
+            }
+            const user = await User.findOne({ userId: targetId }).lean();
+            if (!user) {
+                return res.status(404).json({ error: "User account not found." });
+            }
+            const cookieToken = parseCookieValue(req.headers?.cookie, JAMMING_SESSION_COOKIE);
+            const authenticatedUserId = verifySessionCookieToken(cookieToken);
+            const isSelf = Boolean(authenticatedUserId && authenticatedUserId === targetId);
+            const enriched = await buildEnrichedProfilePayload(user, {
+                viewerId: authenticatedUserId || "",
+                isSelf,
+            });
+            res.json({ user: enriched });
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
@@ -4362,6 +5248,7 @@
                         mediaMeta: meta,
                     },
                 });
+                broadcastRoomParticipantsActivity(roomCode);
             })
             .catch(() => {});
         }
@@ -4414,22 +5301,57 @@
         }
         }
 
-        async function broadcastUserPresence(userId, isOnline) {
+        async function broadcastUserPresence(userId, isOnline, fallbackRoom = null) {
         try {
             const user = await User.findOne({ userId }).lean();
             if (!user) return;
-            const visibleOnline = Boolean(isOnline && user.presence !== "invisible");
+            const realPresence = normalizePresenceValue(user.presence);
+            const isGhosted = realPresence === "ghosted";
+            const showActivity = getUserShowActivity(user);
+            const visibleOnline = Boolean(isOnline && !isGhosted);
             const lastSeenAt = user.lastSeenAt ? new Date(user.lastSeenAt).toISOString() : new Date().toISOString();
+
+            let rawActivity = null;
+            if (isOnline) {
+                rawActivity = await buildUserLiveActivity(userId, fallbackRoom);
+                userLiveState.set(userId, { status: realPresence, activity: rawActivity });
+            } else {
+                userLiveState.delete(userId);
+            }
+
+            const payload = {
+                userId,
+                isOnline: visibleOnline,
+                presence: visibleOnline ? realPresence : "offline",
+                activity: visibleOnline && showActivity ? rawActivity : null,
+                lastSeenAt,
+            };
+
             const friends = Array.isArray(user.friends) ? user.friends : [];
             friends.forEach((fid) => {
             if (fid && fid !== userId) {
-                io.to(`user:${fid}`).emit("user-presence-updated", {
-                userId,
-                isOnline: visibleOnline,
-                lastSeenAt,
-                });
+                io.to(`user:${fid}`).emit("user-status-updated", payload);
+                io.to(`user:${fid}`).emit("user-presence-updated", payload);
             }
             });
+        } catch (_) {}
+        }
+
+        async function broadcastRoomParticipantsActivity(roomCode, fallbackRoom = null) {
+        if (!roomCode) return;
+        try {
+            const sockets = await io.in(roomCode).fetchSockets();
+            const userIds = new Set();
+            for (const s of sockets) {
+                const uid = String(s.data?.user?.userId || s.data?.registeredUserId || "").trim();
+                if (uid) userIds.add(uid);
+            }
+            if (!userIds.size) return;
+            const roomDoc = fallbackRoom || (await Room.findOne({ roomCode }).lean().catch(() => null));
+            if (!roomDoc) return;
+            await Promise.all(
+                Array.from(userIds).map((uid) => broadcastUserPresence(uid, true, roomDoc))
+            );
         } catch (_) {}
         }
 
@@ -4996,6 +5918,7 @@
             socket.data.isMicMuted = typeof isMicMuted === "boolean" ? isMicMuted : true;
 
             io.to(cleanCode).emit("room-updated", room);
+            broadcastUserPresence(verifiedUser.userId, true, room);
 
             socket.to(cleanCode).emit("participant-mic-status", {
                 userId: verifiedUser.userId,
@@ -5448,6 +6371,7 @@
                     title ?? mediaTitle,
                     thumbnail ?? mediaThumbnail
                 );
+                broadcastRoomParticipantsActivity(cleanCode, updatedRoom);
                 }
 
                 const effectiveType =
@@ -5770,6 +6694,7 @@
                 );
                 if (!updatedRoom) return;
                 refreshRoomMediaMetaInBackground(cleanCode, cleanUrl, resolvedType, "", selected.title, "");
+                broadcastRoomParticipantsActivity(cleanCode, updatedRoom);
                 io.to(cleanCode).emit("video-synced", {
                     action: "load",
                     url: cleanUrl,
@@ -5859,6 +6784,7 @@
                 );
                 if (!updatedRoom) return;
                 refreshRoomMediaMetaInBackground(cleanCode, cleanUrl, resolvedType, "", nextItem.title, "");
+                broadcastRoomParticipantsActivity(cleanCode, updatedRoom);
                 io.to(cleanCode).emit("video-synced", {
                     action: "load",
                     url: cleanUrl,
@@ -5950,6 +6876,9 @@
                 userName: senderName,
                 fromUserId: authUserId,
                 });
+                if (!isSameLocalSelection) {
+                    broadcastRoomParticipantsActivity(cleanCode);
+                }
             } catch (err) {
                 console.error("local-video-selected error:", err.message);
             }
@@ -6100,6 +7029,8 @@
             await socket.leave(cleanCode);
             socket.data.roomCode = null;
             await removeParticipantIfLastSocket(cleanCode, authUser);
+            const remainingUserSockets = await io.in(`user:${authUser.userId}`).fetchSockets();
+            broadcastUserPresence(authUser.userId, remainingUserSockets.length > 0);
             } catch (err) {
             console.error("leave-room error:", err.message);
             }
@@ -6131,6 +7062,10 @@
                     reason: "left",
                     });
                     await removeParticipantIfLastSocket(roomCode, user);
+                    const remainingUserSockets = await io.in(`user:${user.userId}`).fetchSockets();
+                    if (remainingUserSockets.length > 0) {
+                        broadcastUserPresence(user.userId, true);
+                    }
                 } catch (err) {
                     console.error("delayed disconnect cleanup error:", err.message);
                 }

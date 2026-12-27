@@ -67,13 +67,32 @@ const userSchema = new mongoose.Schema(
     },
     presence: {
       type: String,
-      enum: ["online", "idle", "dnd", "invisible"],
+      enum: ["online", "benching", "dnd", "ghosted", "idle", "invisible"],
       default: "online",
+    },
+    privacy: {
+      showActivity: {
+        type: Boolean,
+        default: true,
+      },
     },
     website: {
       type: String,
       default: "",
       trim: true,
+    },
+    socialLinks: {
+      type: [
+        {
+          _id: false,
+          id: { type: String, required: true, trim: true },
+          url: { type: String, required: true, trim: true },
+          label: { type: String, default: "", trim: true },
+          iconUrl: { type: String, default: "", trim: true },
+          domain: { type: String, default: "", trim: true },
+        },
+      ],
+      default: [],
     },
     favoriteGenre: {
       type: String,
