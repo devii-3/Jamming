@@ -509,9 +509,6 @@ window.addEventListener("DOMContentLoaded", () => {
   const pvStatusInput = document.getElementById("pv-status-input");
   const profileViewDisplayName = document.getElementById("profile-view-display-name");
   const pvNameInput = document.getElementById("pv-name-input");
-  const profileViewPresenceBadge = document.getElementById("profile-view-presence-badge");
-  const profileViewPresenceBadgeDot = document.getElementById("profile-view-presence-badge-dot");
-  const profileViewPresenceBadgeLabel = document.getElementById("profile-view-presence-badge-label");
   const profileViewActivitySection = document.getElementById("profile-view-activity-section");
   const profileViewActivityCard = document.getElementById("profile-view-activity-card");
   const profileViewMetaRow = document.getElementById("profile-view-meta-row");
@@ -559,17 +556,6 @@ window.addEventListener("DOMContentLoaded", () => {
   const helpFeedbackToast = document.getElementById("help-feedback-toast");
 
   const accountListeningPill = document.getElementById("account-listening-pill");
-  const spotifyStatusBadge = document.getElementById("spotify-status-badge");
-  const spotifyDisconnectedView = document.getElementById("spotify-disconnected-view");
-  const connectSpotifyBtn = document.getElementById("connect-spotify-btn");
-  const spotifyConnectedView = document.getElementById("spotify-connected-view");
-  const spotifyNowPlayingCard = document.getElementById("spotify-now-playing-card");
-  const spotifyAlbumArt = document.getElementById("spotify-album-art");
-  const spotifyArtPlaceholder = document.getElementById("spotify-art-placeholder");
-  const spotifySongLink = document.getElementById("spotify-song-link");
-  const spotifyTrackArtist = document.getElementById("spotify-track-artist");
-  const disconnectSpotifyBtn = document.getElementById("disconnect-spotify-btn");
-  const spotifyErrorMsg = document.getElementById("spotify-error-msg");
   const dropdownListeningBadges = document.querySelectorAll(".dropdown-listening-badge");
   const p1ListeningBadge = document.getElementById("p1-listening-badge");
   const p2ListeningBadge = document.getElementById("p2-listening-badge");
@@ -2086,7 +2072,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!currentUser?.userId) return false;
     try {
       const res = await fetch(`/api/auth/profile?userId=${encodeURIComponent(currentUser.userId)}`, {
-        credentials: "same-origin",
+        credentials: "include",
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.user && currentUser?.userId === data.user.userId) {
@@ -2113,7 +2099,7 @@ window.addEventListener("DOMContentLoaded", () => {
         }
         return true;
       }
-      if (clearOnUnauthorized && (res.status === 401 || res.status === 403 || res.status === 404)) {
+      if (clearOnUnauthorized && res.status === 401) {
         currentUser = null;
         localStorage.removeItem("jamming_user");
         socket.emit("unregister-user");
@@ -2143,11 +2129,7 @@ window.addEventListener("DOMContentLoaded", () => {
     returnToLoginView();
     loginSection?.classList.remove("active");
     applyRandomBackground(true);
-    if (currentUser?.spotifyConnected) {
-      startSpotifyPolling(true);
-    } else {
-      stopSpotifyPolling();
-    }
+    stopSpotifyPolling();
     if (pendingPostAuthRoute) {
       const nextRoute = pendingPostAuthRoute;
       pendingPostAuthRoute = null;
@@ -2300,9 +2282,6 @@ window.addEventListener("DOMContentLoaded", () => {
     renderSpotifyAccountCard();
     renderSpotifyPresenceIndicators();
     renderBlockedUsersList();
-    if (currentUser.spotifyConnected && !currentSpotifyTrack) {
-      fetchSpotifyNowPlaying();
-    }
   }
 
   function getProfileViewSnapshotFromUser() {
@@ -2732,7 +2711,6 @@ window.addEventListener("DOMContentLoaded", () => {
       profileViewStatusDot.disabled = !editMode;
       profileViewStatusDot.tabIndex = editMode ? 0 : -1;
     }
-    updatePresenceBadgeEl(profileViewPresenceBadge, profileViewPresenceBadgeLabel, key);
     pvPresenceOptions.forEach((opt) => {
       const selected = normalizePresenceKey(opt.dataset.presence) === key;
       opt.classList.toggle("is-selected", selected);
@@ -3103,8 +3081,11 @@ window.addEventListener("DOMContentLoaded", () => {
         ? partnerSpotifyTrack
         : null
       : currentSpotifyTrack;
+    const allowSpotifyStatus = viewingOther
+      ? activeUser.spotifyDisplayAsStatus !== false
+      : appSettings.shareListeningActivity && getSpotifyDisplayAsStatus(activeUser);
     const isSpotifyPlaying = Boolean(
-      (viewingOther || appSettings.shareListeningActivity) &&
+      allowSpotifyStatus &&
         activeUser.spotifyConnected &&
         trackForUser?.isPlaying &&
         trackForUser?.title
@@ -3143,7 +3124,9 @@ window.addEventListener("DOMContentLoaded", () => {
 
     // Section 4: Connections (Social/Website Links + Spotify)
     const socialLinks = getClientSocialLinks(activeUser);
-    const hasSpotifyConnection = Boolean(activeUser.spotifyConnected);
+    const hasSpotifyConnection = viewingOther
+      ? Boolean(activeUser.spotifyConnected && activeUser.spotifyDisplayOnProfile !== false)
+      : Boolean(activeUser.spotifyConnected && getSpotifyDisplayOnProfile(activeUser));
 
     if (profileViewSocialLinks) {
       profileViewSocialLinks.innerHTML = "";
@@ -4675,7 +4658,7 @@ window.addEventListener("DOMContentLoaded", () => {
   async function savePartialProfileToBackend(fields) {
     const res = await fetch("/api/auth/profile", {
       method: "PUT",
-      credentials: "same-origin",
+      credentials: "include",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({ userId: currentUser.userId, ...fields }),
     });
@@ -5176,7 +5159,7 @@ window.addEventListener("DOMContentLoaded", () => {
         await presenceSaveQueue.catch(() => {});
         const res = await fetch("/api/auth/profile", {
           method: "PUT",
-          credentials: "same-origin",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify(payload),
         });
@@ -5376,15 +5359,21 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function setSpotifyError(message) {
     spotifyErrorText = message || "";
-    if (!spotifyErrorMsg) return;
-    spotifyErrorMsg.textContent = spotifyErrorText;
-    spotifyErrorMsg.classList.toggle("show", Boolean(spotifyErrorText));
-    spotifyErrorMsg.style.display = spotifyErrorText ? "block" : "none";
+  }
+
+  function getSpotifyDisplayOnProfile(userObj = currentUser) {
+    return userObj?.spotify?.displayOnProfile !== false;
+  }
+
+  function getSpotifyDisplayAsStatus(userObj = currentUser) {
+    return userObj?.spotify?.displayAsStatus !== false;
   }
 
   function renderSpotifyPresenceIndicators() {
     const myLabel =
-      appSettings.shareListeningActivity && currentUser?.spotifyConnected
+      appSettings.shareListeningActivity &&
+      getSpotifyDisplayAsStatus(currentUser) &&
+      currentUser?.spotifyConnected
         ? formatListeningLabel(currentSpotifyTrack)
         : "";
     setBadgeTrackText(accountListeningPill, myLabel, "inline-flex");
@@ -5416,80 +5405,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function renderSpotifyAccountCard() {
-    const isConnected = Boolean(currentUser?.spotifyConnected);
-
-    if (spotifyStatusBadge) {
-      spotifyStatusBadge.textContent = isConnected ? "Connected" : "Not Connected";
-      spotifyStatusBadge.classList.toggle("connected", isConnected);
-    }
-
-    if (connectSpotifyBtn && connectSpotifyBtn.tagName === "A") {
-      connectSpotifyBtn.href = currentUser?.userId
-        ? `/auth/spotify?userId=${encodeURIComponent(currentUser.userId)}`
-        : "#";
-    }
-
-    if (spotifyDisconnectedView) {
-      spotifyDisconnectedView.style.display = isConnected ? "none" : "flex";
-    }
-    if (spotifyConnectedView) {
-      spotifyConnectedView.style.display = isConnected ? "flex" : "none";
-      spotifyConnectedView.classList.toggle("active", isConnected);
-    }
-
-    setSpotifyError(spotifyErrorText);
-    if (!isConnected) return;
-
-    const isPlaying = Boolean(currentSpotifyTrack?.isPlaying && currentSpotifyTrack?.title);
-    if (spotifyNowPlayingCard) {
-      spotifyNowPlayingCard.classList.toggle("is-playing", isPlaying);
-    }
-
-    const labelEl = spotifyNowPlayingCard?.querySelector(".spotify-listening-label");
-    if (labelEl) {
-      labelEl.textContent = isPlaying ? "Currently Listening" : "Playback Idle";
-    }
-
-    if (isPlaying) {
-      if (spotifySongLink) {
-        spotifySongLink.textContent = currentSpotifyTrack.title;
-        spotifySongLink.href = currentSpotifyTrack.songUrl || "https://open.spotify.com";
-        spotifySongLink.target = "_blank";
-        spotifySongLink.rel = "noopener noreferrer";
-      }
-      if (spotifyTrackArtist) {
-        spotifyTrackArtist.textContent = currentSpotifyTrack.artist || "Spotify";
-      }
-      if (spotifyAlbumArt && currentSpotifyTrack.albumArt) {
-        spotifyAlbumArt.src = currentSpotifyTrack.albumArt;
-        spotifyAlbumArt.alt = `${currentSpotifyTrack.title} album art`;
-        spotifyAlbumArt.style.display = "block";
-        spotifyAlbumArt.classList.add("visible");
-        if (spotifyArtPlaceholder) spotifyArtPlaceholder.style.display = "none";
-      } else {
-        if (spotifyAlbumArt) {
-          spotifyAlbumArt.removeAttribute("src");
-          spotifyAlbumArt.style.display = "none";
-          spotifyAlbumArt.classList.remove("visible");
-        }
-        if (spotifyArtPlaceholder) spotifyArtPlaceholder.style.display = "flex";
-      }
-    } else {
-      if (spotifySongLink) {
-        spotifySongLink.textContent = "Not playing anything right now";
-        spotifySongLink.href = "#";
-        spotifySongLink.removeAttribute("target");
-      }
-      if (spotifyTrackArtist) {
-        spotifyTrackArtist.textContent = "Play a song on Spotify to show live activity";
-      }
-      if (spotifyAlbumArt) {
-        spotifyAlbumArt.removeAttribute("src");
-        spotifyAlbumArt.style.display = "none";
-        spotifyAlbumArt.classList.remove("visible");
-      }
-      if (spotifyArtPlaceholder) spotifyArtPlaceholder.style.display = "flex";
-    }
+    // Spotify card removed from Connections modal UI.
   }
 
   function emitSpotifyStatusToRoom() {
@@ -5499,6 +5415,7 @@ window.addEventListener("DOMContentLoaded", () => {
       userId: currentUser.userId,
       track:
         appSettings.shareListeningActivity &&
+        getSpotifyDisplayAsStatus(currentUser) &&
         currentUser.spotifyConnected &&
         currentSpotifyTrack?.isPlaying
           ? currentSpotifyTrack
@@ -5507,39 +5424,8 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   async function fetchSpotifyNowPlaying() {
-    if (!currentUser?.userId || !currentUser?.spotifyConnected) {
-      currentSpotifyTrack = null;
-      stopSpotifyPolling();
-      renderSpotifyAccountCard();
-      renderSpotifyPresenceIndicators();
-      return;
-    }
-
-    try {
-      const res = await fetch(
-        `/api/spotify/now-playing?userId=${encodeURIComponent(currentUser.userId)}`,
-        { credentials: "same-origin" }
-      );
-      const data = await res.json().catch(() => null);
-      if (!currentUser?.userId || !data) return;
-
-      if (data.connected === false) {
-        currentUser = { ...currentUser, spotifyConnected: false };
-        localStorage.setItem("jamming_user", JSON.stringify(currentUser));
-        currentSpotifyTrack = null;
-        stopSpotifyPolling();
-        setSpotifyError(data.error || "");
-      } else {
-        currentSpotifyTrack = data;
-        setSpotifyError(data.error || "");
-      }
-    } catch (_) {
-      // Keep last known playback indicator on transient network hiccups
-    }
-
-    renderSpotifyAccountCard();
-    renderSpotifyPresenceIndicators();
-    emitSpotifyStatusToRoom();
+    // Polling disabled after removing Spotify from Connections modal UI.
+    stopSpotifyPolling();
   }
 
   function stopSpotifyPolling() {
@@ -5547,120 +5433,20 @@ window.addEventListener("DOMContentLoaded", () => {
     spotifyPollTimer = null;
   }
 
-  function startSpotifyPolling(immediate = true) {
+  function startSpotifyPolling() {
     stopSpotifyPolling();
-    if (!currentUser?.userId || !currentUser?.spotifyConnected) return;
-    if (document.visibilityState === "visible") {
-      if (immediate) fetchSpotifyNowPlaying();
-      spotifyPollTimer = setInterval(() => {
-        if (
-          currentUser?.userId &&
-          currentUser?.spotifyConnected &&
-          document.visibilityState === "visible"
-        ) {
-          fetchSpotifyNowPlaying();
-        }
-      }, SPOTIFY_POLL_INTERVAL_MS);
-    }
   }
 
-  document.addEventListener("visibilitychange", () => {
-    if (document.visibilityState === "visible") {
-      if (currentUser?.userId && currentUser?.spotifyConnected) {
-        startSpotifyPolling(true);
-      }
-    } else {
-      stopSpotifyPolling();
-    }
-  });
-
-  connectSpotifyBtn?.addEventListener("click", (e) => {
-    e.preventDefault();
-    if (!currentUser?.userId) return;
-    setSpotifyError("");
-    window.location.href = `/auth/spotify?userId=${encodeURIComponent(currentUser.userId)}`;
-  });
-
-  spotifySongLink?.addEventListener("click", (e) => {
-    const href = spotifySongLink.getAttribute("href");
-    if (!href || href === "#") e.preventDefault();
-  });
-
-  disconnectSpotifyBtn?.addEventListener("click", async () => {
-    if (!currentUser?.userId) return;
-    disconnectSpotifyBtn.disabled = true;
-    try {
-      const res = await fetch("/api/spotify/disconnect", {
-        method: "POST",
-        credentials: "same-origin",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ userId: currentUser.userId }),
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        setSpotifyError(data?.error || "Could not disconnect Spotify.");
-        return;
-      }
-
-      stopSpotifyPolling();
-      currentSpotifyTrack = null;
-      setSpotifyError("");
-      currentUser = data.user
-        ? { ...currentUser, ...data.user, spotifyConnected: false }
-        : { ...currentUser, spotifyConnected: false };
-      localStorage.setItem("jamming_user", JSON.stringify(currentUser));
-      renderSpotifyAccountCard();
-      renderSpotifyPresenceIndicators();
-      emitSpotifyStatusToRoom();
-    } catch (_) {
-      setSpotifyError("Server unreachable while disconnecting Spotify.");
-    } finally {
-      disconnectSpotifyBtn.disabled = false;
-    }
-  });
-
-  function mapSpotifyCallbackError(code) {
-    const map = {
-      not_configured: "Spotify OAuth credentials are not configured on the server.",
-      access_denied: "Spotify authorization was cancelled.",
-      invalid_state: "Spotify sign-in verification expired. Please try again.",
-      missing_params: "Spotify authorization returned incomplete parameters.",
-      token_exchange_failed: "Could not complete Spotify token exchange.",
-      oauth_failed: "Spotify sign-in failed. Please try again.",
-      user_not_found: "Account session not found. Please log in again.",
-    };
-    return map[code] || `Spotify connection error: ${code}`;
-  }
-
-  (function initSpotifyFromSessionAndQuery() {
+  (function cleanupSpotifyCallbackQuery() {
     const url = new URL(window.location.href);
-    const spotifyStatus = url.searchParams.get("spotify");
-    const spotifyErr = url.searchParams.get("spotify_error");
-    let openAfterCallback = false;
-
-    if (spotifyStatus || spotifyErr) {
+    if (url.searchParams.has("spotify") || url.searchParams.has("spotify_error")) {
       url.searchParams.delete("spotify");
       url.searchParams.delete("spotify_error");
       const cleaned = url.pathname + (url.searchParams.toString() ? `?${url.searchParams.toString()}` : "") + url.hash;
       window.history.replaceState({}, "", cleaned);
-
-      if (spotifyStatus === "connected" && currentUser) {
-        currentUser = { ...currentUser, spotifyConnected: true };
-        localStorage.setItem("jamming_user", JSON.stringify(currentUser));
-        setSpotifyError("");
-        openAfterCallback = true;
-      } else if (spotifyErr) {
-        setSpotifyError(mapSpotifyCallbackError(spotifyErr));
-        if (currentUser) openAfterCallback = true;
-      }
     }
-
-    renderSpotifyAccountCard();
-    renderSpotifyPresenceIndicators();
-    if (currentUser?.spotifyConnected) {
-      startSpotifyPolling(true);
-    }
-    openedSettingsFromSpotifyCallback = openAfterCallback;
+    stopSpotifyPolling();
+    openedSettingsFromSpotifyCallback = false;
   })();
 
   // =========================================================================
@@ -5841,7 +5627,7 @@ window.addEventListener("DOMContentLoaded", () => {
       renderBlockedUsersList();
       socket.emit("unregister-user");
       proxySessionReadyPromise = null;
-      fetch("/api/auth/logout", { method: "POST", credentials: "same-origin" }).catch(() => {});
+      fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
       localStorage.removeItem("jamming_user");
       currentUser = null;
       resetMobileNavAvatar();
@@ -5960,7 +5746,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await withAppLoader("SIGNING YOU IN...", async () => {
         const res = await fetch("/api/auth/login", {
           method: "POST",
-          credentials: "same-origin",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ identifier, password }),
         });
@@ -5983,7 +5769,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await withAppLoader("CREATING ACCOUNT...", async () => {
         const res = await fetch("/api/auth/register", {
           method: "POST",
-          credentials: "same-origin",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ fullName, identifier, password, profilePic: selectedAvatar }),
         });
@@ -11897,8 +11683,6 @@ window.addEventListener("DOMContentLoaded", () => {
   const sfpStatusDot = document.getElementById("sfp-status-dot");
   const sfpThoughtText = document.getElementById("sfp-thought-text");
   const sfpDisplayName = document.getElementById("sfp-display-name");
-  const sfpPresenceBadge = document.getElementById("sfp-presence-badge");
-  const sfpPresenceBadgeLabel = document.getElementById("sfp-presence-badge-label");
   const sfpActivitySection = document.getElementById("sfp-activity-section");
   const sfpActivityCard = document.getElementById("sfp-activity-card");
   const sfpUsername = document.getElementById("sfp-username");
@@ -11954,6 +11738,46 @@ window.addEventListener("DOMContentLoaded", () => {
   let dmSearchMatches = [];
   let dmSearchMatchIndex = -1;
   let dmLoadSeq = 0;
+  const DM_PAGE_SIZE = 50;
+  const dmMessagesCache = new Map();
+  let dmMainFetchController = null;
+  let dmRoomFetchController = null;
+
+  function getDmCacheKey(rawId) {
+    const clean = String(rawId || "").trim();
+    if (!clean) return "";
+    return currentUser?.userId && clean === currentUser.userId ? "saved" : clean;
+  }
+
+  function mergeDmMessagesChronological(existingList = [], incomingList = []) {
+    const byId = new Map();
+    for (const m of existingList) {
+      if (m && m._id) byId.set(String(m._id), m);
+    }
+    for (const m of incomingList) {
+      if (m && m._id) byId.set(String(m._id), m);
+    }
+    return Array.from(byId.values()).sort((a, b) => {
+      const ta = a?.createdAt ? new Date(a.createdAt).getTime() : 0;
+      const tb = b?.createdAt ? new Date(b.createdAt).getTime() : 0;
+      return ta - tb;
+    });
+  }
+
+  function areDmMessageListsEqual(a = [], b = []) {
+    if (a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i++) {
+      const ma = a[i];
+      const mb = b[i];
+      if (!ma || !mb || ma._id !== mb._id || ma.text !== mb.text || ma.read !== mb.read || ma.editedAt !== mb.editedAt) {
+        return false;
+      }
+      const ra = Array.isArray(ma.reactions) ? ma.reactions.length : 0;
+      const rb = Array.isArray(mb.reactions) ? mb.reactions.length : 0;
+      if (ra !== rb) return false;
+    }
+    return true;
+  }
   let dmGlobalUserResults = [];
   let dmUserSearchTimer = null;
   let dmUserSearchSeq = 0;
@@ -12865,6 +12689,9 @@ window.addEventListener("DOMContentLoaded", () => {
     const cleanQ = getCleanDmUserSearchQuery(dmSearchInput?.value);
     if (!currentUser?.userId || cleanQ.length < 2) {
       dmUserSearchSeq++;
+    try { dmMainFetchController?.abort(); } catch (_) {}
+    try { dmRoomFetchController?.abort(); } catch (_) {}
+    dmMessagesCache.clear();
       dmLastUserSearchQuery = "";
       if (dmGlobalUserResults.length > 0) {
         dmGlobalUserResults = [];
@@ -12977,9 +12804,6 @@ window.addEventListener("DOMContentLoaded", () => {
       }
 
       body.appendChild(top);
-      if (!conv.isSavedMessages) {
-        body.appendChild(createDmStatusLineEl(conv));
-      }
       body.appendChild(bottom);
 
       row.appendChild(avatarWrap);
@@ -13028,7 +12852,6 @@ window.addEventListener("DOMContentLoaded", () => {
         bottom.appendChild(subtitleEl);
 
         body.appendChild(top);
-        body.appendChild(createDmStatusLineEl(person));
         body.appendChild(bottom);
 
         const actionBtn = document.createElement("button");
@@ -13181,9 +13004,6 @@ window.addEventListener("DOMContentLoaded", () => {
       }
 
       body.appendChild(top);
-      if (!conv.isSavedMessages) {
-        body.appendChild(createDmStatusLineEl(conv));
-      }
       body.appendChild(bottom);
       row.appendChild(avatarWrap);
       row.appendChild(body);
@@ -13273,8 +13093,16 @@ window.addEventListener("DOMContentLoaded", () => {
 
     try {
       const res = await fetch(
-        `/api/dm/${encodeURIComponent(lookupParam)}?userId=${encodeURIComponent(currentUser.userId)}`,
-        { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
+        `/api/dm/${encodeURIComponent(lookupParam)}?userId=${encodeURIComponent(currentUser.userId)}&limit=${DM_PAGE_SIZE}`,
+        {
+          credentials: "include",
+          headers: { "x-user-id": currentUser.userId },
+          signal: (() => {
+            try { dmRoomFetchController?.abort(); } catch (_) {}
+            dmRoomFetchController = typeof AbortController === "function" ? new AbortController() : null;
+            return dmRoomFetchController?.signal;
+          })(),
+        }
       );
       if (seq !== roomSocialLoadSeq || roomSocialPopup.hidden) return;
       const data = await res.json().catch(() => ({}));
@@ -13286,6 +13114,13 @@ window.addEventListener("DOMContentLoaded", () => {
       roomSocialFriend = data.friend;
       roomSocialFriendId = roomSocialFriend.isSavedMessages ? "saved" : roomSocialFriend.friendId;
       roomSocialMessages = Array.isArray(data.messages) ? data.messages : [];
+      dmMessagesCache.set(roomSocialFriendId, {
+        friend: data.friend,
+        messages: mergeDmMessagesChronological(dmMessagesCache.get(roomSocialFriendId)?.messages, roomSocialMessages),
+        hasMore: Boolean(data.hasMore),
+        oldestAt: data.oldestAt || roomSocialMessages[0]?.createdAt || null,
+        loadingOlder: false,
+      });
       if (roomSocialFriend.isSavedMessages && dmSavedConversation) {
         dmSavedConversation.unreadCount = 0;
       } else {
@@ -13555,6 +13390,10 @@ window.addEventListener("DOMContentLoaded", () => {
         if (conv) conv.lastMessage = nextLastMsg;
       }
       renderDmConversationList();
+    }
+    if (activeDmFriendId && dmMessagesCache.has(activeDmFriendId)) {
+      const cached = dmMessagesCache.get(activeDmFriendId);
+      cached.messages = cached.messages.filter((m) => m._id !== messageId);
     }
     if (socialUserInfoModal && !socialUserInfoModal.hidden) {
       renderSocialUserInfoMediaAndLinks();
@@ -13860,7 +13699,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(
         `/api/dm/conversations?userId=${encodeURIComponent(currentUser.userId)}`,
-        { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
+        { credentials: "include", headers: { "x-user-id": currentUser.userId } }
       );
       if (!res.ok) return;
       const data = await res.json();
@@ -13880,9 +13719,56 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
   }
 
+  async function loadOlderDmMessagesIfNeeded() {
+    if (!currentUser?.userId || !activeDmFriendId || !dmMessagesContainer) return;
+    if (dmMessagesContainer.scrollTop > 60) return;
+    const cacheKey = getDmCacheKey(activeDmFriendId);
+    const cached = dmMessagesCache.get(cacheKey);
+    if (!cached || !cached.hasMore || cached.loadingOlder || !cached.oldestAt) return;
+
+    const seq = dmLoadSeq;
+    cached.loadingOlder = true;
+    const prevScrollHeight = dmMessagesContainer.scrollHeight;
+    const prevScrollTop = dmMessagesContainer.scrollTop;
+
+    try {
+      const res = await fetch(
+        `/api/dm/${encodeURIComponent(cacheKey)}?userId=${encodeURIComponent(currentUser.userId)}&limit=${DM_PAGE_SIZE}&before=${encodeURIComponent(cached.oldestAt)}`,
+        { credentials: "include", headers: { "x-user-id": currentUser.userId } }
+      );
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || seq !== dmLoadSeq || getDmCacheKey(activeDmFriendId) !== cacheKey) return;
+      const older = Array.isArray(data.messages) ? data.messages : [];
+      cached.hasMore = Boolean(data.hasMore);
+      if (older.length > 0) {
+        cached.messages = mergeDmMessagesChronological(older, cached.messages);
+        cached.oldestAt = data.oldestAt || cached.messages[0]?.createdAt || cached.oldestAt;
+        dmMessages = cached.messages.slice();
+        dmMessagesContainer.innerHTML = "";
+        renderedDmIds.clear();
+        dmLastRenderedDateKey = "";
+        dmMessages.forEach((m) => appendDmMessage(m, false));
+        const nextScrollHeight = dmMessagesContainer.scrollHeight;
+        dmMessagesContainer.scrollTop = Math.max(0, nextScrollHeight - prevScrollHeight + prevScrollTop);
+      }
+    } catch (_) {} finally {
+      cached.loadingOlder = false;
+    }
+  }
+
+  dmMessagesContainer?.addEventListener("scroll", () => {
+    if (dmMessagesContainer.scrollTop <= 60) {
+      loadOlderDmMessagesIfNeeded();
+    }
+  }, { passive: true });
+
   async function selectDmConversation(rawFriendId, { shouldAbort } = {}) {
     if (!currentUser?.userId || !rawFriendId) return;
     const seq = ++dmLoadSeq;
+    try { dmMainFetchController?.abort(); } catch (_) {}
+    dmMainFetchController = typeof AbortController === "function" ? new AbortController() : null;
+    const fetchSignal = dmMainFetchController?.signal;
+
     const resolved = resolveDmConversationTarget(rawFriendId);
     const lookupParam = resolved
       ? resolved.isSavedMessages
@@ -13890,7 +13776,8 @@ window.addEventListener("DOMContentLoaded", () => {
         : resolved.friendId
       : String(rawFriendId || "").trim().replace(/^@+/, "");
 
-    activeDmFriendId = lookupParam === currentUser.userId ? "saved" : lookupParam;
+    const cacheKey = getDmCacheKey(lookupParam);
+    activeDmFriendId = cacheKey;
     sectionSocial?.classList.add("dm-chat-open");
     updateMobileBottomNav();
     if (dmEmptyState) dmEmptyState.hidden = true;
@@ -13900,17 +13787,43 @@ window.addEventListener("DOMContentLoaded", () => {
     closeDmHeaderMoreMenu();
     closeSocialUserInfoModal();
     applyDmChatWallpaper(lookupParam);
-    renderDmConversationList();
+
+    const cachedEntry = dmMessagesCache.get(cacheKey);
+    const hasCached = Boolean(cachedEntry && Array.isArray(cachedEntry.messages));
+    if (hasCached) {
+      dmActiveFriend = cachedEntry.friend || resolved || dmActiveFriend;
+      dmMessages = cachedEntry.messages.slice();
+      renderDmHeader();
+      renderDmConversationList();
+      renderDmMessages();
+      dmMessageInput?.focus();
+    } else {
+      if (resolved) {
+        dmActiveFriend = resolved;
+        renderDmHeader();
+      }
+      dmMessages = [];
+      renderedDmIds.clear();
+      dmLastRenderedDateKey = "";
+      if (dmMessagesContainer) {
+        dmMessagesContainer.innerHTML = '<div class="dm-conv-empty-hint" style="margin:auto;text-align:center;">Loading messages...</div>';
+      }
+      renderDmConversationList();
+    }
 
     try {
-      await withAppLoader("LOADING CONVERSATIONS...", async () => {
-        const res = await fetch(
-          `/api/dm/${encodeURIComponent(lookupParam)}?userId=${encodeURIComponent(currentUser.userId)}`,
-          { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
-        );
-        if (seq !== dmLoadSeq || shouldAbort?.()) return;
-        const data = await res.json().catch(() => ({}));
-        if (!res.ok || !data.friend) {
+      const res = await fetch(
+        `/api/dm/${encodeURIComponent(lookupParam)}?userId=${encodeURIComponent(currentUser.userId)}&limit=${DM_PAGE_SIZE}`,
+        {
+          credentials: "include",
+          headers: { "x-user-id": currentUser.userId },
+          signal: fetchSignal,
+        }
+      );
+      if (seq !== dmLoadSeq || shouldAbort?.()) return;
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data.friend) {
+        if (!hasCached) {
           showGlobalToast(data.error || "Unable to open conversation.");
           activeDmFriendId = null;
           dmActiveFriend = null;
@@ -13922,64 +13835,97 @@ window.addEventListener("DOMContentLoaded", () => {
             window.history.replaceState({}, "", "/social");
           }
           renderDmConversationList();
-          return;
         }
+        return;
+      }
 
-        dmActiveFriend = data.friend;
-        activeDmFriendId = dmActiveFriend.isSavedMessages ? "saved" : dmActiveFriend.friendId;
-        dmMessages = Array.isArray(data.messages) ? data.messages : [];
-        markDmNotificationsRead({ senderId: dmActiveFriend.friendId });
-        if (dmActiveFriend.isSavedMessages && dmSavedConversation) {
-          dmSavedConversation.unreadCount = 0;
-        } else {
-          const match = dmConversations.find((c) => c.friendId === dmActiveFriend.friendId);
-          if (match) match.unreadCount = 0;
-        }
-        const canonicalPath = getDmRoutePath(dmActiveFriend);
-        const curPath = normalizeRoutePath(window.location.pathname);
-        if (curPath.startsWith("/social/") && curPath !== canonicalPath) {
-          window.history.replaceState({}, "", canonicalPath);
-        }
-        renderDmHeader();
-        renderDmConversationList();
-        renderDmMessages();
-        dmMessageInput?.focus();
+      const freshFriend = data.friend;
+      const canonicalKey = freshFriend.isSavedMessages ? "saved" : freshFriend.friendId;
+      const incomingMessages = Array.isArray(data.messages) ? data.messages : [];
+      const prevEntry = dmMessagesCache.get(canonicalKey);
+      const mergedMessages =
+        prevEntry && prevEntry.hasMore && prevEntry.messages.length > incomingMessages.length
+          ? mergeDmMessagesChronological(prevEntry.messages, incomingMessages)
+          : incomingMessages;
+      const nextHasMore =
+        prevEntry && prevEntry.hasMore && prevEntry.messages.length > incomingMessages.length
+          ? prevEntry.hasMore
+          : Boolean(data.hasMore);
+
+      dmMessagesCache.set(canonicalKey, {
+        friend: freshFriend,
+        messages: mergedMessages,
+        hasMore: nextHasMore,
+        oldestAt: mergedMessages[0]?.createdAt || data.oldestAt || null,
+        loadingOlder: false,
       });
-    } catch (_) {
-      if (seq === dmLoadSeq) {
+
+      const listChanged = !hasCached || !areDmMessageListsEqual(dmMessages, mergedMessages);
+      dmActiveFriend = freshFriend;
+      activeDmFriendId = canonicalKey;
+      dmMessages = mergedMessages.slice();
+      markDmNotificationsRead({ senderId: dmActiveFriend.friendId });
+      if (dmActiveFriend.isSavedMessages && dmSavedConversation) {
+        dmSavedConversation.unreadCount = 0;
+      } else {
+        const match = dmConversations.find((c) => c.friendId === dmActiveFriend.friendId);
+        if (match) match.unreadCount = 0;
+      }
+      const canonicalPath = getDmRoutePath(dmActiveFriend);
+      const curPath = normalizeRoutePath(window.location.pathname);
+      if (curPath.startsWith("/social/") && curPath !== canonicalPath) {
+        window.history.replaceState({}, "", canonicalPath);
+      }
+      renderDmHeader();
+      renderDmConversationList();
+      if (listChanged) {
+        renderDmMessages();
+      }
+      if (!hasCached) dmMessageInput?.focus();
+    } catch (err) {
+      if (err?.name === "AbortError") return;
+      if (seq === dmLoadSeq && !hasCached) {
         showGlobalToast("Could not load messages.");
       }
     }
   }
 
   async function openSocialView(targetFriendId = null, { shouldAbort } = {}) {
-    await withAppLoader("LOADING CONVERSATIONS...", async () => {
+    if (targetFriendId) {
+      const convsPromise = loadDmConversations();
+      const resolved = resolveDmConversationTarget(targetFriendId);
+      await selectDmConversation(resolved ? resolved.friendId : targetFriendId, { shouldAbort });
+      await convsPromise;
+      return;
+    }
+
+    const hadConversations = dmConversations.length > 0 || Boolean(dmSavedConversation);
+    const loadTask = async () => {
       await loadDmConversations();
       if (shouldAbort?.()) return;
-
-      if (targetFriendId) {
-        const resolved = resolveDmConversationTarget(targetFriendId);
-        await selectDmConversation(resolved ? resolved.friendId : targetFriendId, { shouldAbort });
-      } else {
-        activeDmFriendId = null;
-        dmActiveFriend = null;
-        dmMessages = [];
-        renderedDmIds.clear();
-        clearDmReplyTarget();
-        closeDmPopovers();
-        closeDmHeaderMoreMenu();
-        closeDmForwardModal();
-        closeDmWallpaperModal();
-        closeDmActionConfirmModal();
-        closeSocialUserInfoModal();
-        applyDmChatWallpaper(null);
-        sectionSocial?.classList.remove("dm-chat-open");
-        updateMobileBottomNav();
-        if (dmEmptyState) dmEmptyState.hidden = false;
-        if (dmChatActive) dmChatActive.hidden = true;
-        renderDmConversationList();
-      }
-    });
+      activeDmFriendId = null;
+      dmActiveFriend = null;
+      dmMessages = [];
+      renderedDmIds.clear();
+      clearDmReplyTarget();
+      closeDmPopovers();
+      closeDmHeaderMoreMenu();
+      closeDmForwardModal();
+      closeDmWallpaperModal();
+      closeDmActionConfirmModal();
+      closeSocialUserInfoModal();
+      applyDmChatWallpaper(null);
+      sectionSocial?.classList.remove("dm-chat-open");
+      updateMobileBottomNav();
+      if (dmEmptyState) dmEmptyState.hidden = false;
+      if (dmChatActive) dmChatActive.hidden = true;
+      renderDmConversationList();
+    };
+    if (hadConversations) {
+      await loadTask();
+    } else {
+      await withAppLoader("LOADING CONVERSATIONS...", loadTask);
+    }
   }
 
   function resetSocialState() {
@@ -13998,6 +13944,9 @@ window.addEventListener("DOMContentLoaded", () => {
     dmGlobalUserResults = [];
     dmLastUserSearchQuery = "";
     dmUserSearchSeq++;
+    try { dmMainFetchController?.abort(); } catch (_) {}
+    try { dmRoomFetchController?.abort(); } catch (_) {}
+    dmMessagesCache.clear();
     clearTimeout(dmUserSearchTimer);
     if (dmSearchInput) dmSearchInput.value = "";
     dmActiveFriend = null;
@@ -14306,7 +14255,7 @@ window.addEventListener("DOMContentLoaded", () => {
       `/api/dm/${encodeURIComponent(targetParam)}?userId=${encodeURIComponent(currentUser.userId)}`,
       {
         method: "DELETE",
-        credentials: "same-origin",
+        credentials: "include",
         headers: { "x-user-id": currentUser.userId },
       }
     );
@@ -14320,6 +14269,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function clearDmConversationLocally(otherId) {
+    dmMessagesCache.delete(getDmCacheKey(otherId));
     if (isViewingDmConversation(otherId)) {
       dmMessages = [];
       renderedDmIds.clear();
@@ -15093,8 +15043,6 @@ window.addEventListener("DOMContentLoaded", () => {
       sfpStatusDot.setAttribute("aria-label", displayPresenceMeta.label);
     }
 
-    updatePresenceBadgeEl(sfpPresenceBadge, sfpPresenceBadgeLabel, displayPresenceKey);
-
     const cleanThought = typeof friend.status === "string" ? friend.status.trim() : "";
     if (sfpThoughtText) {
       sfpThoughtText.textContent = cleanThought || "What's in your mind...";
@@ -15166,10 +15114,15 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     const liveTrack =
-      friend.friendId === partnerUserId && partnerSpotifyTrack?.isPlaying && partnerSpotifyTrack?.title
+      friend.spotifyDisplayAsStatus !== false &&
+      friend.friendId === partnerUserId &&
+      partnerSpotifyTrack?.isPlaying &&
+      partnerSpotifyTrack?.title
         ? partnerSpotifyTrack
         : null;
-    const hasSpotify = Boolean(friend.spotifyConnected || liveTrack);
+    const hasSpotify = Boolean(
+      friend.spotifyConnected && friend.spotifyDisplayOnProfile !== false
+    );
     if (sfpSpotifyRow && sfpSpotifyLabel) {
       if (hasSpotify) {
         sfpSpotifyRow.hidden = false;
@@ -15731,6 +15684,13 @@ window.addEventListener("DOMContentLoaded", () => {
       local.text = updatedMsg.text;
       local.editedAt = updatedMsg.editedAt;
     }
+    for (const cached of dmMessagesCache.values()) {
+      const cachedMsg = cached?.messages?.find((m) => m._id === updatedMsg._id);
+      if (cachedMsg) {
+        cachedMsg.text = updatedMsg.text;
+        cachedMsg.editedAt = updatedMsg.editedAt;
+      }
+    }
     const row = dmMessagesContainer?.querySelector(`[data-dm-id="${updatedMsg._id}"]`);
     if (row) {
       const bubble = row.querySelector(".dm-bubble");
@@ -15977,6 +15937,10 @@ window.addEventListener("DOMContentLoaded", () => {
       : msg.senderId;
 
     updateDmConversationSummary(msg);
+    const cacheEntry = dmMessagesCache.get(otherId);
+    if (cacheEntry && Array.isArray(cacheEntry.messages)) {
+      cacheEntry.messages = mergeDmMessagesChronological(cacheEntry.messages, [msg]);
+    }
 
     if (isViewingDmConversation(otherId)) {
       if (!renderedDmIds.has(msg._id)) {
@@ -16007,14 +15971,19 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!currentUser?.userId) return;
     const otherId = byUserId === currentUser.userId ? friendId : byUserId;
     const conv = dmConversations.find((c) => c.friendId === otherId);
-    if (conv?.lastMessage && conv.lastMessage.senderId === currentUser.userId) {
+    let convChanged = false;
+    if (conv?.lastMessage && conv.lastMessage.senderId === currentUser.userId && !conv.lastMessage.read) {
       conv.lastMessage.read = true;
+      convChanged = true;
     }
-    if (conv && byUserId === currentUser.userId) {
+    if (conv && byUserId === currentUser.userId && conv.unreadCount > 0) {
       conv.unreadCount = 0;
+      convChanged = true;
       markDmNotificationsRead({ senderId: otherId });
     }
-    renderDmConversationList();
+    if (convChanged) {
+      renderDmConversationList();
+    }
     if (isViewingDmConversation(otherId)) {
       dmMessages.forEach((m) => {
         if (m.senderId === currentUser.userId) m.read = true;
@@ -16088,7 +16057,6 @@ window.addEventListener("DOMContentLoaded", () => {
       if (hasPresence) conv.presence = presence;
       if (hasActivity) conv.activity = activity || null;
       if (lastSeenAt) conv.lastSeenAt = lastSeenAt;
-      renderDmConversationList();
     }
 
     const searchEntry = dmGlobalUserResults.find((u) => u && u.userId === userId);
@@ -16096,8 +16064,9 @@ window.addEventListener("DOMContentLoaded", () => {
       searchEntry.isOnline = Boolean(isOnline);
       if (hasPresence) searchEntry.presence = presence;
       if (hasActivity) searchEntry.activity = activity || null;
-      renderDmConversationList();
     }
+
+    // Sidebar list rows no longer display presence lines, so skip full-list re-renders on status events.
 
     if (dmActiveFriend && !dmActiveFriend.isSavedMessages && dmActiveFriend.friendId === userId) {
       dmActiveFriend.isOnline = Boolean(isOnline);

@@ -51,6 +51,8 @@ const directMessageSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+directMessageSchema.index({ conversationKey: 1, createdAt: -1 });
+directMessageSchema.index({ senderId: 1, receiverId: 1, createdAt: -1 });
 directMessageSchema.index({ conversationKey: 1, createdAt: 1 });
 directMessageSchema.index({ receiverId: 1, senderId: 1, read: 1 });
 

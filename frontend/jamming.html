@@ -1343,13 +1343,7 @@
           </div>
 
           <div class="sfp-identity">
-            <div class="sfp-name-row">
-              <h3 id="sfp-display-name" class="sfp-display-name">Jammer</h3>
-              <span id="sfp-presence-badge" class="pv-presence-badge status-offline">
-                <span id="sfp-presence-badge-dot" class="dm-status-dot" aria-hidden="true"></span>
-                <span id="sfp-presence-badge-label" class="pv-presence-badge-label">Offline</span>
-              </span>
-            </div>
+            <h3 id="sfp-display-name" class="sfp-display-name">Jammer</h3>
             <div id="sfp-meta-row" class="sfp-meta-row">
               <span id="sfp-username" class="sfp-username"></span>
               <span id="sfp-pronouns" class="sfp-meta-item"></span>
@@ -1597,15 +1591,9 @@
         </div>
 
         <div class="profile-view-identity">
-          <div class="pv-name-row">
-            <div class="pv-inline-field" id="pv-name-field">
-              <h3 id="profile-view-display-name" class="profile-view-display-name">Jammer</h3>
-              <input type="text" id="pv-name-input" class="pv-inline-input pv-name-input" maxlength="60" placeholder="Display Name" hidden />
-            </div>
-            <span id="profile-view-presence-badge" class="pv-presence-badge status-online">
-              <span id="profile-view-presence-badge-dot" class="dm-status-dot" aria-hidden="true"></span>
-              <span id="profile-view-presence-badge-label" class="pv-presence-badge-label">Online</span>
-            </span>
+          <div class="pv-inline-field" id="pv-name-field">
+            <h3 id="profile-view-display-name" class="profile-view-display-name">Jammer</h3>
+            <input type="text" id="pv-name-input" class="pv-inline-input pv-name-input" maxlength="60" placeholder="Display Name" hidden />
           </div>
           <div id="profile-view-meta-row" class="profile-view-meta-row">
             <span id="profile-view-username" class="profile-view-username"></span>
@@ -2314,41 +2302,8 @@
 
           <!-- TAB 9: CONNECTIONS -->
           <section class="settings-tab-panel" data-panel="connections" role="tabpanel">
-            <div class="account-spotify-card" id="spotify-account-card">
-              <div class="account-spotify-header">
-                <div class="account-spotify-brand">
-                  <svg viewBox="0 0 24 24" width="18" height="18" fill="#1DB954" aria-hidden="true">
-                    <path d="M12 2C6.477 2 2 6.477 2 12s4.477 10 10 10 10-4.477 10-10S17.523 2 12 2zm4.586 14.424c-.18.295-.563.387-.857.207-2.348-1.435-5.304-1.76-8.785-.964-.335.077-.67-.133-.746-.469-.077-.336.132-.67.469-.746 3.809-.871 7.077-.496 9.713 1.115.293.18.386.563.206.857zm1.224-2.723c-.226.367-.706.482-1.072.257-2.687-1.652-6.785-2.131-9.965-1.166-.413.127-.848-.106-.973-.517-.125-.413.108-.848.52-.973 3.632-1.102 8.147-.568 11.233 1.328.366.226.481.707.257 1.071zm.105-2.835C14.692 8.95 9.375 8.775 6.297 9.71c-.493.15-1.016-.128-1.166-.622-.149-.493.129-1.016.622-1.165 3.532-1.073 9.404-.865 13.115 1.338.445.264.59.838.327 1.282-.264.444-.838.59-1.28.323z"/>
-                  </svg>
-                  <span class="account-spotify-title">Connected Accounts — Spotify</span>
-                </div>
-                <span class="spotify-status-badge" id="spotify-status-badge">Disconnected</span>
-              </div>
-
-              <div id="spotify-disconnected-view" class="spotify-disconnected-view">
-                <span class="spotify-helper-text">Show your live Currently Playing track on Jamming.</span>
-                <button type="button" id="connect-spotify-btn" class="spotify-connect-btn">Connect Spotify</button>
-              </div>
-
-              <div id="spotify-connected-view" class="spotify-connected-view" style="display: none;">
-                <div id="spotify-now-playing-card" class="spotify-now-playing-card">
-                  <img id="spotify-album-art" class="spotify-album-art" src="" alt="Album art" style="display: none;" />
-                  <div id="spotify-art-placeholder" class="spotify-art-placeholder" aria-hidden="true">&#9835;</div>
-                  <div class="spotify-track-meta">
-                    <span class="spotify-mini-label">Listening to...</span>
-                    <a id="spotify-song-link" class="spotify-track-title" href="#" target="_blank" rel="noopener noreferrer">Not playing anything right now</a>
-                    <span id="spotify-track-artist" class="spotify-track-artist"></span>
-                  </div>
-                </div>
-                <button type="button" id="disconnect-spotify-btn" class="spotify-disconnect-btn">Disconnect</button>
-              </div>
-
-              <p id="spotify-error-msg" class="spotify-error-msg" role="alert"></p>
-            </div>
-
             <div class="settings-website-conn-card" id="settings-website-conn-card">
               <div class="settings-website-conn-header">
-                <span class="settings-row-title">Website / Social Links</span>
                 <button type="button" id="settings-website-add-btn" class="settings-action-pill-btn">+ Add Link</button>
               </div>
 

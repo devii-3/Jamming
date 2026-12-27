@@ -4554,7 +4554,8 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
   -webkit-backdrop-filter: blur(var(--glass-blur, 28px));
   border: none;
   border-radius: 22px;
-  overflow: visible;
+  overflow: hidden;
+  background-clip: padding-box;
   isolation: isolate;
   transform: translateZ(0);
   box-shadow:
@@ -4578,6 +4579,8 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
   -ms-overflow-style: none;
   background: rgba(6, 6, 14, 0.34);
   border-right: 1px solid rgba(255, 255, 255, 0.06);
+  border-radius: 22px 0 0 22px;
+  background-clip: padding-box;
 }
 
 .settings-sidebar::-webkit-scrollbar {
@@ -4752,9 +4755,12 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
 .settings-content-pane {
   flex: 1;
   min-width: 0;
+  min-height: 0;
   display: flex;
   flex-direction: column;
   overflow: hidden;
+  border-radius: 0 22px 22px 0;
+  background-clip: padding-box;
 }
 
 .settings-topbar {
@@ -4768,6 +4774,8 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
   padding: 18px 26px 14px;
   border-bottom: 1px solid rgba(255, 255, 255, 0.06);
   background: rgba(12, 14, 26, 0.35);
+  border-radius: 0 22px 0 0;
+  background-clip: padding-box;
 }
 
 .settings-active-title {
@@ -4779,8 +4787,11 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
 
 .settings-body-scroll {
   flex: 1;
+  min-height: 0;
   overflow-y: auto;
   padding: 20px 26px 26px;
+  border-radius: 0 0 22px 0;
+  background-clip: padding-box;
 }
 
 .settings-tab-panel {
@@ -5082,7 +5093,7 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
 .settings-website-conn-header {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 10px;
   min-width: 0;
   flex-wrap: wrap;
@@ -5431,14 +5442,21 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
     max-height: 220px;
     border-right: none;
     border-bottom: 1px solid rgba(255, 255, 255, 0.06);
+    border-radius: 22px 22px 0 0;
+  }
+
+  .settings-content-pane {
+    border-radius: 0 0 22px 22px;
   }
 
   .settings-topbar {
     padding: 14px 18px;
+    border-radius: 0;
   }
 
   .settings-body-scroll {
     padding: 16px 18px 20px;
+    border-radius: 0 0 22px 22px;
   }
 }
 
@@ -5914,14 +5932,245 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
 }
 
 .account-spotify-card {
-  border: none;
-  border-radius: 16px;
-  padding: 14px 16px;
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 12px;
+  padding: 16px 18px;
   margin-bottom: 18px;
-  background: rgba(255, 255, 255, 0.04);
-  box-shadow:
-    0 10px 24px rgba(0, 0, 0, 0.24),
-    inset 0 1px 0 rgba(255, 255, 255, 0.1);
+  background: rgba(18, 20, 28, 0.72);
+  box-shadow: 0 10px 24px rgba(0, 0, 0, 0.24);
+  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
+}
+
+.spotify-connected-view.spotify-minimal-connected {
+  display: flex;
+  flex-direction: column;
+  gap: 0;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.spotify-minimal-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.spotify-minimal-connected .spotify-minimal-header {
+  margin-bottom: 16px;
+}
+
+.spotify-minimal-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex: 1;
+  min-width: 0;
+}
+
+.spotify-minimal-icon {
+  width: 30px;
+  height: 30px;
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.spotify-minimal-icon svg {
+  width: 30px;
+  height: 30px;
+  display: block;
+}
+
+.spotify-minimal-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+  overflow: hidden;
+}
+
+.spotify-minimal-name {
+  font-size: 15px;
+  font-weight: 600;
+  line-height: 1.25;
+  color: #ffffff;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spotify-minimal-sub {
+  font-size: 12.5px;
+  line-height: 1.25;
+  color: rgba(255, 255, 255, 0.6);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.spotify-minimal-close-btn {
+  width: 36px;
+  height: 36px;
+  border-radius: 8px;
+  border: none;
+  background: transparent;
+  color: rgba(255, 255, 255, 0.56);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  padding: 0;
+  transition: color 150ms ease, background 150ms ease;
+}
+
+.spotify-minimal-close-btn:hover {
+  color: #ffffff;
+  background: rgba(255, 255, 255, 0.08);
+}
+
+.spotify-minimal-close-btn:disabled {
+  opacity: 0.45;
+  cursor: not-allowed;
+}
+
+.spotify-connect-pill-btn {
+  min-height: 36px;
+  padding: 0 16px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.1);
+  color: #ffffff;
+  font-family: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background 160ms ease, transform 120ms ease;
+}
+
+.spotify-connect-pill-btn:hover {
+  background: rgba(29, 185, 84, 0.24);
+  border-color: rgba(29, 185, 84, 0.48);
+}
+
+.spotify-connect-pill-btn:active {
+  transform: scale(0.97);
+}
+
+.spotify-minimal-toggles {
+  display: flex;
+  flex-direction: column;
+  width: 100%;
+  min-width: 0;
+}
+
+.spotify-minimal-toggle-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 8px 0;
+  min-height: 36px;
+  min-width: 0;
+  box-sizing: border-box;
+}
+
+.spotify-minimal-toggle-label {
+  font-size: 13.5px;
+  font-weight: 500;
+  color: rgba(255, 255, 255, 0.9);
+  cursor: pointer;
+  min-width: 0;
+  flex: 1;
+}
+
+.spotify-pill-switch {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  width: 42px;
+  height: 24px;
+  flex-shrink: 0;
+  cursor: pointer;
+}
+
+.spotify-pill-switch input {
+  opacity: 0;
+  width: 0;
+  height: 0;
+  position: absolute;
+}
+
+.spotify-pill-slider {
+  position: absolute;
+  inset: 0;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.2);
+  transition: background 180ms ease;
+}
+
+.spotify-pill-slider::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 3px;
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #ffffff;
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35);
+  transition: transform 180ms ease;
+}
+
+.spotify-pill-switch input:checked + .spotify-pill-slider {
+  background: #5865f2;
+}
+
+.spotify-pill-switch input:checked + .spotify-pill-slider::before {
+  transform: translateX(18px);
+}
+
+.spotify-pill-switch input:focus-visible + .spotify-pill-slider {
+  box-shadow: 0 0 0 2px rgba(88, 101, 242, 0.55);
+}
+
+.spotify-pill-switch input:disabled + .spotify-pill-slider {
+  opacity: 0.55;
+  cursor: not-allowed;
+}
+
+@media (max-width: 925px) {
+  .account-spotify-card {
+    padding: 15px 16px;
+  }
+
+  .spotify-minimal-close-btn,
+  .spotify-connect-pill-btn {
+    min-height: 38px;
+  }
+}
+
+@media (max-width: 480px) {
+  .account-spotify-card {
+    padding: 14px;
+  }
+
+  .spotify-minimal-name {
+    font-size: 14px;
+  }
+
+  .spotify-minimal-toggle-label {
+    font-size: 13px;
+  }
 }
 
 .spotify-card-header {
@@ -6385,7 +6634,8 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
   -webkit-backdrop-filter: blur(var(--glass-blur, 28px));
   border: none;
   border-radius: 22px;
-  overflow: visible;
+  overflow: hidden;
+  background-clip: padding-box;
   isolation: isolate;
   transform: translateZ(0);
   box-shadow:
@@ -9133,6 +9383,8 @@ body.unread-badges-disabled .notif-unread-badge {
   height: 100%;
   min-height: 0;
   overflow-y: auto;
+  -webkit-overflow-scrolling: touch;
+  overscroll-behavior: contain;
   padding: 86px 22px 88px;
   display: flex;
   flex-direction: column;
@@ -12332,6 +12584,7 @@ body.reduced-motion #jamming-loader-arc {
     flex: 1 1 auto;
     border-right: none;
     border-bottom: none;
+    border-radius: 0;
     padding: calc(16px + env(safe-area-inset-top, 0px)) 16px calc(24px + env(safe-area-inset-bottom, 0px));
   }
 
@@ -12356,6 +12609,7 @@ body.reduced-motion #jamming-loader-arc {
     width: 100%;
     height: 100%;
     flex: 1 1 auto;
+    border-radius: 0;
   }
 
   .settings-modal-shell.is-detail-open .settings-sidebar {
@@ -15247,6 +15501,7 @@ body.theme-retro .settings-sidebar {
   background: #c0c0c0;
   color: #000000;
   border-right: 2px solid #808080;
+  border-radius: 0;
 }
 
 body.theme-retro .settings-mini-profile {
@@ -15349,6 +15604,7 @@ body.theme-retro .settings-topbar {
   color: #ffffff;
   border-bottom: 2px solid #393939;
   padding: 8px 12px;
+  border-radius: 0;
 }
 
 body.theme-retro .settings-active-title {
@@ -15360,6 +15616,7 @@ body.theme-retro .settings-active-title {
 body.theme-retro .settings-body-scroll {
   background: #c0c0c0;
   color: #000000;
+  border-radius: 0;
 }
 
 body.theme-retro .settings-row {
@@ -15765,6 +16022,55 @@ body.theme-retro .spotify-status-badge.connected {
   background: #e0ffe0;
   color: #006400;
   border: 1px solid #008000;
+}
+
+body.theme-retro .spotify-minimal-name,
+body.theme-retro .spotify-minimal-toggle-label {
+  color: #000000;
+}
+
+body.theme-retro .spotify-minimal-sub {
+  color: #393939;
+}
+
+body.theme-retro .spotify-minimal-close-btn {
+  border-radius: 0;
+  color: #000000;
+  border: 1px solid transparent;
+}
+
+body.theme-retro .spotify-minimal-close-btn:hover {
+  background: #c0c0c0;
+  color: #a00000;
+  border-color: #808080;
+}
+
+body.theme-retro .spotify-connect-pill-btn {
+  border-radius: 0;
+  background: #c0c0c0;
+  color: #000000;
+  border-top: 2px solid #fcfcfc;
+  border-left: 2px solid #fcfcfc;
+  border-right: 2px solid #08080e;
+  border-bottom: 2px solid #08080e;
+}
+
+body.theme-retro .spotify-pill-slider {
+  border-radius: 0;
+  background: #808080;
+  border: 1px solid #000000;
+}
+
+body.theme-retro .spotify-pill-slider::before {
+  border-radius: 0;
+  background: #c0c0c0;
+  border: 1px solid #000000;
+  left: 2px;
+  top: 2px;
+}
+
+body.theme-retro .spotify-pill-switch input:checked + .spotify-pill-slider {
+  background: #000181;
 }
 
 body.theme-retro .settings-website-link {

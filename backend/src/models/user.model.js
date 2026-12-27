@@ -131,6 +131,21 @@ const userSchema = new mongoose.Schema(
       type: Date,
       default: null,
     },
+    spotifyDisplayName: {
+      type: String,
+      default: "",
+      trim: true,
+    },
+    spotify: {
+      displayOnProfile: {
+        type: Boolean,
+        default: true,
+      },
+      displayAsStatus: {
+        type: Boolean,
+        default: true,
+      },
+    },
     resetCodeHash: {
       type: String,
       default: "",

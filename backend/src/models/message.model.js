@@ -33,5 +33,7 @@ const messageSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+messageSchema.index({ roomCode: 1, createdAt: -1 });
+
 const Message = mongoose.model("Message", messageSchema);
 export default Message;

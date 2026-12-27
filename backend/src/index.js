@@ -6,6 +6,7 @@
         import http from "http";
         import path from "path";
         import fs from "fs";
+        import os from "os";
         import { fileURLToPath } from "url";
         import cors from "cors";
         import { Server } from "socket.io";
@@ -146,6 +147,13 @@
 
         function getUserShowActivity(user) {
             return user?.privacy?.showActivity !== false;
+        }
+
+        function getUserSpotifyPrefs(user) {
+            return {
+                displayOnProfile: user?.spotify?.displayOnProfile !== false,
+                displayAsStatus: user?.spotify?.displayAsStatus !== false,
+            };
         }
 
         function formatRoomActivityFromDoc(room, startedAt) {
@@ -787,6 +795,8 @@
 
         function formatPublicProfileResponse(user) {
         const socialLinks = formatSocialLinksForUser(user);
+        const hasSpotifyToken = Boolean(user.spotifyRefreshToken || user.spotifyAccessToken);
+        const spotifyPrefs = getUserSpotifyPrefs(user);
         return {
             userId: user.userId,
             fullName: user.fullName || "Jammer",
@@ -801,14 +811,23 @@
             socialLinks,
             favoriteGenre: user.favoriteGenre || "",
             bio: user.bio || "",
-            spotifyConnected: Boolean(user.spotifyRefreshToken || user.spotifyAccessToken),
+            spotifyConnected: Boolean(hasSpotifyToken && spotifyPrefs.displayOnProfile),
+            spotifyDisplayOnProfile: spotifyPrefs.displayOnProfile,
+            spotifyDisplayAsStatus: spotifyPrefs.displayAsStatus,
             createdAt: user.createdAt ? new Date(user.createdAt).toISOString() : null,
         };
         }
 
         function formatUserResponse(user) {
+        const spotifyPrefs = getUserSpotifyPrefs(user);
         return {
             ...formatPublicProfileResponse(user),
+            spotifyConnected: Boolean(user.spotifyRefreshToken || user.spotifyAccessToken),
+            spotifyDisplayName: user.spotifyDisplayName || "",
+            spotify: {
+                displayOnProfile: spotifyPrefs.displayOnProfile,
+                displayAsStatus: spotifyPrefs.displayAsStatus,
+            },
             privacy: {
                 showActivity: getUserShowActivity(user),
             },
@@ -888,8 +907,14 @@
         const MEDIA_BROWSER_USER_AGENT =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Safari/537.36";
 
-        const EPHEMERAL_DEV_SESSION_SECRET = crypto.randomBytes(32).toString("hex");
-        const EPHEMERAL_DEV_SPOTIFY_SECRET = crypto.randomBytes(32).toString("hex");
+        const DEV_FALLBACK_SESSION_SECRET = crypto
+            .createHash("sha256")
+            .update(`${os.hostname()}:${os.homedir()}:${process.cwd()}:jamming-dev-session-v1`)
+            .digest("hex");
+        const DEV_FALLBACK_SPOTIFY_SECRET = crypto
+            .createHash("sha256")
+            .update(`${os.hostname()}:${os.homedir()}:${process.cwd()}:jamming-dev-spotify-v1`)
+            .digest("hex");
         let warnedMissingSessionSecret = false;
         let warnedMissingSpotifySecret = false;
 
@@ -904,10 +929,10 @@
         if (!warnedMissingSessionSecret) {
             warnedMissingSessionSecret = true;
             console.warn(
-                "[security] SESSION_SECRET is not set; using an ephemeral dev secret for this process."
+                "[security] SESSION_SECRET is not set; using a stable local dev secret."
             );
         }
-        return EPHEMERAL_DEV_SESSION_SECRET;
+        return DEV_FALLBACK_SESSION_SECRET;
         }
 
         if (process.env.NODE_ENV === "production" && !process.env.SESSION_SECRET?.trim()) {
@@ -981,11 +1006,21 @@
             .split(",")[0]
             .trim()
             .toLowerCase();
-        const isHttps = Boolean(req?.secure || forwardedProto === "https");
+        const rawHost = String(req?.headers?.host || req?.hostname || "").toLowerCase();
+        const hostWithoutPort = rawHost.replace(/^\[|\]$/g, "").split(":")[0];
+        const isLocalHost =
+            hostWithoutPort === "localhost" ||
+            hostWithoutPort === "127.0.0.1" ||
+            hostWithoutPort === "::1" ||
+            hostWithoutPort.startsWith("192.168.") ||
+            hostWithoutPort.startsWith("10.") ||
+            /^172\.(?:1[6-9]|2\d|3[0-1])\./.test(hostWithoutPort);
+        const isHttps = Boolean(req?.secure || req?.protocol === "https" || forwardedProto === "https");
+        const isSecureCookie = !isLocalHost && isHttps;
         res.cookie(JAMMING_SESSION_COOKIE, token, {
             httpOnly: true,
             sameSite: "lax",
-            secure: isHttps,
+            secure: isSecureCookie,
             path: "/",
             maxAge: 30 * 24 * 60 * 60 * 1000,
         });
@@ -2650,6 +2685,7 @@
             mfaEnabled,
             privacy,
             showActivity,
+            spotify,
             } = req.body || {};
 
             if (fullName !== undefined && (typeof fullName !== "string" || !fullName.trim())) {
@@ -2745,6 +2781,19 @@
                 const prevShow = getUserShowActivity(user);
                 user.privacy = { showActivity: nextShowActivity };
                 showActivityChanged = prevShow !== nextShowActivity;
+            }
+            if (spotify && typeof spotify === "object") {
+                const prevSpotify = getUserSpotifyPrefs(user);
+                user.spotify = {
+                    displayOnProfile:
+                        typeof spotify.displayOnProfile === "boolean"
+                            ? spotify.displayOnProfile
+                            : prevSpotify.displayOnProfile,
+                    displayAsStatus:
+                        typeof spotify.displayAsStatus === "boolean"
+                            ? spotify.displayAsStatus
+                            : prevSpotify.displayAsStatus,
+                };
             }
             if (typeof website === "string") {
             const rawSite = website.trim();
@@ -3100,10 +3149,10 @@
         if (!warnedMissingSpotifySecret) {
             warnedMissingSpotifySecret = true;
             console.warn(
-                "[security] SPOTIFY_STATE_SECRET/SESSION_SECRET is not set; using an ephemeral dev secret."
+                "[security] SPOTIFY_STATE_SECRET/SESSION_SECRET is not set; using a stable local dev secret."
             );
         }
-        return EPHEMERAL_DEV_SPOTIFY_SECRET;
+        return DEV_FALLBACK_SPOTIFY_SECRET;
         }
 
         function signSpotifyState(userId) {
@@ -3258,6 +3307,24 @@
             if (tokenData.refresh_token) {
             update.spotifyRefreshToken = tokenData.refresh_token;
             }
+            try {
+                const meRes = await fetch("https://api.spotify.com/v1/me", {
+                    headers: { Authorization: `Bearer ${tokenData.access_token}` },
+                    signal: AbortSignal.timeout(3000),
+                });
+                if (meRes.ok) {
+                    const meData = await meRes.json().catch(() => null);
+                    const rawDisplay =
+                        typeof meData?.display_name === "string" && meData.display_name.trim()
+                            ? meData.display_name.trim()
+                            : typeof meData?.id === "string"
+                            ? meData.id.trim()
+                            : "";
+                    if (rawDisplay) {
+                        update.spotifyDisplayName = rawDisplay.slice(0, 80);
+                    }
+                }
+            } catch {}
 
             const user = await User.findOneAndUpdate({ userId }, { $set: update }, { returnDocument: "after" });
             if (!user) {
@@ -3390,6 +3457,7 @@
                 spotifyAccessToken: "",
                 spotifyRefreshToken: "",
                 spotifyTokenExpiresAt: null,
+                spotifyDisplayName: "",
                 },
             },
             { returnDocument: "after" }
@@ -4098,14 +4166,23 @@
         return { isSaved: false, friendUser, status: 200 };
         }
 
-        async function getOnlineUserIdSet() {
+        async function getLiveSocketPresenceSnapshot() {
         const sockets = await io.fetchSockets();
-        const set = new Set();
+        const onlineSet = new Set();
+        const roomByUserId = new Map();
         for (const s of sockets) {
-            const uid = s.data?.registeredUserId || s.data?.user?.userId;
-            if (uid) set.add(String(uid));
+            const uid = String(s.data?.registeredUserId || s.data?.user?.userId || "").trim();
+            if (!uid) continue;
+            onlineSet.add(uid);
+            const rc = typeof s.data?.roomCode === "string" ? s.data.roomCode.trim() : "";
+            if (rc) roomByUserId.set(uid, rc);
         }
-        return set;
+        return { onlineSet, roomByUserId };
+        }
+
+        async function getOnlineUserIdSet() {
+        const { onlineSet } = await getLiveSocketPresenceSnapshot();
+        return onlineSet;
         }
 
         app.get("/api/users/search", requireSessionUser, async (req, res) => {
@@ -4194,8 +4271,12 @@
             const savedKey = buildDmConversationKey(userId, userId);
             const allKeys = [savedKey, ...friendIds.map((fid) => buildDmConversationKey(userId, fid))];
 
-            const [friendDocs, latestAgg, unreadAgg, onlineSet] = await Promise.all([
-            friendIds.length ? User.find({ userId: { $in: friendIds } }).lean() : Promise.resolve([]),
+            const [friendDocs, latestAgg, unreadAgg, presenceSnap] = await Promise.all([
+            friendIds.length
+                ? User.find({ userId: { $in: friendIds } })
+                    .select("userId fullName username profilePic bannerUrl pronouns country status presence website socialLinks favoriteGenre bio spotifyRefreshToken spotifyAccessToken spotify privacy blockedUsers lastSeenAt createdAt")
+                    .lean()
+                : Promise.resolve([]),
             DirectMessage.aggregate([
                 { $match: { conversationKey: { $in: allKeys } } },
                 { $sort: { createdAt: -1 } },
@@ -4205,8 +4286,33 @@
                 { $match: { receiverId: userId, senderId: { $ne: userId }, read: false } },
                 { $group: { _id: "$senderId", count: { $sum: 1 } } },
             ]),
-            getOnlineUserIdSet(),
+            getLiveSocketPresenceSnapshot(),
             ]);
+
+            const { onlineSet, roomByUserId } = presenceSnap;
+            const visibleFriends = friendDocs.filter((friend) => !isEitherUserBlocked(currentUser, friend));
+            const roomCodesToFetch = Array.from(
+                new Set(
+                    visibleFriends
+                        .filter((friend) => {
+                            const realPresence = normalizePresenceValue(friend.presence);
+                            return (
+                                onlineSet.has(friend.userId) &&
+                                realPresence !== "ghosted" &&
+                                getUserShowActivity(friend) &&
+                                roomByUserId.has(friend.userId)
+                            );
+                        })
+                        .map((friend) => roomByUserId.get(friend.userId))
+                        .filter(Boolean)
+                )
+            );
+            const roomDocs = roomCodesToFetch.length
+                ? await Room.find({ roomCode: { $in: roomCodesToFetch } })
+                    .select("roomCode roomName ownerId participants mediaUrl mediaType mediaTitle mediaThumbnail mediaMeta localFileName")
+                    .lean()
+                : [];
+            const roomByCode = new Map(roomDocs.map((r) => [String(r.roomCode), r]));
 
             const latestByKey = new Map(latestAgg.map((entry) => [entry._id, formatDmMessage(entry.lastMessage)]));
             const unreadBySender = new Map(unreadAgg.map((entry) => [entry._id, entry.count]));
@@ -4225,28 +4331,50 @@
             lastMessage: latestByKey.get(savedKey) || null,
             };
 
-            const conversations = (
-            await Promise.all(
-                friendDocs
-                .filter((friend) => !isEitherUserBlocked(currentUser, friend))
-                .map(async (friend) => {
-                    const key = buildDmConversationKey(userId, friend.userId);
-                    const enriched = await buildEnrichedProfilePayload(friend, {
-                        viewerId: userId,
-                        onlineSet,
-                        isSelf: false,
-                    });
-                    return {
-                        ...enriched,
-                        friendId: friend.userId,
-                        isSavedMessages: false,
-                        lastSeenAt: friend.lastSeenAt ? new Date(friend.lastSeenAt).toISOString() : null,
-                        unreadCount: unreadBySender.get(friend.userId) || 0,
-                        lastMessage: latestByKey.get(key) || null,
-                    };
-                })
-            )
-            )
+            const conversations = visibleFriends
+            .map((friend) => {
+                const key = buildDmConversationKey(userId, friend.userId);
+                const base = formatPublicProfileResponse(friend);
+                const realPresence = normalizePresenceValue(friend.presence);
+                const isSocketOnline = onlineSet.has(friend.userId);
+                const visibleOnline = Boolean(isSocketOnline && realPresence !== "ghosted");
+                const showActivity = getUserShowActivity(friend);
+                let activity = null;
+                if (visibleOnline && showActivity) {
+                    const prev = userLiveState.get(friend.userId)?.activity || null;
+                    const activeRoomCode = roomByUserId.get(friend.userId) || "";
+                    const roomDoc = activeRoomCode ? roomByCode.get(activeRoomCode) : null;
+                    if (roomDoc) {
+                        const startedAt =
+                            prev?.type === "room" && prev?.roomCode === activeRoomCode && prev?.startedAt
+                                ? prev.startedAt
+                                : Date.now();
+                        const roomAct = formatRoomActivityFromDoc(roomDoc, startedAt);
+                        if (roomAct) {
+                            const isMember =
+                                roomDoc.ownerId === userId ||
+                                (Array.isArray(roomDoc.participants) &&
+                                    roomDoc.participants.some((p) => p?.userId === userId));
+                            activity = { ...roomAct, isMember };
+                        }
+                    } else {
+                        const startedAt =
+                            prev?.type === "browsing" && prev?.startedAt ? prev.startedAt : Date.now();
+                        activity = { type: "browsing", label: "Browsing Jamming", startedAt };
+                    }
+                }
+                return {
+                    ...base,
+                    isOnline: visibleOnline,
+                    presence: visibleOnline ? realPresence : "offline",
+                    activity,
+                    friendId: friend.userId,
+                    isSavedMessages: false,
+                    lastSeenAt: friend.lastSeenAt ? new Date(friend.lastSeenAt).toISOString() : null,
+                    unreadCount: unreadBySender.get(friend.userId) || 0,
+                    lastMessage: latestByKey.get(key) || null,
+                };
+            })
             .sort((a, b) => {
                 const timeA = a.lastMessage?.createdAt ? new Date(a.lastMessage.createdAt).getTime() : 0;
                 const timeB = b.lastMessage?.createdAt ? new Date(b.lastMessage.createdAt).getTime() : 0;
@@ -4294,9 +4422,24 @@
             }
             }
 
-            const messages = await DirectMessage.find({ conversationKey: convKey })
-            .sort({ createdAt: 1 })
-            .lean();
+            const rawLimit = Number(req.query?.limit);
+            const limit = Number.isFinite(rawLimit) && rawLimit > 0 ? Math.min(Math.floor(rawLimit), 100) : 50;
+            const beforeRaw = typeof req.query?.before === "string" ? req.query.before.trim() : "";
+            const dmQuery = { conversationKey: convKey };
+            if (beforeRaw) {
+                const beforeDate = new Date(beforeRaw);
+                if (!Number.isNaN(beforeDate.getTime())) {
+                    dmQuery.createdAt = { $lt: beforeDate };
+                }
+            }
+
+            const rawDesc = await DirectMessage.find(dmQuery)
+                .sort({ createdAt: -1 })
+                .limit(limit + 1)
+                .lean();
+            const hasMore = rawDesc.length > limit;
+            const pageDesc = hasMore ? rawDesc.slice(0, limit) : rawDesc;
+            const messages = pageDesc.reverse();
 
             const onlineSet = isSaved ? new Set([userId]) : await getOnlineUserIdSet();
             const friendPayload = isSaved
@@ -4323,9 +4466,12 @@
                 lastSeenAt: friendUser.lastSeenAt ? new Date(friendUser.lastSeenAt).toISOString() : null,
                 };
 
+            const formattedMessages = messages.map(formatDmMessage);
             res.json({
             friend: friendPayload,
-            messages: messages.map(formatDmMessage),
+            messages: formattedMessages,
+            hasMore,
+            oldestAt: formattedMessages[0]?.createdAt || null,
             });
         } catch (err) {
             res.status(500).json({ error: err.message });
@@ -6990,10 +7136,21 @@
             });
         });
 
-        socket.on("spotify-now-playing", (payload = {}) => {
+        socket.on("spotify-now-playing", async (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode) return;
-            const track = payload?.track && typeof payload.track === "object"
+            const senderId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            let allowStatus = true;
+            if (senderId) {
+                const senderDoc = await User.findOne({ userId: senderId })
+                    .select("spotify")
+                    .lean()
+                    .catch(() => null);
+                if (senderDoc && senderDoc.spotify?.displayAsStatus === false) {
+                    allowStatus = false;
+                }
+            }
+            const track = allowStatus && payload?.track && typeof payload.track === "object"
             ? {
                 isPlaying: Boolean(payload.track.isPlaying),
                 title: typeof payload.track.title === "string" ? payload.track.title.slice(0, 120) : "",
@@ -7001,7 +7158,7 @@
                 }
             : { isPlaying: false, title: "", artist: "" };
             socket.to(cleanCode).emit("partner-spotify-status", {
-            userId: socket.data?.user?.userId || "",
+            userId: senderId,
             track,
             });
         });
