@@ -951,8 +951,8 @@ footer {
   height: 100dvh;
   padding: 16px;
   background: rgba(16, 22, 47, 0.221);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  backdrop-filter: blur(24px);
+  -webkit-backdrop-filter: blur(24px);
   display: flex;
   align-items: center;
   justify-content: center;
@@ -17077,7 +17077,7 @@ body.theme-retro .dm-emoji-empty {
   align-items: center;
   justify-content: center;
   padding: 18px;
-  background: rgba(255, 255, 255, 0.04);
+  background: rgba(16, 22, 47, 0.221);
   backdrop-filter: blur(26px);
   -webkit-backdrop-filter: blur(26px);
   box-shadow:
