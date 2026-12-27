@@ -197,6 +197,13 @@
         <div class="join-modal-header join-rooms-header">
           <h3 id="join-modal-title">Join a Room</h3>
           <div class="join-rooms-header-actions">
+            <button type="button" class="join-rooms-enter-code-btn" id="join-rooms-enter-code-btn" aria-expanded="false" aria-controls="join-rooms-code-panel">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <rect x="3" y="11" width="18" height="10" rx="2"></rect>
+                <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+              </svg>
+              <span>Enter code</span>
+            </button>
             <button type="button" class="join-rooms-refresh-btn" id="join-rooms-refresh-btn" title="Refresh active rooms" aria-label="Refresh active rooms">
               <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
                 <path d="M21 12a9 9 0 1 1-2.64-6.36"></path>
@@ -207,22 +214,46 @@
           </div>
         </div>
 
-        <div class="join-rooms-search-wrap">
-          <svg class="join-rooms-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
-            <circle cx="11" cy="11" r="7"></circle>
-            <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
-          </svg>
-          <input
-            type="text"
-            class="join-rooms-search-input"
-            id="join-room-search-input"
-            maxlength="60"
-            placeholder="Search room by name or code..."
-            autocomplete="off"
-            aria-label="Search room by name or code"
-          />
-          <button type="button" class="join-rooms-search-clear-btn" id="join-room-search-clear-btn" aria-label="Clear search" hidden>&times;</button>
+        <div class="join-rooms-bar-slot" id="join-rooms-bar-slot">
+          <div class="join-rooms-search-wrap join-rooms-bar-mode" id="join-rooms-search-bar" aria-hidden="false">
+            <svg class="join-rooms-search-icon" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="11" cy="11" r="7"></circle>
+              <line x1="20" y1="20" x2="16.2" y2="16.2"></line>
+            </svg>
+            <input
+              type="text"
+              class="join-rooms-search-input"
+              id="join-room-search-input"
+              maxlength="60"
+              placeholder="Search Rooms"
+              autocomplete="off"
+              aria-label="Search Rooms"
+            />
+            <button type="button" class="join-rooms-search-clear-btn" id="join-room-search-clear-btn" aria-label="Clear search" hidden>&times;</button>
+          </div>
+
+          <form class="join-rooms-code-panel join-rooms-bar-mode" id="join-rooms-code-panel" autocomplete="off" aria-hidden="true">
+            <svg class="join-rooms-code-icon" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="3" y="11" width="18" height="10" rx="2"></rect>
+              <path d="M7 11V7a5 5 0 0 1 10 0v4"></path>
+            </svg>
+            <input
+              type="text"
+              class="join-rooms-code-input"
+              id="join-room-code-input"
+              inputmode="numeric"
+              maxlength="12"
+              placeholder="Enter room code..."
+              autocomplete="off"
+              spellcheck="false"
+              aria-label="Enter room code"
+            />
+            <button type="submit" class="join-rooms-code-submit-btn" id="join-room-code-submit-btn">Join</button>
+            <button type="button" class="join-rooms-code-cancel-btn" id="join-room-code-cancel-btn" aria-label="Close code entry">&times;</button>
+          </form>
         </div>
+
+        <p class="join-rooms-code-error" id="join-room-code-error" role="alert" aria-live="polite"></p>
 
         <p id="join-error-msg" class="join-rooms-error-msg"></p>
 
@@ -316,9 +347,40 @@
           </svg>
         </button>
 
-        <div class="room-code-badge" id="active-room-badge" title="Click to copy Room Code" tabindex="0" role="button">
-          Room: <strong id="display-room-code">------</strong>
-        </div>
+        <button type="button" class="hub-return-btn" id="hub-return-btn" title="Back to Room Hub" aria-label="Back to Room Hub">
+          <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <path d="M3 10.5 12 3l9 7.5"></path>
+            <path d="M5 9.5V20a1 1 0 0 0 1 1h4v-6h4v6h4a1 1 0 0 0 1-1V9.5"></path>
+          </svg>
+        </button>
+
+        <button type="button" class="hub-now-playing-pill" id="hub-now-playing-pill" hidden title="Open Study Noise & Audio" aria-label="Now playing — open Study Noise drawer">
+          <span class="hub-np-thumb" id="hub-np-thumb" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M9 18V5l12-2v13"></path>
+              <circle cx="6" cy="18" r="3"></circle>
+              <circle cx="18" cy="16" r="3"></circle>
+            </svg>
+          </span>
+          <span class="hub-np-title" id="hub-np-title">Ambient Audio</span>
+          <span class="hub-np-eq" aria-hidden="true">
+            <span></span><span></span><span></span>
+          </span>
+        </button>
+      </div>
+
+      <div class="top-2">
+        <button type="button" class="room-code-badge" id="active-room-badge" title="Hover to reveal code · Click to copy" aria-label="Copy room code">
+          <span class="room-pill-layer room-pill-name" id="display-room-name">Room</span>
+          <span class="room-pill-layer room-pill-code" aria-hidden="true">
+            <strong id="display-room-code">------</strong>
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="13" height="13" rx="2"></rect><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"></path></svg>
+          </span>
+          <span class="room-pill-layer room-pill-copied" aria-hidden="true">
+            <svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>
+            <span>Copied!</span>
+          </span>
+        </button>
 
         <div class="room-users-anchor" id="room-users-anchor">
           <button type="button" class="room-users-btn" id="room-users-btn" title="Participants" aria-label="Room Participants" aria-expanded="false">
@@ -332,9 +394,7 @@
             <div class="room-users-list" id="room-users-list"></div>
           </div>
         </div>
-      </div>
 
-      <div class="top-2">
         <div class="notification notif-btn" tabindex="0" role="button" aria-label="Notifications">
           <svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="0 0 640 640"><!--!Font Awesome Free v7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2026 Fonticons, Inc.--><path fill="rgb(255, 255, 255)" d="M112 128C85.5 128 64 149.5 64 176C64 191.1 71.1 205.3 83.2 214.4L291.2 370.4C308.3 383.2 331.7 383.2 348.8 370.4L556.8 214.4C568.9 205.3 576 191.1 576 176C576 149.5 554.5 128 528 128L112 128zM64 260L64 448C64 483.3 92.7 512 128 512L512 512C547.3 512 576 483.3 576 448L576 260L377.6 408.8C343.5 434.4 296.5 434.4 262.4 408.8L64 260z"/></svg>
           <span class="notif-unread-badge" hidden aria-hidden="true">0</span>
@@ -527,6 +587,7 @@
 
       <!-- Right: 2-Person Live Chat Box -->
       <nav class="chat-box" id="room-chat-box">
+        <button type="button" class="hub-drawer-close-btn hub-hover-close-btn hub-chat-close-btn" id="hub-chat-close-btn" title="Close Chat" aria-label="Close Chat">&times;</button>
         <button
           type="button"
           class="room-queue-toggle-btn"
@@ -878,6 +939,572 @@
           </div>
         </div>
       </div>
+    </div>
+
+    <!-- ROOM HUB / LOUNGE OVERLAY (Default room entry view when #section-2 has .hub-mode) -->
+    <div id="room-hub" class="room-hub" aria-label="Room Hub">
+      <div id="room-hub-bg" class="room-hub-bg" aria-hidden="true"></div>
+
+      <!-- Center Canvas: Read-Only Today's Tasks + Reserved Study Focus Hook (Prompt 2) -->
+      <div class="room-hub-center" id="room-hub-center">
+        <div class="hub-center-tasks" id="hub-center-tasks" aria-label="Today's Tasks">
+          <button type="button" class="hub-drawer-close-btn hub-hover-close-btn hub-center-close-btn" id="hub-center-tasks-close-btn" title="Hide Today's Tasks" aria-label="Hide Today's Tasks">&times;</button>
+          <div class="hub-center-room-meta" id="hub-center-room-meta">
+            <h2 class="hub-center-room-name" id="hub-center-room-name">Room</h2>
+            <p class="hub-center-room-desc" id="hub-center-room-desc" hidden></p>
+          </div>
+          <div class="hub-center-tasks-head">
+            <span class="hub-center-tasks-label">Today's Tasks</span>
+          </div>
+          <div class="hub-center-tasks-groups" id="hub-center-tasks-list"></div>
+          <p class="hub-center-tasks-empty" id="hub-center-tasks-empty">No tasks for today — open Tasks in the dock to add one.</p>
+        </div>
+
+        <!-- Center Study Focus Interface (Triggered by Study dock button) -->
+        <div id="room-hub-study-hook" class="room-hub-study-hook" hidden aria-hidden="true">
+          <div class="study-card" id="study-card" role="region" aria-label="Study Focus">
+
+            <!-- VIEW 1: STUDY HUB (4-Tab Navigation) -->
+            <div class="study-view study-hub-view" id="study-hub-view">
+              <div class="study-header">
+                <div class="study-header-left">
+                  <span class="study-date-label" id="study-date-label">Today</span>
+                  <span class="study-header-sub">Daily Focus</span>
+                </div>
+                <div class="study-header-right">
+                  <span class="study-daily-total" id="study-daily-total">00:00:00</span>
+                  <button type="button" class="study-icon-btn study-permanent-close-btn" id="study-close-btn" title="Close Study Focus" aria-label="Close Study Focus">&times;</button>
+                </div>
+              </div>
+
+              <!-- 4-Tab Pill Bar with Glassy Sliding Indicator -->
+              <div class="study-tabs-track" id="study-tabs-track" role="tablist" aria-label="Study sections">
+                <span class="study-tab-indicator" id="study-tab-indicator" aria-hidden="true"></span>
+                <button type="button" class="study-tab-btn is-active" data-study-tab="timer" data-tab-index="0" role="tab" aria-selected="true" aria-controls="study-panel-timer">Timer</button>
+                <button type="button" class="study-tab-btn" data-study-tab="books" data-tab-index="1" role="tab" aria-selected="false" aria-controls="study-panel-books">Books</button>
+                <button type="button" class="study-tab-btn" data-study-tab="insights" data-tab-index="2" role="tab" aria-selected="false" aria-controls="study-panel-insights">Insights</button>
+                <button type="button" class="study-tab-btn" data-study-tab="planner" data-tab-index="3" role="tab" aria-selected="false" aria-controls="study-panel-planner">Planner</button>
+              </div>
+
+              <div class="study-panels-scroll">
+                <!-- TAB 1: TIMER -->
+                <section class="study-tab-panel is-active" id="study-panel-timer" role="tabpanel" aria-label="Timer">
+                  <ul class="study-subjects-list" id="study-subjects-list" role="list"></ul>
+
+                  <form class="study-inline-form" id="study-add-subject-form" autocomplete="off" hidden>
+                    <input type="text" class="study-input" id="study-add-subject-input" maxlength="48" placeholder="New subject name..." autocomplete="off" />
+                    <button type="submit" class="study-pill-btn is-accent">Add</button>
+                    <button type="button" class="study-pill-btn is-subtle" id="study-add-subject-cancel">&times;</button>
+                  </form>
+
+                  <form class="study-inline-form" id="study-add-todo-form" autocomplete="off" hidden>
+                    <input type="text" class="study-input" id="study-add-todo-input" maxlength="120" placeholder="Add to Today's Tasks..." autocomplete="off" />
+                    <button type="submit" class="study-pill-btn is-accent">Save</button>
+                    <button type="button" class="study-pill-btn is-subtle" id="study-add-todo-cancel">&times;</button>
+                  </form>
+
+                  <div class="study-bottom-actions">
+                    <button type="button" class="study-pill-btn is-accent" id="study-open-add-subject-btn">+ Subject</button>
+                    <button type="button" class="study-pill-btn" id="study-open-add-todo-btn">+ To-do</button>
+                  </div>
+                </section>
+
+                <!-- TAB 2: BOOKS -->
+                <section class="study-tab-panel" id="study-panel-books" role="tabpanel" aria-label="Books" hidden>
+                  <form class="study-book-add-form" id="study-book-add-form" autocomplete="off">
+                    <input type="text" class="study-input study-book-title-input" id="study-book-title-input" maxlength="600" placeholder="Book title or paste link (PDF, Docs, URL)..." autocomplete="off" />
+                    <div class="study-book-form-row">
+                      <input type="number" class="study-input study-book-total-input" id="study-book-total-input" min="1" max="5000" placeholder="Total" aria-label="Total chapters, pages, or videos" />
+                      <select class="study-select study-book-unit-select" id="study-book-unit-select" aria-label="Progress unit">
+                        <option value="ch">Chapters</option>
+                        <option value="pg">Pages</option>
+                        <option value="vid">Videos</option>
+                      </select>
+                      <button type="submit" class="study-pill-btn is-accent study-book-add-btn">Add</button>
+                    </div>
+                  </form>
+                  <ul class="study-books-list" id="study-books-list" role="list"></ul>
+                  <p class="study-empty-text" id="study-books-empty">Add a book, PDF, Docs link, or video course to track your progress.</p>
+                </section>
+
+                <!-- TAB 3: INSIGHTS -->
+                <section class="study-tab-panel" id="study-panel-insights" role="tabpanel" aria-label="Insights" hidden>
+                  <div class="study-insights-summary" id="study-insights-summary">
+                    <div class="study-stat-tile">
+                      <span class="study-stat-label">Today's Total</span>
+                      <span class="study-stat-value" id="study-insight-total">00:00:00</span>
+                    </div>
+                    <div class="study-stat-tile">
+                      <span class="study-stat-label">Top Subject</span>
+                      <span class="study-stat-value study-stat-text" id="study-insight-top">—</span>
+                    </div>
+                  </div>
+                  <div class="study-breakdown-list" id="study-breakdown-list"></div>
+                </section>
+
+                <!-- TAB 4: PLANNER -->
+                <section class="study-tab-panel" id="study-panel-planner" role="tabpanel" aria-label="Planner" hidden>
+                  <form class="study-planner-add-form" id="study-planner-add-form" autocomplete="off">
+                    <div class="study-form-row">
+                      <input type="time" class="study-input study-time-input" id="study-planner-time-input" value="09:00" aria-label="Start time" />
+                      <input type="text" class="study-input" id="study-planner-title-input" maxlength="80" placeholder="Planned study block..." autocomplete="off" />
+                    </div>
+                    <div class="study-form-row">
+                      <input type="text" class="study-input" id="study-planner-duration-input" maxlength="20" placeholder="Duration (e.g. 45m)" autocomplete="off" />
+                      <button type="submit" class="study-pill-btn is-accent">Add Block</button>
+                    </div>
+                  </form>
+                  <ul class="study-planner-list" id="study-planner-list" role="list"></ul>
+                  <p class="study-empty-text" id="study-planner-empty">No study blocks planned yet for today.</p>
+                </section>
+              </div>
+            </div>
+
+            <!-- VIEW 2: ACTIVE FOCUS SESSION + LIVE ROOM GROUP GRID -->
+            <div class="study-view study-focus-view" id="study-focus-view" hidden>
+              <div class="study-focus-topbar">
+                <div class="study-focus-subject-meta">
+                  <span class="study-focus-subject-name" id="study-focus-subject-name">Subject</span>
+                  <span class="study-focus-subject-time" id="study-focus-subject-time">00:00:00</span>
+                </div>
+                <div class="study-focus-top-actions">
+                  <button type="button" class="study-icon-btn" id="study-focus-back-btn" title="Back to Subjects" aria-label="Back to Subjects">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <polyline points="15 18 9 12 15 6"></polyline>
+                    </svg>
+                  </button>
+                  <button type="button" class="study-icon-btn" id="study-focus-grid-toggle-btn" title="Study features &amp; settings" aria-label="Study features and settings" aria-haspopup="menu" aria-expanded="false" aria-controls="study-features-popover">
+                    <svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                      <rect x="3" y="3" width="7" height="7" rx="1.5"></rect>
+                      <rect x="14" y="3" width="7" height="7" rx="1.5"></rect>
+                      <rect x="3" y="14" width="7" height="7" rx="1.5"></rect>
+                      <rect x="14" y="14" width="7" height="7" rx="1.5"></rect>
+                    </svg>
+                  </button>
+                  <button type="button" class="study-icon-btn study-permanent-close-btn" id="study-focus-close-btn" title="Close Study Focus" aria-label="Close Study Focus">&times;</button>
+                </div>
+
+                <!-- Features Popover Menu -->
+                <div class="study-features-popover" id="study-features-popover" role="menu" aria-label="Study features" hidden>
+                  <div class="study-feat-columns">
+                    <div class="study-feat-col">
+                      <span class="study-feat-heading">Main features</span>
+                      <button type="button" class="study-feat-item" data-study-feat="timeline" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><line x1="8" y1="6" x2="21" y2="6"></line><line x1="8" y1="12" x2="21" y2="12"></line><line x1="8" y1="18" x2="21" y2="18"></line><circle cx="4" cy="6" r="1.2" fill="currentColor" stroke="none"></circle><circle cx="4" cy="12" r="1.2" fill="currentColor" stroke="none"></circle><circle cx="4" cy="18" r="1.2" fill="currentColor" stroke="none"></circle></svg>
+                        <span>Timeline</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="timer" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"></circle><polyline points="12 9 12 13 15 15"></polyline><line x1="9" y1="2" x2="15" y2="2"></line></svg>
+                        <span>Timer</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="stopwatch" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="13" r="8"></circle><line x1="12" y1="13" x2="12" y2="9"></line><line x1="10" y1="2" x2="14" y2="2"></line><line x1="19" y1="5" x2="17.5" y2="6.5"></line></svg>
+                        <span>Stopwatch</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="calculator" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="2" width="16" height="20" rx="2.5"></rect><line x1="8" y1="6" x2="16" y2="6"></line><circle cx="8.5" cy="11.5" r="0.8" fill="currentColor" stroke="none"></circle><circle cx="12" cy="11.5" r="0.8" fill="currentColor" stroke="none"></circle><circle cx="15.5" cy="11.5" r="0.8" fill="currentColor" stroke="none"></circle><circle cx="8.5" cy="16" r="0.8" fill="currentColor" stroke="none"></circle><circle cx="12" cy="16" r="0.8" fill="currentColor" stroke="none"></circle><line x1="15.5" y1="14.5" x2="15.5" y2="17.5"></line></svg>
+                        <span>Calculator</span>
+                      </button>
+                    </div>
+                    <div class="study-feat-col">
+                      <span class="study-feat-heading">Extra features</span>
+                      <button type="button" class="study-feat-item" data-study-feat="books" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
+                        <span>Books</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="timetable" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
+                        <span>Timetable</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="music" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
+                        <span>Music</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="whitenoise" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M3 12h2"></path><path d="M7 8v8"></path><path d="M11 4v16"></path><path d="M15 7v10"></path><path d="M19 10v4"></path></svg>
+                        <span>White noise</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="study-feat-divider"></div>
+                  <div class="study-feat-settings">
+                    <span class="study-feat-heading">Settings</span>
+                    <div class="study-feat-settings-grid">
+                      <button type="button" class="study-feat-item" data-study-feat="theme" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><path d="M12 3a9 9 0 0 0 0 18 2 2 0 0 0 2-2v-1a2 2 0 0 1 2-2h1a4 4 0 0 0 4-4"></path></svg>
+                        <span>Theme</span>
+                        <span class="study-feat-badge" id="study-feat-theme-label">Indigo</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="wakelock" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="4"></circle><line x1="12" y1="2" x2="12" y2="5"></line><line x1="12" y1="19" x2="12" y2="22"></line><line x1="4.93" y1="4.93" x2="7.05" y2="7.05"></line><line x1="16.95" y1="16.95" x2="19.07" y2="19.07"></line><line x1="2" y1="12" x2="5" y2="12"></line><line x1="19" y1="12" x2="22" y2="12"></line></svg>
+                        <span>Keep screen on</span>
+                        <span class="study-feat-badge" id="study-feat-wakelock-label">Off</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="hideothers" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M17.94 17.94A10.07 10.07 0 0 1 12 20c-7 0-11-8-11-8a18.45 18.45 0 0 1 5.06-5.94"></path><path d="M9.9 4.24A9.12 9.12 0 0 1 12 4c7 0 11 8 11 8a18.5 18.5 0 0 1-2.16 3.19"></path><line x1="1" y1="1" x2="23" y2="23"></line></svg>
+                        <span>Hide others</span>
+                        <span class="study-feat-badge" id="study-feat-hideothers-label">Off</span>
+                      </button>
+                      <button type="button" class="study-feat-item" data-study-feat="primarytimer" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="17 1 21 5 17 9"></polyline><path d="M3 11V9a4 4 0 0 1 4-4h14"></path><polyline points="7 23 3 19 7 15"></polyline><path d="M21 13v2a4 4 0 0 1-4 4H3"></path></svg>
+                        <span>Change primary timer</span>
+                        <span class="study-feat-badge" id="study-feat-primary-label">Session</span>
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              </div>
+
+              <div class="study-focus-scroll">
+                <div class="study-tab-switch-notice" id="study-tab-switch-notice" role="status" aria-live="polite" hidden>
+                  <span id="study-tab-switch-notice-text"></span>
+                  <button type="button" class="study-notice-dismiss" id="study-tab-switch-notice-dismiss" aria-label="Dismiss notice">&times;</button>
+                </div>
+                <!-- Current Focus Time Card -->
+                <div class="study-focus-card">
+                  <div class="study-focus-left">
+                    <span class="study-focus-label" id="study-focus-label">Current focus time</span>
+                    <div class="study-focus-session-time" id="study-focus-session-time">0:00:00</div>
+                    <div class="study-pomodoro-bar" id="study-pomodoro-bar" hidden>
+                      <button type="button" class="study-mini-btn" data-pomo-min="15">15m</button>
+                      <button type="button" class="study-mini-btn is-selected" data-pomo-min="25">25m</button>
+                      <button type="button" class="study-mini-btn" data-pomo-min="45">45m</button>
+                      <button type="button" class="study-mini-btn" data-pomo-min="60">60m</button>
+                      <input type="number" class="study-pomo-input" id="study-pomo-custom-input" min="1" max="240" value="25" aria-label="Custom countdown minutes" />
+                    </div>
+                    <div class="study-focus-controls">
+                      <button type="button" class="study-circle-btn is-accent" id="study-focus-pause-btn" title="Pause" aria-label="Pause focus timer">
+                        <svg class="study-icon-pause" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                          <rect x="6" y="5" width="4" height="14" rx="1"></rect>
+                          <rect x="14" y="5" width="4" height="14" rx="1"></rect>
+                        </svg>
+                        <svg class="study-icon-play" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+                          <polygon points="8,5.5 19,12 8,18.5"></polygon>
+                        </svg>
+                      </button>
+                      <button type="button" class="study-pill-btn study-stop-btn" id="study-focus-stop-btn" title="Stop and save session">
+                        <svg viewBox="0 0 24 24" width="13" height="13" fill="currentColor" aria-hidden="true">
+                          <rect x="5" y="5" width="14" height="14" rx="2.5"></rect>
+                        </svg>
+                        <span>Stop</span>
+                      </button>
+                    </div>
+                  </div>
+                  <div class="study-focus-right">
+                    <div class="study-self-avatar-wrap" id="study-self-avatar-wrap">
+                      <img src="/img/dev.jpg" alt="You" class="study-focus-self-avatar" id="study-focus-self-avatar" />
+                      <span class="study-lamp-badge" aria-hidden="true">
+                        <svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+                          <path d="M9 18h6"></path>
+                          <path d="M10 22h4"></path>
+                          <path d="M12 2a7 7 0 0 0-4 12.7c.7.6 1 1.3 1 2.3h6c0-1 .3-1.7 1-2.3A7 7 0 0 0 12 2z"></path>
+                        </svg>
+                      </span>
+                    </div>
+                    <span class="study-focus-self-daily" id="study-focus-self-daily">00:00:00</span>
+                  </div>
+                </div>
+
+                <!-- Inline Session / Daily Timeline Panel (toggled from Features Popover) -->
+                <div class="study-timeline-panel" id="study-timeline-panel" hidden>
+                  <div class="study-group-header">
+                    <span class="study-group-room-name">Today's Timeline</span>
+                    <button type="button" class="study-mini-btn" id="study-timeline-close-btn">Hide</button>
+                  </div>
+                  <div class="study-timeline-list" id="study-timeline-list"></div>
+                </div>
+
+                <!-- Live Room Study Group Grid -->
+                <div class="study-group-section" id="study-group-section">
+                  <div class="study-group-header">
+                    <span class="study-group-room-name" id="study-group-room-name">Room Study</span>
+                    <span class="study-group-count-pill" id="study-group-count">0 Studying</span>
+                  </div>
+                  <div class="study-group-grid" id="study-group-grid" role="list"></div>
+                </div>
+              </div>
+            </div>
+
+            <!-- Top-level Portal Menu for Subject Rows (avoids stacking/overflow overlap) -->
+            <div class="study-row-menu study-row-menu-portal" id="study-row-menu-portal" role="menu" hidden>
+              <button type="button" data-study-portal-action="rename" role="menuitem">Rename</button>
+              <button type="button" data-study-portal-action="reset" role="menuitem">Reset time</button>
+              <button type="button" class="is-danger" data-study-portal-action="delete" role="menuitem">Delete</button>
+            </div>
+
+            <!-- Draggable Floating Mini-Calculator inside Study View -->
+            <div class="study-calc-widget" id="study-calc-widget" role="dialog" aria-label="Mini Calculator" hidden>
+              <div class="study-calc-head" id="study-calc-drag-handle">
+                <span>Calculator</span>
+                <button type="button" class="study-calc-close" id="study-calc-close-btn" aria-label="Close calculator">&times;</button>
+              </div>
+              <div class="study-calc-display" id="study-calc-display">0</div>
+              <div class="study-calc-keys" id="study-calc-keys">
+                <button type="button" class="is-op" data-calc-key="C">C</button>
+                <button type="button" class="is-op" data-calc-key="back">&#9003;</button>
+                <button type="button" class="is-op" data-calc-key="÷">&divide;</button>
+                <button type="button" class="is-op" data-calc-key="×">&times;</button>
+                <button type="button" data-calc-key="7">7</button>
+                <button type="button" data-calc-key="8">8</button>
+                <button type="button" data-calc-key="9">9</button>
+                <button type="button" class="is-op" data-calc-key="-">&minus;</button>
+                <button type="button" data-calc-key="4">4</button>
+                <button type="button" data-calc-key="5">5</button>
+                <button type="button" data-calc-key="6">6</button>
+                <button type="button" class="is-op" data-calc-key="+">+</button>
+                <button type="button" data-calc-key="1">1</button>
+                <button type="button" data-calc-key="2">2</button>
+                <button type="button" data-calc-key="3">3</button>
+                <button type="button" class="is-eq" data-calc-key="=">=</button>
+                <button type="button" class="is-zero" data-calc-key="0">0</button>
+                <button type="button" data-calc-key=".">.</button>
+              </div>
+            </div>
+
+          </div>
+        </div>
+      </div>
+
+      <!-- LEFT DRAWER 1: Study Noise / Song Mixer -->
+      <aside id="hub-drawer-audio" class="hub-drawer hub-drawer-left" role="region" aria-label="Study Noise &amp; Audio" aria-hidden="true" inert>
+        <div class="hub-drawer-header">
+          <div class="hub-drawer-title-group">
+            <h3>Study Noise</h3>
+            <span class="hub-drawer-subtitle" id="hub-audio-status">Mix offline-ready ambience</span>
+          </div>
+          <div class="hub-drawer-head-actions">
+            <button type="button" class="hub-pill-mini-btn" id="hub-audio-stop-all-btn" title="Stop all sounds" hidden>Stop All</button>
+            <button type="button" class="hub-drawer-close-btn" data-hub-close-drawer aria-label="Close Study Noise">&times;</button>
+          </div>
+        </div>
+        <div class="hub-drawer-body hub-audio-list" id="hub-audio-list"></div>
+      </aside>
+
+      <!-- LEFT DRAWER 2: Call Drawer (Reuses WebRTC voice/video state) -->
+      <aside id="hub-drawer-call" class="hub-drawer hub-drawer-left hub-drawer-call" role="region" aria-label="Room Call" aria-hidden="true" inert>
+        <div class="hub-drawer-header">
+          <div class="hub-drawer-title-group">
+            <h3>Voice &amp; Video</h3>
+            <span class="hub-drawer-subtitle" id="hub-call-status">Ready to connect</span>
+          </div>
+          <button type="button" class="hub-drawer-close-btn" data-hub-close-drawer aria-label="Close Call">&times;</button>
+        </div>
+        <div class="hub-drawer-body hub-call-stage" id="hub-call-stage"></div>
+        <div class="hub-call-controls-pill" role="toolbar" aria-label="Call controls">
+          <button type="button" class="hub-call-ctrl-btn is-muted" id="hub-call-mic-btn" title="Turn On Microphone" aria-label="Turn On Microphone" aria-pressed="false">
+            <svg class="hub-icon-on" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/>
+            </svg>
+            <svg class="hub-icon-off" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/>
+            </svg>
+          </button>
+          <button type="button" class="hub-call-ctrl-btn" id="hub-call-cam-btn" title="Turn On Camera" aria-label="Turn On Camera" aria-pressed="false">
+            <svg class="hub-icon-on" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M17 10.5V7c0-.55-.45-1-1-1H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.55 0 1-.45 1-1v-3.5l4 4v-11l-4 4z"/>
+            </svg>
+            <svg class="hub-icon-off" viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M21 6.5l-4 4V7c0-.55-.45-1-1-1H9.82L21 17.18V6.5zM3.27 2L2 3.27 4.73 6H4c-.55 0-1 .45-1 1v10c0 .55.45 1 1 1h12c.21 0 .39-.08.54-.18L19.73 21 21 19.73 3.27 2z"/>
+            </svg>
+          </button>
+          <button type="button" class="hub-call-ctrl-btn" id="hub-call-screen-btn" title="Share Screen" aria-label="Share Screen" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="3" width="20" height="14" rx="2"></rect>
+              <line x1="8" y1="21" x2="16" y2="21"></line>
+              <line x1="12" y1="17" x2="12" y2="21"></line>
+              <polyline points="9 10 12 7 15 10"></polyline>
+              <line x1="12" y1="7" x2="12" y2="14"></line>
+            </svg>
+          </button>
+          <button type="button" class="hub-call-ctrl-btn is-end-call" id="hub-call-end-btn" title="End Call" aria-label="End Call">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true">
+              <path d="M12 9c-1.6 0-3.15.25-4.6.72v3.1c0 .39-.23.74-.56.9-.98.49-1.87 1.12-2.66 1.85-.18.18-.43.28-.7.28-.28 0-.53-.11-.71-.29L.29 13.08a.996.996 0 0 1 0-1.41C3.31 8.67 7.45 7 12 7s8.69 1.67 11.71 4.67c.39.39.39 1.02 0 1.41l-2.48 2.48c-.18.18-.43.29-.71.29-.27 0-.52-.11-.7-.28a11.27 11.27 0 0 0-2.67-1.85.996.996 0 0 1-.56-.9v-3.1C15.15 9.25 13.6 9 12 9z"/>
+            </svg>
+          </button>
+        </div>
+      </aside>
+
+      <!-- LEFT DRAWER 3: Room Settings -->
+      <aside id="hub-drawer-settings" class="hub-drawer hub-drawer-left" role="region" aria-label="Room Settings" aria-hidden="true" inert>
+        <div class="hub-drawer-header">
+          <div class="hub-drawer-title-group">
+            <h3>Room Settings</h3>
+            <span class="hub-drawer-subtitle">Synced live with everyone in room</span>
+          </div>
+          <button type="button" class="hub-drawer-close-btn" data-hub-close-drawer aria-label="Close Room Settings">&times;</button>
+        </div>
+        <div class="hub-drawer-body hub-settings-body">
+          <div class="hub-field">
+            <label for="hub-settings-name-input">Room Name</label>
+            <input type="text" id="hub-settings-name-input" class="hub-input" maxlength="60" placeholder="Room name..." autocomplete="off" />
+            <span class="hub-field-hint" id="hub-settings-name-hint" hidden>Only the room host can rename this room.</span>
+          </div>
+
+          <div class="hub-field">
+            <label for="hub-settings-desc-input">Room Description</label>
+            <textarea id="hub-settings-desc-input" class="hub-textarea" maxlength="280" rows="3" placeholder="Add a vibe, study goal, or welcome note..."></textarea>
+          </div>
+
+          <div class="hub-field">
+            <label>Change Background</label>
+            <div class="hub-bg-presets" id="hub-bg-presets">
+              <button type="button" class="hub-bg-swatch" data-hub-bg="preset:midnight" title="Midnight"><span>Midnight</span></button>
+              <button type="button" class="hub-bg-swatch" data-hub-bg="preset:nebula" title="Nebula"><span>Nebula</span></button>
+              <button type="button" class="hub-bg-swatch" data-hub-bg="preset:aurora" title="Aurora"><span>Aurora</span></button>
+              <button type="button" class="hub-bg-swatch" data-hub-bg="preset:ember" title="Ember"><span>Ember</span></button>
+              <button type="button" class="hub-bg-swatch" data-hub-bg="preset:deep-sea" title="Deep Sea"><span>Deep Sea</span></button>
+              <button type="button" class="hub-bg-swatch" data-hub-bg="preset:velvet" title="Velvet"><span>Velvet</span></button>
+            </div>
+            <div class="hub-bg-url-row">
+              <input type="url" id="hub-settings-bg-url" class="hub-input" placeholder="Paste image URL (https://...)" autocomplete="off" />
+              <button type="button" id="hub-settings-bg-apply-btn" class="hub-pill-mini-btn">Apply</button>
+            </div>
+            <div class="hub-bg-actions-row">
+              <input type="file" id="hub-settings-bg-file" accept="image/png,image/jpeg,image/webp,image/gif" hidden />
+              <button type="button" id="hub-settings-bg-upload-btn" class="hub-pill-mini-btn">Upload Image</button>
+              <button type="button" id="hub-settings-bg-reset-btn" class="hub-pill-mini-btn is-subtle">Default</button>
+            </div>
+          </div>
+
+          <div class="hub-settings-footer">
+            <button type="button" id="hub-settings-save-btn" class="hub-primary-btn">Save Room Details</button>
+            <p class="hub-settings-feedback" id="hub-settings-feedback" role="status" aria-live="polite"></p>
+          </div>
+        </div>
+      </aside>
+
+      <!-- LEFT DRAWER 4: Task Manager (edits Center Read-Only Today's Tasks) -->
+      <aside id="hub-drawer-tasks" class="hub-drawer hub-drawer-left" role="region" aria-label="Task Manager" aria-hidden="true" inert>
+        <div class="hub-drawer-header">
+          <div class="hub-drawer-title-group">
+            <h3>Today's Tasks</h3>
+            <span class="hub-drawer-subtitle" id="hub-tasks-summary">0 completed</span>
+          </div>
+          <button type="button" class="hub-drawer-close-btn" data-hub-close-drawer aria-label="Close Task Manager">&times;</button>
+        </div>
+        <div class="hub-drawer-body hub-tasks-body">
+          <form class="hub-task-add-form" id="hub-task-add-form" autocomplete="off">
+            <input type="text" id="hub-task-text-input" class="hub-input" maxlength="120" placeholder="Add a task for today..." autocomplete="off" />
+            <div class="hub-task-meta-row">
+              <select id="hub-task-priority-select" class="hub-select" aria-label="Task priority">
+                <option value="low">Low</option>
+                <option value="medium" selected>Medium</option>
+                <option value="high">High</option>
+              </select>
+              <input type="text" id="hub-task-tag-input" class="hub-input hub-task-tag-input" maxlength="20" placeholder="Tag (optional)" autocomplete="off" />
+              <button type="submit" class="hub-primary-btn hub-task-add-btn">Add</button>
+            </div>
+          </form>
+          <div class="hub-task-manage-groups" id="hub-task-manage-list"></div>
+          <p class="hub-tasks-empty" id="hub-tasks-empty">No tasks yet. Add one above to display it in the center hub.</p>
+        </div>
+      </aside>
+
+      <!-- Sound Vertical Volume Slider Popover -->
+      <div id="hub-sound-popover" class="hub-sound-popover" role="region" aria-label="Master Volume" hidden>
+        <span class="hub-sound-pct" id="hub-sound-pct">70%</span>
+        <div class="hub-sound-slider-wrap">
+          <input type="range" id="hub-sound-slider" class="hub-vertical-slider" min="0" max="100" value="70" aria-label="Master ambient and room volume" />
+        </div>
+        <button type="button" id="hub-sound-mute-btn" class="hub-sound-mute-btn" title="Mute / Unmute" aria-label="Mute or Unmute">
+          <svg class="hub-vol-on" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            <path d="M19.07 4.93a10 10 0 0 1 0 14.14"></path>
+          </svg>
+          <svg class="hub-vol-off" viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+            <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+            <line x1="23" y1="9" x2="17" y2="15"></line>
+            <line x1="17" y1="9" x2="23" y2="15"></line>
+          </svg>
+        </button>
+      </div>
+
+      <!-- Bottom Floating Dock (3 Borderless Blurry Pill Clusters) -->
+      <nav id="hub-bottom-dock" class="hub-bottom-dock" aria-label="Room Hub dock">
+        <!-- Left Pill: Task, Live Clock, Fullscreen -->
+        <div class="hub-dock-pill hub-dock-pill-left">
+          <button type="button" class="hub-dock-btn" id="hub-dock-tasks-btn" title="Tasks" aria-label="Tasks" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="9 11 12 14 22 4"></polyline>
+              <path d="M21 12v7a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11"></path>
+            </svg>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+          <span class="hub-dock-clock" id="hub-dock-clock" aria-live="off">--:--</span>
+          <button type="button" class="hub-dock-btn" id="hub-dock-fullscreen-btn" title="Fullscreen" aria-label="Toggle Fullscreen" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polyline points="15 3 21 3 21 9"></polyline>
+              <polyline points="9 21 3 21 3 15"></polyline>
+              <line x1="21" y1="3" x2="14" y2="10"></line>
+              <line x1="3" y1="21" x2="10" y2="14"></line>
+            </svg>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <!-- Center Pill: Study Noise / Song, Sound -->
+        <div class="hub-dock-pill hub-dock-pill-center">
+          <button type="button" class="hub-dock-btn" id="hub-dock-audio-btn" title="Study Noise &amp; Audio" aria-label="Study Noise and Audio" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M9 18V5l12-2v13"></path>
+              <circle cx="6" cy="18" r="3"></circle>
+              <circle cx="18" cy="16" r="3"></circle>
+            </svg>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="hub-dock-btn" id="hub-dock-sound-btn" title="Volume &amp; Mute" aria-label="Sound volume" aria-expanded="false" aria-controls="hub-sound-popover">
+            <svg class="hub-vol-on" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <path d="M15.54 8.46a5 5 0 0 1 0 7.07"></path>
+            </svg>
+            <svg class="hub-vol-off" viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"></polygon>
+              <line x1="23" y1="9" x2="17" y2="15"></line>
+              <line x1="17" y1="9" x2="23" y2="15"></line>
+            </svg>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+
+        <!-- Right Pill: Call, Watch Together, Study, Chat, Settings -->
+        <div class="hub-dock-pill hub-dock-pill-right">
+          <button type="button" class="hub-dock-btn" id="hub-dock-call-btn" title="Call" aria-label="Call" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M22 16.92v3a2 2 0 0 1-2.18 2 19.79 19.79 0 0 1-8.63-3.07 19.5 19.5 0 0 1-6-6 19.79 19.79 0 0 1-3.07-8.67A2 2 0 0 1 4.11 2h3a2 2 0 0 1 2 1.72 12.84 12.84 0 0 0 .7 2.81 2 2 0 0 1-.45 2.11L8.09 9.91a16 16 0 0 0 6 6l1.27-1.27a2 2 0 0 1 2.11-.45 12.84 12.84 0 0 0 2.81.7A2 2 0 0 1 22 16.92z"></path>
+            </svg>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="hub-dock-btn" id="hub-dock-watch-btn" title="Watch Together" aria-label="Watch Together">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <rect x="2" y="4" width="20" height="15" rx="2.5"></rect>
+              <polygon points="10 9 15 11.5 10 14 10 9" fill="currentColor" stroke="none"></polygon>
+            </svg>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="hub-dock-btn" id="hub-dock-study-btn" title="Study Focus" aria-label="Study Focus" aria-pressed="false" aria-controls="room-hub-study-hook">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"></path>
+              <path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"></path>
+            </svg>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="hub-dock-btn" id="hub-dock-chat-btn" title="Chat" aria-label="Room Chat" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"></path>
+            </svg>
+            <span class="hub-chat-unread-badge" id="hub-chat-unread-badge" hidden>0</span>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+          <button type="button" class="hub-dock-btn" id="hub-dock-settings-btn" title="Room Settings" aria-label="Room Settings" aria-pressed="false">
+            <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+              <circle cx="12" cy="12" r="3"></circle>
+              <path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 1 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 1 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 1 1-2.83-2.83l.06-.06a1.65 1.65 0 0 0 .33-1.82 1.65 1.65 0 0 0-1.51-1H3a2 2 0 1 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 1 1 2.83-2.83l.06.06a1.65 1.65 0 0 0 1.82.33H9a1.65 1.65 0 0 0 1-1.51V3a2 2 0 1 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 1 1 2.83 2.83l-.06.06a1.65 1.65 0 0 0-.33 1.82V9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 1 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"></path>
+            </svg>
+            <span class="hub-dock-dot" aria-hidden="true"></span>
+          </button>
+        </div>
+      </nav>
     </div>
   </div>
 

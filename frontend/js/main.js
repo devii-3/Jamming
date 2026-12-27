@@ -344,6 +344,14 @@ window.addEventListener("DOMContentLoaded", () => {
   const joinModal = document.getElementById("join-modal");
   const closeJoinBtn = document.getElementById("close-join-btn");
   const joinErrorMsg = document.getElementById("join-error-msg");
+  const joinRoomsEnterCodeBtn = document.getElementById("join-rooms-enter-code-btn");
+  const joinRoomsBarSlot = document.getElementById("join-rooms-bar-slot");
+  const joinRoomsSearchBar = document.getElementById("join-rooms-search-bar");
+  const joinRoomsCodePanel = document.getElementById("join-rooms-code-panel");
+  const joinRoomCodeInput = document.getElementById("join-room-code-input");
+  const joinRoomCodeSubmitBtn = document.getElementById("join-room-code-submit-btn");
+  const joinRoomCodeCancelBtn = document.getElementById("join-room-code-cancel-btn");
+  const joinRoomCodeError = document.getElementById("join-room-code-error");
   const joinRoomsRefreshBtn = document.getElementById("join-rooms-refresh-btn");
   const joinRoomSearchInput = document.getElementById("join-room-search-input");
   const joinRoomSearchClearBtn = document.getElementById("join-room-search-clear-btn");
@@ -354,7 +362,9 @@ window.addEventListener("DOMContentLoaded", () => {
   let activeRoomsList = [];
   let activeRoomsFetchSeq = 0;
   let activeRoomsSearchTimer = null;
+  let isJoiningByCodeInput = false;
   const pendingJoinRequestCodes = new Set();
+  const pendingJoinRequestPublicIds = new Set();
   const hostPendingJoinRequests = new Map();
 
   const settingsModal = document.getElementById("settings-modal");
@@ -660,6 +670,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let audioCtx = null;
 
   // --- DOM ELEMENTS: ROOM & CHAT ---
+  const displayRoomName = document.getElementById("display-room-name");
   const displayRoomCode = document.getElementById("display-room-code");
   const activeRoomBadge = document.getElementById("active-room-badge");
   const roomUsersAnchor = document.getElementById("room-users-anchor");
@@ -2273,12 +2284,15 @@ window.addEventListener("DOMContentLoaded", () => {
     renderedMessageIds.clear();
     if (messagesContainer) messagesContainer.innerHTML = "";
     if (searchInput) searchInput.value = "";
+    activeRoomBadge?.classList.remove("is-copied");
+    if (displayRoomName) displayRoomName.textContent = "Room";
     if (displayRoomCode) displayRoomCode.textContent = "------";
     if (roomMobRoomCode) roomMobRoomCode.textContent = "------";
     gifPopover?.classList.remove("show");
     clearReplyTarget();
     partnerSpotifyTrack = null;
     renderSpotifyPresenceIndicators();
+    if (typeof resetRoomHubState === "function") resetRoomHubState();
     if (section2) section2.style.display = "none";
     if (section1) section1.style.display = "block";
     updateMobileBottomNav();
@@ -7140,6 +7154,10 @@ window.addEventListener("DOMContentLoaded", () => {
     activeSocialView = false;
     activeDmFriendId = null;
     endDmVoiceCall(true);
+    activeRoomBadge?.classList.remove("is-copied");
+    if (displayRoomName) {
+      displayRoomName.textContent = String(room.roomName || "").trim() || "Room";
+    }
     if (displayRoomCode) displayRoomCode.textContent = activeRoomCode;
     if (roomMobRoomCode) roomMobRoomCode.textContent = activeRoomCode;
 
@@ -7155,6 +7173,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (section1) section1.style.display = "none";
     if (section2) section2.style.display = "block";
+    if (typeof enterRoomHubMode === "function") enterRoomHubMode(room);
     updateMobileBottomNav();
     const targetRoomPath = `/room/${room.roomCode}`;
     if (normalizeRoutePath(window.location.pathname) !== targetRoomPath) {
@@ -7334,14 +7353,54 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   let copyRoomCodeTimer = null;
+  function copyTextWithFallback(text) {
+    const val = String(text || "");
+    if (!val) return Promise.resolve(false);
+    if (navigator.clipboard?.writeText) {
+      return navigator.clipboard.writeText(val).then(
+        () => true,
+        () => {
+          try {
+            const ta = document.createElement("textarea");
+            ta.value = val;
+            ta.setAttribute("readonly", "");
+            ta.style.position = "fixed";
+            ta.style.opacity = "0";
+            document.body.appendChild(ta);
+            ta.select();
+            const ok = document.execCommand("copy");
+            ta.remove();
+            return ok;
+          } catch (_) {
+            return false;
+          }
+        }
+      );
+    }
+    try {
+      const ta = document.createElement("textarea");
+      ta.value = val;
+      ta.setAttribute("readonly", "");
+      ta.style.position = "fixed";
+      ta.style.opacity = "0";
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand("copy");
+      ta.remove();
+      return Promise.resolve(ok);
+    } catch (_) {
+      return Promise.resolve(false);
+    }
+  }
+
   activeRoomBadge?.addEventListener("click", () => {
     if (!activeRoomCode) return;
-    navigator.clipboard?.writeText(activeRoomCode).catch?.(() => {});
-    if (displayRoomCode) displayRoomCode.textContent = "COPIED!";
+    copyTextWithFallback(activeRoomCode);
+    activeRoomBadge.classList.add("is-copied");
     clearTimeout(copyRoomCodeTimer);
     copyRoomCodeTimer = setTimeout(() => {
-      if (displayRoomCode) displayRoomCode.textContent = activeRoomCode || "------";
-    }, 1000);
+      activeRoomBadge?.classList.remove("is-copied");
+    }, 1500);
   });
 
   async function fetchExistingRooms() {
@@ -7532,11 +7591,12 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function formatActiveRoomPlatformLabel(room) {
-    const mt = String(room?.mediaType || "").toLowerCase();
+    const meta = room?.mediaMeta && typeof room.mediaMeta === "object" ? room.mediaMeta : {};
+    const source = String(meta.source || "").trim();
+    if (source) return source;
+    const mt = String(meta.mediaType || "").toLowerCase();
     if (mt === "local") return "Local";
-    if (!room?.mediaUrl && !room?.localFileName) return "Idle";
-    const label = getQueuePlatformLabel(room?.mediaUrl || "", mt);
-    return label === "Web" ? "Stream" : label;
+    return meta.hasMedia ? "Stream" : "Idle";
   }
 
   function renderActiveRoomsGrid(rooms = []) {
@@ -7552,74 +7612,100 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     joinRoomsEmpty.hidden = true;
+    const lockIconSvg =
+      '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="4" y="11" width="16" height="10" rx="2"></rect><path d="M8 11V7a4 4 0 0 1 8 0v4"></path></svg>';
     joinRoomsGrid.innerHTML = list
       .map((room) => {
-        const code = String(room.roomCode || "");
-        const safeCode = escapeHtml(code);
-        const safeName = escapeHtml(String(room.roomName || "").trim() || `Room ${code}`);
-        const hostName = String(room.hostName || "Jammer");
+        const publicId = String(room.publicId || "").trim();
+        if (!publicId) return "";
+        const safePublicId = escapeHtml(publicId);
+        const safeName = escapeHtml(String(room.name || "").trim() || "Watch Room");
+        const hostObj = room.host && typeof room.host === "object" ? room.host : {};
+        const hostName = String(hostObj.name || "Jammer");
         const safeHostName = escapeHtml(hostName);
-        const hostAvatar = resolveAssetSrc(room.hostAvatar, "img/dev.jpg");
-        const count = Number(room.participantCount) || 1;
-        const maxCount = Number(room.maxParticipants) || 50;
-        const hasMedia = Boolean(room.mediaUrl || room.localFileName);
-        const isPlaying = Boolean(room.isPlaying && hasMedia);
+        const hostAvatar = resolveAssetSrc(hostObj.avatar, "img/dev.jpg");
+        const count = Number(room.activeCount) || 1;
+        const maxCount = Number(room.maxUsers) || 50;
         const meta = room.mediaMeta && typeof room.mediaMeta === "object" ? room.mediaMeta : {};
+        const hasMedia = Boolean(meta.hasMedia);
+        const isPlaying = Boolean(meta.isPlaying && hasMedia);
+        const studyingCount = Math.max(0, Number(room.studyingCount) || 0);
+        const isStudying = Boolean(room.isStudying || studyingCount > 0);
+        const showStudyingState = isStudying && (!hasMedia || !isPlaying);
+        const studyIconSvg =
+          '<svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="#ffffff" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M2 5.5c2.2-1 4.6-1 6.8-.2 1.2.4 2.2 1.1 3.2 2 1-.9 2-1.6 3.2-2 2.2-.8 4.6-.8 6.8.2v12.8c-2.2-1-4.6-1-6.8-.2-1.2.4-2.2 1.1-3.2 2-1-.9-2-1.6-3.2-2-2.2-.8-4.6-.8-6.8.2V5.5z"></path><path d="M12 7.3v12.8"></path></svg>';
         const metaType = String(meta.mediaType || "").toLowerCase();
         const isVerticalPoster = metaType === "movie" || metaType === "series";
-        const platformLabel = String(meta.source || "").trim() || formatActiveRoomPlatformLabel(room);
-        const stateLabel = !hasMedia ? "Idle" : isPlaying ? "Playing" : "Paused";
-        const rawCandidateTitle = String(meta.title || room.mediaTitle || "").trim();
+        const platformLabel = formatActiveRoomPlatformLabel(room);
+        const rawStudyLabel = String(room.studyLabel || "").trim();
+        const stateLabel = showStudyingState
+          ? "Studying"
+          : !hasMedia
+          ? "Idle"
+          : isPlaying
+          ? "Playing"
+          : "Paused";
+        const rawCandidateTitle = String(meta.title || "").trim();
         const looksRaw =
           !rawCandidateTitle ||
           /^https?:\/\//i.test(rawCandidateTitle) ||
           /^[a-z0-9.-]+\.[a-z]{2,}\//i.test(rawCandidateTitle) ||
           /^\/api\/media\/proxy/i.test(rawCandidateTitle);
-        const mediaTitleText = hasMedia
+        const mediaTitleText = showStudyingState
+          ? rawStudyLabel && rawStudyLabel.toLowerCase() !== "studying"
+            ? rawStudyLabel
+            : studyingCount > 1
+            ? `${studyingCount} studying`
+            : "Studying"
+          : hasMedia
           ? looksRaw
             ? isVerticalPoster
               ? "Watching Movie"
               : "Playing Video"
             : rawCandidateTitle
           : "Waiting for media...";
-        const safeThumb = sanitizeMediaHttpUrl(meta.poster || room.mediaThumbnail || "");
+        const safeThumb = sanitizeMediaHttpUrl(meta.poster || "");
         const posterClass = isVerticalPoster ? " is-poster" : "";
         const fallbackIconSvg = isVerticalPoster
           ? '<svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="16" rx="2"/><line x1="7" y1="4" x2="7" y2="20"/><line x1="17" y1="4" x2="17" y2="20"/><line x1="3" y1="12" x2="21" y2="12"/></svg>'
           : '<svg viewBox="0 0 24 24" width="18" height="18" fill="currentColor" aria-hidden="true"><polygon points="8,5.5 19,12 8,18.5"/></svg>';
-        const mediaVisualHtml = safeThumb
+        const mediaVisualHtml = showStudyingState
+          ? `<span class="join-room-media-fallback join-room-study-icon" aria-hidden="true">${studyIconSvg}</span>`
+          : safeThumb
           ? `<img class="join-room-media-thumb${posterClass}" src="${escapeHtml(safeThumb)}" alt="" loading="lazy" referrerpolicy="no-referrer" /><span class="join-room-media-fallback${posterClass}" hidden aria-hidden="true">${fallbackIconSvg}</span>`
           : `<span class="join-room-media-fallback${posterClass}" aria-hidden="true">${fallbackIconSvg}</span>`;
         const sourceTagHtml =
-          hasMedia && platformLabel && platformLabel !== "Idle"
+          !showStudyingState && hasMedia && platformLabel && platformLabel !== "Idle"
             ? `<span class="join-room-media-source">${escapeHtml(platformLabel)}</span>`
+            : showStudyingState && studyingCount > 1
+            ? `<span class="join-room-media-source">${studyingCount} active</span>`
             : "";
-        const isPending = pendingJoinRequestCodes.has(code);
+        const isPending = pendingJoinRequestPublicIds.has(publicId);
         const isMember = Boolean(room.isMember);
 
         let actionsHtml = "";
         if (isMember) {
-          actionsHtml = `<button type="button" class="join-room-action-btn is-rejoin" data-join-action="rejoin" data-room-code="${safeCode}">Rejoin</button>`;
+          actionsHtml = `<button type="button" class="join-room-action-btn is-rejoin" data-join-action="rejoin" data-room-public-id="${safePublicId}">Rejoin</button>`;
         } else if (isPending) {
           actionsHtml = `
             <button type="button" class="join-room-action-btn is-secondary" disabled>Pending...</button>
-            <button type="button" class="join-room-action-btn is-secondary" data-join-action="cancel" data-room-code="${safeCode}">Cancel</button>
+            <button type="button" class="join-room-action-btn is-secondary" data-join-action="cancel" data-room-public-id="${safePublicId}">Cancel</button>
           `;
         } else {
-          actionsHtml = `<button type="button" class="join-room-action-btn" data-join-action="request" data-room-code="${safeCode}">Request</button>`;
+          actionsHtml = `<button type="button" class="join-room-action-btn" data-join-action="request" data-room-public-id="${safePublicId}">Request</button>`;
         }
 
         return `
-          <div class="join-room-card${isPending ? " is-pending" : ""}" role="listitem" data-room-code="${safeCode}">
+          <div class="join-room-card${isPending ? " is-pending" : ""}" role="listitem" data-room-public-id="${safePublicId}">
             <div class="join-room-card-top">
               <div class="join-room-card-name" title="${safeName}">${safeName}</div>
-              <span class="join-room-code-pill">${safeCode}</span>
+              <span class="join-room-code-pill join-room-locked-pill" aria-label="Locked room">${lockIconSvg}<span>Locked</span></span>
             </div>
             <div class="join-room-media-box">
               ${mediaVisualHtml}
               <div class="join-room-media-info">
                 <div class="join-room-media-meta">
-                  <span class="join-room-live-dot${isPlaying ? " is-playing" : ""}" aria-hidden="true"></span>
+                  <span class="join-room-live-dot${showStudyingState ? " is-studying" : isPlaying ? " is-playing" : ""}" aria-hidden="true"></span>
                   <span class="join-room-state-label">${escapeHtml(stateLabel)}</span>
                   ${sourceTagHtml}
                 </div>
@@ -7649,9 +7735,9 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     const filtered = activeRoomsList.filter((r) => {
-      const nameMatch = String(r.roomName || "").toLowerCase().includes(q);
-      const codeMatch = String(r.roomCode || "").includes(q);
-      return nameMatch || codeMatch;
+      const nameMatch = String(r.name || "").toLowerCase().includes(q);
+      const hostMatch = String(r.host?.name || "").toLowerCase().includes(q);
+      return nameMatch || hostMatch;
     });
     renderActiveRoomsGrid(filtered);
   }
@@ -7668,7 +7754,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const url = cleanQ
         ? `/api/rooms/active?q=${encodeURIComponent(cleanQ)}`
         : "/api/rooms/active";
-      const res = await fetch(url, { credentials: "same-origin" });
+      const res = await fetch(url, { credentials: "include", cache: "no-store" });
       if (seq !== activeRoomsFetchSeq) return;
       if (!res.ok) {
         if (joinErrorMsg) joinErrorMsg.textContent = "Could not load active rooms.";
@@ -7733,29 +7819,56 @@ window.addEventListener("DOMContentLoaded", () => {
       .join("");
   }
 
+  function setJoinCodePanelOpen(isOpen, { focusInput = false, resetValue = false } = {}) {
+    if (!joinRoomsCodePanel) return;
+    const open = Boolean(isOpen);
+    joinRoomsBarSlot?.classList.toggle("is-code-mode", open);
+    joinRoomsCodePanel.classList.toggle("is-open", open);
+    joinRoomsCodePanel.setAttribute("aria-hidden", open ? "false" : "true");
+    joinRoomsCodePanel.inert = !open;
+    if (joinRoomsSearchBar) {
+      joinRoomsSearchBar.setAttribute("aria-hidden", open ? "true" : "false");
+      joinRoomsSearchBar.inert = open;
+    }
+    if (joinRoomsEnterCodeBtn) {
+      joinRoomsEnterCodeBtn.setAttribute("aria-expanded", open ? "true" : "false");
+      joinRoomsEnterCodeBtn.classList.toggle("is-active", open);
+    }
+    if (resetValue && joinRoomCodeInput) {
+      joinRoomCodeInput.value = "";
+    }
+    if (joinRoomCodeError && (!open || resetValue)) {
+      joinRoomCodeError.textContent = "";
+    }
+    if (open && focusInput) {
+      setTimeout(() => joinRoomCodeInput?.focus(), 40);
+    }
+  }
+
   function closeJoinModal() {
     clearTimeout(activeRoomsSearchTimer);
+    setJoinCodePanelOpen(false, { resetValue: true });
     joinModal?.classList.remove("active");
   }
 
-  function requestJoinActiveRoom(roomCode) {
-    const cleanCode = String(roomCode || "").trim();
-    if (!cleanCode || !currentUser) return;
+  function requestJoinActiveRoom(publicId) {
+    const cleanPublicId = String(publicId || "").trim();
+    if (!cleanPublicId || !currentUser) return;
     if (joinErrorMsg) joinErrorMsg.textContent = "";
-    socket.emit("room-join-request", { roomCode: cleanCode }, async (ack) => {
+    socket.emit("room-join-request", { publicId: cleanPublicId }, async (ack) => {
       if (!ack?.ok) {
         if (joinErrorMsg) joinErrorMsg.textContent = ack?.error || "Unable to send join request.";
         return;
       }
       if (ack.status === "approved" && ack.room) {
-        pendingJoinRequestCodes.delete(cleanCode);
+        pendingJoinRequestPublicIds.delete(cleanPublicId);
         closeJoinModal();
         await enterRoom(ack.room);
         emitSpotifyStatusToRoom();
         return;
       }
       if (ack.status === "pending") {
-        pendingJoinRequestCodes.add(cleanCode);
+        pendingJoinRequestPublicIds.add(cleanPublicId);
         filterAndRenderCachedActiveRooms();
       }
     });
@@ -7766,9 +7879,68 @@ window.addEventListener("DOMContentLoaded", () => {
     if (joinErrorMsg) joinErrorMsg.textContent = "";
     if (joinRoomSearchInput) joinRoomSearchInput.value = "";
     if (joinRoomSearchClearBtn) joinRoomSearchClearBtn.hidden = true;
+    setJoinCodePanelOpen(false, { resetValue: true });
     joinModal?.classList.add("active");
     fetchActiveRooms("");
     setTimeout(() => joinRoomSearchInput?.focus(), 60);
+  });
+
+  joinRoomsEnterCodeBtn?.addEventListener("click", () => {
+    const nextOpen = !joinRoomsCodePanel?.classList.contains("is-open");
+    if (joinErrorMsg) joinErrorMsg.textContent = "";
+    setJoinCodePanelOpen(nextOpen, { focusInput: nextOpen, resetValue: !nextOpen });
+  });
+
+  joinRoomCodeCancelBtn?.addEventListener("click", () => {
+    setJoinCodePanelOpen(false, { resetValue: true });
+    joinRoomsEnterCodeBtn?.focus();
+  });
+
+  joinRoomCodeInput?.addEventListener("input", () => {
+    if (joinRoomCodeError) joinRoomCodeError.textContent = "";
+  });
+
+  joinRoomsCodePanel?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    if (isJoiningByCodeInput || !currentUser) return;
+    const rawCode = String(joinRoomCodeInput?.value || "").trim();
+    if (!rawCode) {
+      if (joinRoomCodeError) joinRoomCodeError.textContent = "Please enter a room code.";
+      joinRoomCodeInput?.focus();
+      return;
+    }
+    if (joinRoomCodeError) joinRoomCodeError.textContent = "";
+    isJoiningByCodeInput = true;
+    if (joinRoomCodeSubmitBtn) joinRoomCodeSubmitBtn.disabled = true;
+    try {
+      const res = await fetch("/api/rooms/join-by-code", {
+        method: "POST",
+        credentials: "include",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ code: rawCode }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok) {
+        if (joinRoomCodeError) {
+          joinRoomCodeError.textContent = data?.error || "Invalid room code.";
+        }
+        joinRoomCodeInput?.focus();
+        joinRoomCodeInput?.select();
+        return;
+      }
+      setJoinCodePanelOpen(false, { resetValue: true });
+      closeJoinModal();
+      await enterRoom(data);
+      emitSpotifyStatusToRoom();
+    } catch (_) {
+      if (joinRoomCodeError) {
+        joinRoomCodeError.textContent = "Server unreachable. Please try again.";
+      }
+      joinRoomCodeInput?.focus();
+    } finally {
+      isJoiningByCodeInput = false;
+      if (joinRoomCodeSubmitBtn) joinRoomCodeSubmitBtn.disabled = false;
+    }
   });
 
   closeJoinBtn?.addEventListener("click", closeJoinModal);
@@ -7821,20 +7993,20 @@ window.addEventListener("DOMContentLoaded", () => {
     const cancelBtn = e.target.closest('[data-join-action="cancel"]');
     if (cancelBtn) {
       e.stopPropagation();
-      const code = cancelBtn.dataset.roomCode || "";
-      if (!code) return;
-      socket.emit("room-join-cancel", { roomCode: code });
-      pendingJoinRequestCodes.delete(code);
+      const publicId = cancelBtn.dataset.roomPublicId || "";
+      if (!publicId) return;
+      socket.emit("room-join-cancel", { publicId });
+      pendingJoinRequestPublicIds.delete(publicId);
       if (joinErrorMsg) joinErrorMsg.textContent = "";
       filterAndRenderCachedActiveRooms();
       return;
     }
 
     const card = e.target.closest(".join-room-card");
-    const code = card?.dataset?.roomCode || "";
-    if (!code) return;
-    if (pendingJoinRequestCodes.has(code)) return;
-    requestJoinActiveRoom(code);
+    const publicId = card?.dataset?.roomPublicId || "";
+    if (!publicId) return;
+    if (pendingJoinRequestPublicIds.has(publicId)) return;
+    requestJoinActiveRoom(publicId);
   });
 
   roomJoinRequestsStack?.addEventListener("click", (e) => {
@@ -7856,6 +8028,11 @@ window.addEventListener("DOMContentLoaded", () => {
 
   document.addEventListener("keydown", (e) => {
     if (e.key === "Escape" && joinModal?.classList.contains("active")) {
+      if (joinRoomsCodePanel?.classList.contains("is-open")) {
+        setJoinCodePanelOpen(false, { resetValue: true });
+        joinRoomsEnterCodeBtn?.focus();
+        return;
+      }
       closeJoinModal();
     }
   });
@@ -7885,7 +8062,8 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  socket.on("room-join-approved", async ({ roomCode, room } = {}) => {
+  socket.on("room-join-approved", async ({ publicId, roomCode, room } = {}) => {
+    if (publicId) pendingJoinRequestPublicIds.delete(publicId);
     if (roomCode) pendingJoinRequestCodes.delete(roomCode);
     if (joinErrorMsg) joinErrorMsg.textContent = "";
     closeJoinModal();
@@ -7897,7 +8075,8 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  socket.on("room-join-declined", ({ roomCode, roomName, reason } = {}) => {
+  socket.on("room-join-declined", ({ publicId, roomCode, roomName, reason } = {}) => {
+    if (publicId) pendingJoinRequestPublicIds.delete(publicId);
     if (roomCode) pendingJoinRequestCodes.delete(roomCode);
     const msg = reason || `Your request to join ${roomName || "the room"} was declined.`;
     if (joinModal?.classList.contains("active")) {
@@ -7919,6 +8098,7 @@ window.addEventListener("DOMContentLoaded", () => {
   socket.on("room-updated", (room) => {
     if (!activeRoomCode || room?.roomCode !== activeRoomCode) return;
     updateParticipantsBar(room);
+    if (typeof syncRoomHubFromRoomState === "function") syncRoomHubFromRoomState(room);
     if (!partnerUserId) partnerSpotifyTrack = null;
     renderSpotifyPresenceIndicators();
     emitSpotifyStatusToRoom();
@@ -8157,6 +8337,7 @@ window.addEventListener("DOMContentLoaded", () => {
         roomChatHasUnread = true;
         updateNotificationBadges();
       }
+      if (typeof onRoomHubReceiveMessage === "function") onRoomHubReceiveMessage(msg);
     }
   });
 
@@ -10714,6 +10895,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
     syncRemoteAudioSettings();
     syncChatTopOffset();
+    if (typeof syncHubCallDrawerUI === "function") syncHubCallDrawerUI();
   }
 
   function attachRemoteStream(stream) {
@@ -11189,6 +11371,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function clearLocalCallState() {
+    if (typeof stopHubScreenShareTracksOnly === "function") stopHubScreenShareTracksOnly();
     if (localStream) {
       localStream.getTracks().forEach((track) => {
         try { track.stop(); } catch (_) {}
@@ -11205,13 +11388,23 @@ window.addEventListener("DOMContentLoaded", () => {
     localBubbleController?.resetPosition();
   }
 
-  function endCall(emitEnd = true, statusMsg = "") {
-    if (emitEnd && activeRoomCode && currentUser && hasLocalCallActive()) {
+  function endCall(emitEnd = true, statusMsg = "", forceEmit = false) {
+    if (emitEnd && activeRoomCode && currentUser && (hasLocalCallActive() || forceEmit)) {
       socket.emit("webrtc-call-end", {
         roomCode: activeRoomCode,
         from: currentUser.userId,
         fromSocketId: socket.id,
         reason: "hangup",
+      });
+    }
+
+    if (currentUser?.userId) {
+      roomActiveCallers.delete(currentUser.userId);
+    }
+    if (hubCallStage) {
+      hubCallStage.querySelectorAll("video, audio").forEach((el) => {
+        try { el.pause?.(); } catch (_) {}
+        el.srcObject = null;
       });
     }
 
@@ -16337,6 +16530,2677 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
   }
+
+  // =========================================================================
+  // ROOM HUB / LOUNGE CONTROLLER (Default Room Entry, Drawers, Web Audio)
+  // =========================================================================
+  const hubNowPlayingPill = document.getElementById("hub-now-playing-pill");
+  const hubNpTitle = document.getElementById("hub-np-title");
+  const hubReturnBtn = document.getElementById("hub-return-btn");
+  const roomHubEl = document.getElementById("room-hub");
+  const roomHubBgEl = document.getElementById("room-hub-bg");
+  const hubCenterTasksEl = document.getElementById("hub-center-tasks");
+  const hubCenterRoomName = document.getElementById("hub-center-room-name");
+  const hubCenterRoomDesc = document.getElementById("hub-center-room-desc");
+  const hubCenterTasksCount = document.getElementById("hub-center-tasks-count");
+  const hubCenterTasksList = document.getElementById("hub-center-tasks-list");
+  const hubCenterTasksEmpty = document.getElementById("hub-center-tasks-empty");
+  const roomHubStudyHook = document.getElementById("room-hub-study-hook");
+
+  const hubCenterTasksCloseBtn = document.getElementById("hub-center-tasks-close-btn");
+  const hubChatCloseBtn = document.getElementById("hub-chat-close-btn");
+  const hubDrawerAudio = document.getElementById("hub-drawer-audio");
+  const hubDrawerCall = document.getElementById("hub-drawer-call");
+  const hubDrawerSettings = document.getElementById("hub-drawer-settings");
+  const hubDrawerTasks = document.getElementById("hub-drawer-tasks");
+  const hubLeftDrawers = {
+    audio: hubDrawerAudio,
+    call: hubDrawerCall,
+    settings: hubDrawerSettings,
+    tasks: hubDrawerTasks,
+  };
+
+  const hubAudioList = document.getElementById("hub-audio-list");
+  const hubAudioStatus = document.getElementById("hub-audio-status");
+  const hubAudioStopAllBtn = document.getElementById("hub-audio-stop-all-btn");
+
+  const hubCallStage = document.getElementById("hub-call-stage");
+  const hubCallStatus = document.getElementById("hub-call-status");
+  const hubCallMicBtn = document.getElementById("hub-call-mic-btn");
+  const hubCallCamBtn = document.getElementById("hub-call-cam-btn");
+  const hubCallScreenBtn = document.getElementById("hub-call-screen-btn");
+  const hubCallEndBtn = document.getElementById("hub-call-end-btn");
+
+  const hubSettingsNameInput = document.getElementById("hub-settings-name-input");
+  const hubSettingsNameHint = document.getElementById("hub-settings-name-hint");
+  const hubSettingsDescInput = document.getElementById("hub-settings-desc-input");
+  const hubBgPresetsEl = document.getElementById("hub-bg-presets");
+  const hubSettingsBgUrl = document.getElementById("hub-settings-bg-url");
+  const hubSettingsBgApplyBtn = document.getElementById("hub-settings-bg-apply-btn");
+  const hubSettingsBgFile = document.getElementById("hub-settings-bg-file");
+  const hubSettingsBgUploadBtn = document.getElementById("hub-settings-bg-upload-btn");
+  const hubSettingsBgResetBtn = document.getElementById("hub-settings-bg-reset-btn");
+  const hubSettingsSaveBtn = document.getElementById("hub-settings-save-btn");
+  const hubSettingsFeedback = document.getElementById("hub-settings-feedback");
+
+  const hubTasksSummary = document.getElementById("hub-tasks-summary");
+  const hubTaskAddForm = document.getElementById("hub-task-add-form");
+  const hubTaskTextInput = document.getElementById("hub-task-text-input");
+  const hubTaskPrioritySelect = document.getElementById("hub-task-priority-select");
+  const hubTaskTagInput = document.getElementById("hub-task-tag-input");
+  const hubTaskManageList = document.getElementById("hub-task-manage-list");
+  const hubTasksEmpty = document.getElementById("hub-tasks-empty");
+
+  const hubSoundPopover = document.getElementById("hub-sound-popover");
+  const hubSoundPct = document.getElementById("hub-sound-pct");
+  const hubSoundSlider = document.getElementById("hub-sound-slider");
+  const hubSoundMuteBtn = document.getElementById("hub-sound-mute-btn");
+
+  const hubDockTasksBtn = document.getElementById("hub-dock-tasks-btn");
+  const hubDockClock = document.getElementById("hub-dock-clock");
+  const hubDockFullscreenBtn = document.getElementById("hub-dock-fullscreen-btn");
+  const hubDockAudioBtn = document.getElementById("hub-dock-audio-btn");
+  const hubDockSoundBtn = document.getElementById("hub-dock-sound-btn");
+  const hubDockCallBtn = document.getElementById("hub-dock-call-btn");
+  const hubDockWatchBtn = document.getElementById("hub-dock-watch-btn");
+  const hubDockStudyBtn = document.getElementById("hub-dock-study-btn");
+  const hubDockChatBtn = document.getElementById("hub-dock-chat-btn");
+  const hubChatUnreadBadge = document.getElementById("hub-chat-unread-badge");
+  const hubDockSettingsBtn = document.getElementById("hub-dock-settings-btn");
+
+  const HUB_BG_PRESETS = {
+    "preset:midnight": "radial-gradient(circle at 20% 20%, #1d2754 0%, #090c1a 60%, #05060c 100%)",
+    "preset:nebula": "radial-gradient(circle at 80% 15%, #3a236b 0%, #16183a 55%, #070812 100%)",
+    "preset:aurora": "radial-gradient(circle at 25% 80%, #123e4f 0%, #131c3c 55%, #060913 100%)",
+    "preset:ember": "radial-gradient(circle at 75% 75%, #4a2232 0%, #1a152d 55%, #08070f 100%)",
+    "preset:deep-sea": "radial-gradient(circle at 50% 10%, #152b54 0%, #0b1630 60%, #050914 100%)",
+    "preset:velvet": "radial-gradient(circle at 20% 80%, #2f1f4c 0%, #121528 58%, #06060e 100%)",
+  };
+
+  const HUB_AMBIENT_SOUNDS = [
+    { id: "rain", title: "Soft Rain", desc: "Gentle steady rainfall", defaultVol: 0.55 },
+    { id: "brown", title: "Brown Noise", desc: "Deep warm focus hum", defaultVol: 0.5 },
+    { id: "lofi", title: "Lo-Fi Night", desc: "Soft chord pad & warmth", defaultVol: 0.42 },
+    { id: "fireplace", title: "Fireplace", desc: "Cozy hearth crackle", defaultVol: 0.48 },
+    { id: "cafe", title: "Cafe Hum", desc: "Distant ambient murmur", defaultVol: 0.4 },
+    { id: "ocean", title: "Ocean Waves", desc: "Rolling night surf", defaultVol: 0.52 },
+  ];
+
+  let hubActiveLeftDrawer = null;
+  let hubIsChatOpen = false;
+  let hubIsStudyOpen = false;
+  let hubChatUnreadCount = 0;
+  let hubClockTimer = null;
+  let hubMasterVolume = 0.7;
+  let hubIsMuted = false;
+  let hubSelectedBg = "";
+  let hubFeedbackTimer = null;
+  let hubTasks = [];
+  let hubEditingTaskId = null;
+  let hubCenterTasksDismissed = false;
+
+  // Web Audio API State
+  let hubAudioCtx = null;
+  let hubMasterGain = null;
+  const hubSoundNodes = new Map();
+  const hubSoundVolumes = new Map(HUB_AMBIENT_SOUNDS.map((s) => [s.id, s.defaultVol]));
+
+  // Screen Share State (reuses localStream & roomPeerConnections)
+  let hubScreenStream = null;
+  let hubIsScreenSharing = false;
+  let hubPreShareCamTrack = null;
+
+  function isHubModeActive() {
+    return Boolean(section2?.classList.contains("hub-mode"));
+  }
+
+  function updateHubClock() {
+    if (!hubDockClock) return;
+    const now = new Date();
+    hubDockClock.textContent = now.toLocaleTimeString([], {
+      hour: "numeric",
+      minute: "2-digit",
+    });
+  }
+
+  function startHubClock() {
+    stopHubClock();
+    updateHubClock();
+    const now = new Date();
+    const msToNextMin = (60 - now.getSeconds()) * 1000 - now.getMilliseconds() + 50;
+    hubClockTimer = setTimeout(() => {
+      updateHubClock();
+      hubClockTimer = setInterval(updateHubClock, 60 * 1000);
+    }, Math.max(500, msToNextMin));
+  }
+
+  function stopHubClock() {
+    clearTimeout(hubClockTimer);
+    clearInterval(hubClockTimer);
+    hubClockTimer = null;
+  }
+
+  function ensureHubAudioGraph() {
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return null;
+    if (!hubAudioCtx) {
+      hubAudioCtx = new AudioCtx();
+      hubMasterGain = hubAudioCtx.createGain();
+      hubMasterGain.gain.value = hubIsMuted ? 0 : hubMasterVolume;
+      hubMasterGain.connect(hubAudioCtx.destination);
+    }
+    if (hubAudioCtx.state === "suspended") {
+      hubAudioCtx.resume().catch(() => {});
+    }
+    return hubAudioCtx;
+  }
+
+  function createNoiseBuffer(ctx, type = "pink", seconds = 3) {
+    const length = Math.max(ctx.sampleRate, Math.floor(ctx.sampleRate * seconds));
+    const buffer = ctx.createBuffer(1, length, ctx.sampleRate);
+    const data = buffer.getChannelData(0);
+    if (type === "brown") {
+      let lastOut = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        data[i] = (lastOut + 0.02 * white) / 1.02;
+        lastOut = data[i];
+        data[i] *= 3.1;
+      }
+    } else if (type === "crackle") {
+      for (let i = 0; i < length; i++) {
+        const r = Math.random();
+        data[i] = r > 0.9965 ? (Math.random() * 2 - 1) * 0.9 : (Math.random() * 2 - 1) * 0.02;
+      }
+    } else {
+      let b0 = 0, b1 = 0, b2 = 0, b3 = 0, b4 = 0, b5 = 0, b6 = 0;
+      for (let i = 0; i < length; i++) {
+        const white = Math.random() * 2 - 1;
+        b0 = 0.99886 * b0 + white * 0.0555179;
+        b1 = 0.99332 * b1 + white * 0.0750759;
+        b2 = 0.96900 * b2 + white * 0.1538520;
+        b3 = 0.86650 * b3 + white * 0.3104856;
+        b4 = 0.55000 * b4 + white * 0.5329522;
+        b5 = -0.7616 * b5 - white * 0.0168980;
+        data[i] = (b0 + b1 + b2 + b3 + b4 + b5 + b6 + white * 0.5362) * 0.09;
+        b6 = white * 0.115926;
+      }
+    }
+    return buffer;
+  }
+
+  function startHubAmbientSound(soundId) {
+    const ctx = ensureHubAudioGraph();
+    if (!ctx || !hubMasterGain || hubSoundNodes.has(soundId)) return;
+
+    const gain = ctx.createGain();
+    const vol = hubSoundVolumes.get(soundId) ?? 0.5;
+    gain.gain.setValueAtTime(0.0001, ctx.currentTime);
+    gain.gain.linearRampToValueAtTime(vol, ctx.currentTime + 0.35);
+    gain.connect(hubMasterGain);
+
+    const sources = [];
+    const cleanupFns = [];
+
+    const addLoop = (bufType, filterCfg = null) => {
+      const src = ctx.createBufferSource();
+      src.buffer = createNoiseBuffer(ctx, bufType, bufType === "crackle" ? 2.5 : 4);
+      src.loop = true;
+      let node = src;
+      if (filterCfg) {
+        const f = ctx.createBiquadFilter();
+        f.type = filterCfg.type;
+        f.frequency.value = filterCfg.freq;
+        if (filterCfg.q) f.Q.value = filterCfg.q;
+        node.connect(f);
+        node = f;
+      }
+      node.connect(gain);
+      src.start();
+      sources.push(src);
+      return node;
+    };
+
+    if (soundId === "rain") {
+      addLoop("pink", { type: "bandpass", freq: 1150, q: 0.45 });
+      addLoop("brown", { type: "lowpass", freq: 380 });
+    } else if (soundId === "brown") {
+      addLoop("brown", { type: "lowpass", freq: 290 });
+    } else if (soundId === "fireplace") {
+      addLoop("brown", { type: "lowpass", freq: 220 });
+      const crackleFilter = ctx.createBiquadFilter();
+      crackleFilter.type = "highpass";
+      crackleFilter.frequency.value = 1800;
+      const crackleGain = ctx.createGain();
+      crackleGain.gain.value = 0.28;
+      const crackleSrc = ctx.createBufferSource();
+      crackleSrc.buffer = createNoiseBuffer(ctx, "crackle", 2.5);
+      crackleSrc.loop = true;
+      crackleSrc.connect(crackleFilter);
+      crackleFilter.connect(crackleGain);
+      crackleGain.connect(gain);
+      crackleSrc.start();
+      sources.push(crackleSrc);
+    } else if (soundId === "cafe") {
+      addLoop("pink", { type: "bandpass", freq: 520, q: 0.7 });
+      addLoop("brown", { type: "lowpass", freq: 190 });
+    } else if (soundId === "ocean") {
+      const src = ctx.createBufferSource();
+      src.buffer = createNoiseBuffer(ctx, "pink", 5);
+      src.loop = true;
+      const filter = ctx.createBiquadFilter();
+      filter.type = "lowpass";
+      filter.frequency.value = 460;
+      const lfo = ctx.createOscillator();
+      lfo.type = "sine";
+      lfo.frequency.value = 0.13;
+      const lfoAmp = ctx.createGain();
+      lfoAmp.gain.value = 260;
+      lfo.connect(lfoAmp);
+      lfoAmp.connect(filter.frequency);
+      src.connect(filter);
+      filter.connect(gain);
+      src.start();
+      lfo.start();
+      sources.push(src, lfo);
+    } else if (soundId === "lofi") {
+      // Soft ambient warm chord pad + gentle vinyl hiss
+      const lp = ctx.createBiquadFilter();
+      lp.type = "lowpass";
+      lp.frequency.value = 620;
+      lp.connect(gain);
+      [174.61, 220.0, 261.63, 329.63].forEach((freq, idx) => {
+        const osc = ctx.createOscillator();
+        osc.type = idx % 2 === 0 ? "sine" : "triangle";
+        osc.frequency.value = freq;
+        const oscGain = ctx.createGain();
+        oscGain.gain.value = 0.055;
+        osc.connect(oscGain);
+        oscGain.connect(lp);
+        osc.start();
+        sources.push(osc);
+      });
+      const crackleSrc = ctx.createBufferSource();
+      crackleSrc.buffer = createNoiseBuffer(ctx, "crackle", 3);
+      crackleSrc.loop = true;
+      const cg = ctx.createGain();
+      cg.gain.value = 0.05;
+      crackleSrc.connect(cg);
+      cg.connect(gain);
+      crackleSrc.start();
+      sources.push(crackleSrc);
+    }
+
+    hubSoundNodes.set(soundId, { gain, sources, cleanupFns });
+    renderHubAudioList();
+    updateHubNowPlayingPill();
+  }
+
+  function stopHubAmbientSound(soundId) {
+    const entry = hubSoundNodes.get(soundId);
+    if (!entry) return;
+    hubSoundNodes.delete(soundId);
+    try {
+      const now = hubAudioCtx?.currentTime || 0;
+      entry.gain.gain.cancelScheduledValues(now);
+      entry.gain.gain.setTargetAtTime(0.0001, now, 0.06);
+    } catch (_) {}
+    setTimeout(() => {
+      entry.sources.forEach((s) => {
+        try { s.stop(); } catch (_) {}
+        try { s.disconnect(); } catch (_) {}
+      });
+      try { entry.gain.disconnect(); } catch (_) {}
+      entry.cleanupFns.forEach((fn) => { try { fn(); } catch (_) {} });
+    }, 180);
+    renderHubAudioList();
+    updateHubNowPlayingPill();
+  }
+
+  function stopAllHubAmbientSounds() {
+    Array.from(hubSoundNodes.keys()).forEach((id) => stopHubAmbientSound(id));
+  }
+
+  function renderHubAudioList() {
+    if (!hubAudioList) return;
+    const activeCount = hubSoundNodes.size;
+    if (hubAudioStatus) {
+      hubAudioStatus.textContent =
+        activeCount > 0 ? `${activeCount} sound${activeCount === 1 ? "" : "s"} active` : "Mix offline-ready ambience";
+    }
+    if (hubAudioStopAllBtn) {
+      hubAudioStopAllBtn.hidden = activeCount === 0;
+    }
+    hubDockAudioBtn?.classList.toggle("is-active", hubActiveLeftDrawer === "audio" || activeCount > 0);
+    hubAudioList.innerHTML = HUB_AMBIENT_SOUNDS.map((sound) => {
+      const playing = hubSoundNodes.has(sound.id);
+      const pct = Math.round((hubSoundVolumes.get(sound.id) ?? sound.defaultVol) * 100);
+      const iconSvg = playing
+        ? '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><rect x="6" y="5" width="4" height="14" rx="1"></rect><rect x="14" y="5" width="4" height="14" rx="1"></rect></svg>'
+        : '<svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="8,5.5 19,12 8,18.5"></polygon></svg>';
+      return `
+        <div class="hub-audio-card${playing ? " is-playing" : ""}" data-hub-sound-id="${sound.id}">
+          <div class="hub-audio-card-top">
+            <button type="button" class="hub-audio-play-btn" data-hub-sound-toggle="${sound.id}" aria-label="${playing ? "Pause" : "Play"} ${escapeHtml(sound.title)}">${iconSvg}</button>
+            <div class="hub-audio-meta">
+              <span class="hub-audio-title">${escapeHtml(sound.title)}</span>
+              <span class="hub-audio-sub">${escapeHtml(sound.desc)}</span>
+            </div>
+          </div>
+          <input type="range" class="hub-audio-slider" min="0" max="100" value="${pct}" data-hub-sound-vol="${sound.id}" aria-label="${escapeHtml(sound.title)} volume" />
+        </div>
+      `;
+    }).join("");
+  }
+
+  function updateHubNowPlayingPill() {
+    if (!hubNowPlayingPill || !hubNpTitle) return;
+    const activeIds = Array.from(hubSoundNodes.keys());
+    const roomMediaPlaying = Boolean(
+      currentRoomState?.playback?.isPlaying && (currentMediaUrl || currentRoomState?.mediaUrl)
+    );
+    let label = "";
+    if (activeIds.length > 0) {
+      const first = HUB_AMBIENT_SOUNDS.find((s) => s.id === activeIds[0]);
+      label = activeIds.length === 1
+        ? first?.title || "Study Noise"
+        : `${first?.title || "Ambience"} +${activeIds.length - 1}`;
+    } else if (roomMediaPlaying) {
+      label = String(
+        currentRoomState?.mediaMeta?.title || currentRoomState?.mediaTitle || "Room Media"
+      ).trim();
+    }
+    if (label && isHubModeActive()) {
+      hubNpTitle.textContent = label;
+      hubNowPlayingPill.hidden = false;
+    } else {
+      hubNowPlayingPill.hidden = true;
+    }
+  }
+
+  function applyHubVolumeState() {
+    if (hubMasterGain && hubAudioCtx) {
+      try {
+        hubMasterGain.gain.setTargetAtTime(hubIsMuted ? 0 : hubMasterVolume, hubAudioCtx.currentTime, 0.04);
+      } catch (_) {}
+    }
+    const pct = hubIsMuted ? 0 : Math.round(hubMasterVolume * 100);
+    if (hubSoundPct) hubSoundPct.textContent = `${pct}%`;
+    if (hubSoundSlider && document.activeElement !== hubSoundSlider) {
+      hubSoundSlider.value = String(Math.round(hubMasterVolume * 100));
+    }
+    hubDockSoundBtn?.classList.toggle("is-muted", hubIsMuted || hubMasterVolume <= 0);
+    hubSoundMuteBtn?.classList.toggle("is-muted", hubIsMuted || hubMasterVolume <= 0);
+  }
+
+  function setHubSoundPopoverOpen(open) {
+    if (!hubSoundPopover) return;
+    hubSoundPopover.hidden = !open;
+    hubDockSoundBtn?.setAttribute("aria-expanded", open ? "true" : "false");
+    hubDockSoundBtn?.classList.toggle("is-active", open);
+  }
+
+  function updateHubChatBadge() {
+    if (!hubChatUnreadBadge) return;
+    if (hubChatUnreadCount > 0 && !hubIsChatOpen) {
+      hubChatUnreadBadge.textContent = hubChatUnreadCount > 99 ? "99+" : String(hubChatUnreadCount);
+      hubChatUnreadBadge.hidden = false;
+    } else {
+      hubChatUnreadBadge.textContent = "0";
+      hubChatUnreadBadge.hidden = true;
+    }
+  }
+
+  function onRoomHubReceiveMessage(msg) {
+    if (!msg || !activeRoomCode) return;
+    if (isHubModeActive() && !hubIsChatOpen) {
+      hubChatUnreadCount += 1;
+      updateHubChatBadge();
+    }
+  }
+
+  function setHubLeftDrawer(drawerKey, forceOpen = false) {
+    const next =
+      drawerKey && hubLeftDrawers[drawerKey]
+        ? !forceOpen && hubActiveLeftDrawer === drawerKey
+          ? null
+          : drawerKey
+        : null;
+    hubActiveLeftDrawer = next;
+    Object.entries(hubLeftDrawers).forEach(([key, el]) => {
+      if (!el) return;
+      const open = key === next;
+      el.classList.toggle("is-open", open);
+      el.setAttribute("aria-hidden", open ? "false" : "true");
+      el.inert = !open;
+    });
+    if (next === "tasks" && hubCenterTasksDismissed && !hubIsStudyOpen) {
+      hubCenterTasksDismissed = false;
+      if (hubCenterTasksEl) hubCenterTasksEl.hidden = false;
+    }
+    hubDockTasksBtn?.classList.toggle("is-active", next === "tasks");
+    hubDockTasksBtn?.setAttribute("aria-pressed", String(next === "tasks"));
+    hubDockAudioBtn?.classList.toggle("is-active", next === "audio" || hubSoundNodes.size > 0);
+    hubDockAudioBtn?.setAttribute("aria-pressed", String(next === "audio"));
+    hubDockCallBtn?.classList.toggle("is-active", next === "call" || hasLocalCallActive());
+    hubDockCallBtn?.setAttribute("aria-pressed", String(next === "call"));
+    hubDockSettingsBtn?.classList.toggle("is-active", next === "settings");
+    hubDockSettingsBtn?.setAttribute("aria-pressed", String(next === "settings"));
+    if (next === "call") syncHubCallDrawerUI();
+    if (next === "settings") populateHubSettingsForm();
+    if (next === "tasks") renderHubTasksUI();
+    if (next === "audio") renderHubAudioList();
+  }
+
+  function setHubChatOpen(open) {
+    hubIsChatOpen = Boolean(open);
+    section2?.classList.toggle("hub-chat-open", hubIsChatOpen);
+    hubDockChatBtn?.classList.toggle("is-active", hubIsChatOpen);
+    hubDockChatBtn?.setAttribute("aria-pressed", String(hubIsChatOpen));
+    if (hubIsChatOpen) {
+      hubChatUnreadCount = 0;
+      roomChatHasUnread = false;
+      updateHubChatBadge();
+      updateNotificationBadges();
+      setTimeout(() => chatInput?.focus(), 80);
+    }
+  }
+
+  function setHubStudyOpen(open) {
+    hubIsStudyOpen = Boolean(open);
+    hubDockStudyBtn?.classList.toggle("is-active", hubIsStudyOpen);
+    hubDockStudyBtn?.setAttribute("aria-pressed", String(hubIsStudyOpen));
+    if (hubCenterTasksEl) hubCenterTasksEl.hidden = hubIsStudyOpen || hubCenterTasksDismissed;
+    if (roomHubStudyHook) {
+      roomHubStudyHook.hidden = !hubIsStudyOpen;
+      roomHubStudyHook.setAttribute("aria-hidden", hubIsStudyOpen ? "false" : "true");
+    }
+    window.dispatchEvent(
+      new CustomEvent("jamming:hub-study-toggle", {
+        detail: { open: hubIsStudyOpen, roomCode: activeRoomCode, hookEl: roomHubStudyHook },
+      })
+    );
+  }
+
+  // --- Room Hub Background & Settings Sync ---
+  function applyHubBackground(bgValue) {
+    if (!roomHubBgEl) return;
+    const raw = typeof bgValue === "string" ? bgValue.trim() : "";
+    hubSelectedBg = raw;
+    if (!raw) {
+      roomHubBgEl.style.background = "";
+      roomHubBgEl.style.backgroundImage = "";
+      roomHubBgEl.classList.remove("has-custom-bg");
+    } else if (HUB_BG_PRESETS[raw]) {
+      roomHubBgEl.style.backgroundImage = "";
+      roomHubBgEl.style.background = HUB_BG_PRESETS[raw];
+      roomHubBgEl.classList.add("has-custom-bg");
+    } else if (/^(?:https?:\/\/|data:image\/)/i.test(raw)) {
+      roomHubBgEl.style.background = "";
+      roomHubBgEl.style.backgroundImage = `linear-gradient(rgba(6, 6, 14, 0.42), rgba(6, 6, 14, 0.54)), url("${raw.replace(/"/g, '\\"')}")`;
+      roomHubBgEl.classList.add("has-custom-bg");
+    }
+    hubBgPresetsEl?.querySelectorAll(".hub-bg-swatch").forEach((sw) => {
+      sw.classList.toggle("is-selected", sw.dataset.hubBg === raw);
+    });
+  }
+
+  function showHubSettingsFeedback(msg, isError = false) {
+    if (!hubSettingsFeedback) return;
+    clearTimeout(hubFeedbackTimer);
+    hubSettingsFeedback.textContent = msg || "";
+    hubSettingsFeedback.classList.toggle("is-error", Boolean(isError));
+    if (msg) {
+      hubFeedbackTimer = setTimeout(() => {
+        if (hubSettingsFeedback.textContent === msg) hubSettingsFeedback.textContent = "";
+      }, 3200);
+    }
+  }
+
+  function populateHubSettingsForm() {
+    if (!currentRoomState) return;
+    const isHost = Boolean(currentUser?.userId && currentRoomState.ownerId === currentUser.userId);
+    if (hubSettingsNameInput) {
+      if (document.activeElement !== hubSettingsNameInput) {
+        hubSettingsNameInput.value = String(currentRoomState.roomName || "");
+      }
+      hubSettingsNameInput.disabled = !isHost;
+    }
+    if (hubSettingsNameHint) hubSettingsNameHint.hidden = isHost;
+    if (hubSettingsDescInput && document.activeElement !== hubSettingsDescInput) {
+      hubSettingsDescInput.value = String(currentRoomState.roomDescription || "");
+    }
+    if (hubSettingsBgUrl && document.activeElement !== hubSettingsBgUrl) {
+      const bg = String(currentRoomState.hubBackground || "");
+      hubSettingsBgUrl.value = bg.startsWith("http") ? bg : "";
+    }
+    applyHubBackground(currentRoomState.hubBackground || "");
+  }
+
+  function emitHubSettingsUpdate(payload, feedbackText = "Saved & synced live.") {
+    if (!activeRoomCode) return;
+    socket.emit("room-hub-update", { roomCode: activeRoomCode, ...payload }, (ack) => {
+      if (!ack?.ok) {
+        showHubSettingsFeedback(ack?.error || "Could not update room.", true);
+        return;
+      }
+      showHubSettingsFeedback(feedbackText, false);
+    });
+  }
+
+  // --- Today's Tasks (Read-Only Center + Interactive Left Drawer) ---
+  function getHubTasksStorageKey() {
+    const uid = currentUser?.userId || "guest";
+    const rc = activeRoomCode || "lobby";
+    const dayKey = new Date().toISOString().slice(0, 10);
+    return `jamming_hub_tasks:${uid}:${rc}:${dayKey}`;
+  }
+
+  function loadHubTasks() {
+    try {
+      const raw = localStorage.getItem(getHubTasksStorageKey());
+      const parsed = raw ? JSON.parse(raw) : [];
+      hubTasks = Array.isArray(parsed) ? parsed.filter((t) => t && typeof t.text === "string") : [];
+    } catch (_) {
+      hubTasks = [];
+    }
+    renderHubTasksUI();
+  }
+
+  function saveHubTasks() {
+    try {
+      localStorage.setItem(getHubTasksStorageKey(), JSON.stringify(hubTasks));
+    } catch (_) {}
+  }
+
+  function addHubTask(rawText, { priority = "medium", tag = "" } = {}) {
+    const text = String(rawText || "").trim().slice(0, 120);
+    if (!text) return null;
+    const cleanPriority = priority === "high" || priority === "low" ? priority : "medium";
+    const cleanTag = String(tag || "").trim().slice(0, 20);
+    const task = {
+      id: `tsk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      text,
+      done: false,
+      priority: cleanPriority,
+      tag: cleanTag,
+    };
+    hubTasks.unshift(task);
+    saveHubTasks();
+    renderHubTasksUI();
+    return task;
+  }
+
+  function toggleHubTaskDone(taskId) {
+    const idx = hubTasks.findIndex((t) => t.id === taskId);
+    if (idx === -1) return false;
+    hubTasks[idx].done = !hubTasks[idx].done;
+    saveHubTasks();
+    renderHubTasksUI();
+    return true;
+  }
+
+  function renderHubTasksUI() {
+    const total = hubTasks.length;
+    const inProgress = hubTasks.filter((t) => !t.done);
+    const doneList = hubTasks.filter((t) => t.done);
+    const doneCount = doneList.length;
+
+    if (hubCenterTasksCount) {
+      hubCenterTasksCount.textContent = total > 0 ? `${doneCount}/${total}` : "0";
+    }
+    if (hubTasksSummary) {
+      hubTasksSummary.textContent = `${doneCount} of ${total} completed`;
+    }
+
+    const clockSvg =
+      '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#60a5fa" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"></circle><polyline points="12 7 12 12 15 14"></polyline></svg>';
+    const groupCheckSvg =
+      '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="#4ade80" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+    const itemCheckSvg =
+      '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="#4ade80" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+    const prioritySvg = (prio) => {
+      const color = prio === "high" ? "#f87171" : prio === "low" ? "#60a5fa" : "#fbbf24";
+      const label = prio === "high" ? "High priority" : prio === "low" ? "Low priority" : "Medium priority";
+      return `<span class="hub-center-task-priority-icon" title="${label}" aria-label="${label}"><svg viewBox="0 0 24 24" width="12" height="12" fill="${color}" aria-hidden="true"><path d="M5 3v18"></path><path d="M5 4h11l-2.5 4L16 12H5z"></path><line x1="5" y1="3" x2="5" y2="21" stroke="${color}" stroke-width="2.2" stroke-linecap="round"></line></svg></span>`;
+    };
+
+    const renderCenterItems = (items) =>
+      items
+        .map((task) => {
+          const prio = task.priority === "high" ? "high" : task.priority === "low" ? "low" : "medium";
+          const tagHtml = task.tag
+            ? `<span class="hub-center-task-tag-white">${escapeHtml(task.tag)}</span>`
+            : "";
+          return `
+            <li class="hub-center-task-item${task.done ? " is-done" : ""}" data-hub-center-task-id="${escapeHtml(task.id)}">
+              <button type="button" class="hub-center-task-indicator" data-hub-center-toggle="${escapeHtml(task.id)}" aria-label="${task.done ? "Mark task in progress" : "Mark task done"}" aria-pressed="${task.done}">${task.done ? itemCheckSvg : ""}</button>
+              <span class="hub-center-task-text" title="${escapeHtml(task.text)}">${escapeHtml(task.text)}</span>
+              <span class="hub-center-task-badges">
+                ${tagHtml}
+                ${prioritySvg(prio)}
+              </span>
+            </li>
+          `;
+        })
+        .join("");
+
+    // Center view: NO task counts, pure white text, colored SVG indicators only
+    if (hubCenterTasksList) {
+      const parts = [];
+      if (inProgress.length > 0) {
+        parts.push(`
+          <section class="hub-tasks-group" aria-label="In progress">
+            <div class="hub-tasks-group-head is-progress">${clockSvg}<span>In progress</span></div>
+            <ul class="hub-center-tasks-list" role="list">${renderCenterItems(inProgress)}</ul>
+          </section>
+        `);
+      }
+      if (doneList.length > 0) {
+        parts.push(`
+          <section class="hub-tasks-group" aria-label="Done">
+            <div class="hub-tasks-group-head is-done">${groupCheckSvg}<span>Done</span></div>
+            <ul class="hub-center-tasks-list" role="list">${renderCenterItems(doneList)}</ul>
+          </section>
+        `);
+      }
+      hubCenterTasksList.innerHTML = parts.join("");
+    }
+    if (hubCenterTasksEmpty) hubCenterTasksEmpty.hidden = total > 0;
+
+    // Left Drawer INTERACTIVE Task Manager, grouped identically
+    const renderManageItems = (items) =>
+      items
+        .map((task) => {
+          const checkSvg = task.done
+            ? '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"></polyline></svg>'
+            : "";
+          const prioClass =
+            task.priority === "high" ? "is-high" : task.priority === "low" ? "is-low" : "is-medium";
+          const prioLabel =
+            task.priority === "high" ? "High" : task.priority === "low" ? "Low" : "Med";
+          if (hubEditingTaskId === task.id) {
+            return `
+              <li class="hub-task-manage-item" data-hub-task-id="${escapeHtml(task.id)}">
+                <div class="hub-task-edit-row">
+                  <input type="text" class="hub-input" data-hub-task-edit-input maxlength="120" value="${escapeHtml(task.text)}" />
+                  <button type="button" class="hub-pill-mini-btn" data-hub-task-action="save-edit">Save</button>
+                  <button type="button" class="hub-pill-mini-btn is-subtle" data-hub-task-action="cancel-edit">&times;</button>
+                </div>
+              </li>
+            `;
+          }
+          return `
+            <li class="hub-task-manage-item${task.done ? " is-done" : ""}" data-hub-task-id="${escapeHtml(task.id)}">
+              <div class="hub-task-manage-row">
+                <button type="button" class="hub-task-toggle-btn" data-hub-task-action="toggle" aria-label="${task.done ? "Mark incomplete" : "Mark complete"}">${checkSvg}</button>
+                <span class="hub-task-manage-text">${escapeHtml(task.text)}</span>
+                <button type="button" class="hub-task-icon-btn" data-hub-task-action="edit" title="Edit task" aria-label="Edit task">&#9998;</button>
+                <button type="button" class="hub-task-icon-btn is-danger" data-hub-task-action="delete" title="Delete task" aria-label="Delete task">&times;</button>
+              </div>
+              <div class="hub-center-task-badges">
+                <span class="hub-task-chip ${prioClass}">${prioLabel}</span>
+                ${task.tag ? `<span class="hub-task-chip">${escapeHtml(task.tag)}</span>` : ""}
+              </div>
+            </li>
+          `;
+        })
+        .join("");
+
+    if (hubTaskManageList) {
+      const manageParts = [];
+      if (inProgress.length > 0) {
+        manageParts.push(`
+          <section class="hub-tasks-group" aria-label="In progress">
+            <div class="hub-tasks-group-head is-progress">${clockSvg}<span>In progress</span><span class="hub-tasks-group-count">${inProgress.length}</span></div>
+            <ul class="hub-task-manage-list" role="list">${renderManageItems(inProgress)}</ul>
+          </section>
+        `);
+      }
+      if (doneList.length > 0) {
+        manageParts.push(`
+          <section class="hub-tasks-group" aria-label="Done">
+            <div class="hub-tasks-group-head is-done">${groupCheckSvg}<span>Done</span><span class="hub-tasks-group-count">${doneList.length}</span></div>
+            <ul class="hub-task-manage-list" role="list">${renderManageItems(doneList)}</ul>
+          </section>
+        `);
+      }
+      hubTaskManageList.innerHTML = manageParts.join("");
+    }
+    if (hubTasksEmpty) hubTasksEmpty.hidden = total > 0;
+  }
+
+  // --- Call Drawer Participant Grid & Screen Share (Reuses WebRTC state) ---
+  function stopHubScreenShareTracksOnly() {
+    if (hubScreenStream) {
+      hubScreenStream.getTracks().forEach((t) => {
+        try { t.stop(); } catch (_) {}
+      });
+      hubScreenStream = null;
+    }
+    hubPreShareCamTrack = null;
+    hubIsScreenSharing = false;
+  }
+
+  async function toggleHubScreenShare() {
+    if (!activeRoomCode || !currentUser) return;
+    if (hubIsScreenSharing) {
+      const camTrack = hubPreShareCamTrack;
+      if (hubScreenStream) {
+        hubScreenStream.getTracks().forEach((t) => {
+          try { t.stop(); } catch (_) {}
+          if (localStream) {
+            try { localStream.removeTrack(t); } catch (_) {}
+          }
+        });
+      }
+      hubScreenStream = null;
+      hubIsScreenSharing = false;
+      hubPreShareCamTrack = null;
+      if (camTrack && camTrack.readyState === "live" && localStream) {
+        localStream.addTrack(camTrack);
+        isVideoOn = true;
+      } else {
+        isVideoOn = false;
+      }
+      syncAllRoomPeerOffers();
+      updateCallUI();
+      return;
+    }
+
+    if (!navigator.mediaDevices?.getDisplayMedia) {
+      showGlobalToast("Screen sharing is not supported in this browser.", 3000);
+      return;
+    }
+    try {
+      const screen = await navigator.mediaDevices.getDisplayMedia({ video: true, audio: false });
+      const screenTrack = screen.getVideoTracks()[0];
+      if (!screenTrack || !activeRoomCode) {
+        screen.getTracks().forEach((t) => { try { t.stop(); } catch (_) {} });
+        return;
+      }
+      const wasLocalActive = hasLocalCallActive();
+      if (!localStream) localStream = new MediaStream();
+      const existingVid = localStream.getVideoTracks()[0] || null;
+      hubPreShareCamTrack = existingVid && existingVid.readyState === "live" ? existingVid : null;
+      if (existingVid) {
+        try { localStream.removeTrack(existingVid); } catch (_) {}
+      }
+      localStream.addTrack(screenTrack);
+      hubScreenStream = screen;
+      hubIsScreenSharing = true;
+      isVideoOn = true;
+      screenTrack.onended = () => {
+        if (hubIsScreenSharing) toggleHubScreenShare();
+      };
+      if (!wasLocalActive) {
+        socket.emit("webrtc-call-start", {
+          roomCode: activeRoomCode,
+          from: currentUser.userId,
+          fromSocketId: socket.id,
+        });
+      }
+      syncAllRoomPeerOffers();
+      updateCallUI();
+    } catch (_) {}
+  }
+
+  function syncHubCallDrawerUI() {
+    if (!hubCallStage) return;
+    hubCallMicBtn?.classList.toggle("is-muted", !isMicOn);
+    hubCallMicBtn?.classList.toggle("is-active", isMicOn);
+    hubCallMicBtn?.setAttribute("aria-pressed", String(isMicOn));
+    hubCallMicBtn?.setAttribute("aria-label", isMicOn ? "Mute Microphone" : "Turn On Microphone");
+    hubCallMicBtn?.setAttribute("title", isMicOn ? "Mute Microphone" : "Turn On Microphone");
+
+    hubCallCamBtn?.classList.toggle("is-active", isVideoOn && !hubIsScreenSharing);
+    hubCallCamBtn?.setAttribute("aria-pressed", String(isVideoOn && !hubIsScreenSharing));
+    hubCallCamBtn?.setAttribute("aria-label", isVideoOn ? "Turn Off Camera" : "Turn On Camera");
+    hubCallCamBtn?.setAttribute("title", isVideoOn ? "Turn Off Camera" : "Turn On Camera");
+
+    hubCallScreenBtn?.classList.toggle("is-active", hubIsScreenSharing);
+    hubCallScreenBtn?.setAttribute("aria-pressed", String(hubIsScreenSharing));
+    hubCallScreenBtn?.setAttribute("title", hubIsScreenSharing ? "Stop Sharing" : "Share Screen");
+
+    hubDockCallBtn?.classList.toggle("is-active", hubActiveLeftDrawer === "call" || hasLocalCallActive());
+
+    const activeCount = (hasLocalCallActive() ? 1 : 0) + roomActiveCallers.size;
+    if (hubCallStatus) {
+      hubCallStatus.textContent =
+        activeCount > 0 ? `${activeCount} in voice/video` : "Ready to connect";
+    }
+
+    const participants = Array.isArray(currentRoomState?.participants)
+      ? currentRoomState.participants
+      : currentUser
+      ? [currentUser]
+      : [];
+
+    const micOnSvg = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M12 14c1.66 0 3-1.34 3-3V5c0-1.66-1.34-3-3-3S9 3.34 9 5v6c0 1.66 1.34 3 3 3zm5.3-3c0 3-2.54 5.1-5.3 5.1S6.7 14 6.7 11H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c3.28-.48 6-3.3 6-6.72h-1.7z"/></svg>';
+    const micOffSvg = '<svg viewBox="0 0 24 24" width="12" height="12" fill="currentColor"><path d="M19 11h-1.7c0 .74-.16 1.43-.43 2.05l1.23 1.23c.56-.98.9-2.09.9-3.28zm-4.02.17c0-.06.02-.11.02-.17V5c0-1.66-1.34-3-3-3S9 3.34 9 5v.18l5.98 5.99zM4.27 3L3 4.27l6.01 6.01V11c0 1.66 1.33 3 2.99 3 .22 0 .44-.03.65-.08l1.66 1.66c-.71.33-1.5.52-2.31.52-2.76 0-5.3-2.1-5.3-5.1H5c0 3.41 2.72 6.23 6 6.72V21h2v-3.28c.91-.13 1.77-.45 2.54-.9L19.73 21 21 19.73 4.27 3z"/></svg>';
+
+    hubCallStage.querySelectorAll("video, audio").forEach((el) => {
+      try { el.pause?.(); } catch (_) {}
+      el.srcObject = null;
+    });
+    hubCallStage.innerHTML = "";
+    const countKey = participants.length >= 5 ? "many" : String(Math.max(1, participants.length));
+    hubCallStage.dataset.count = countKey;
+    participants.forEach((p) => {
+      const uid = p?.userId || "";
+      const isSelf = Boolean(currentUser?.userId && uid === currentUser.userId);
+      const peerEntry = !isSelf ? roomPeerConnections.get(uid) : null;
+      const stream = isSelf ? localStream : peerEntry?.stream || null;
+      const hasVideo = Boolean(
+        isSelf
+          ? isVideoOn && hasLiveLocalVideoTrack(localStream)
+          : stream && stream.getVideoTracks().some((t) => t.readyState === "live" && t.enabled)
+      );
+      const muted = isSelf
+        ? !isMicOn
+        : roomParticipantMicState.has(uid)
+        ? Boolean(roomParticipantMicState.get(uid))
+        : true;
+      const inCall = isSelf ? hasLocalCallActive() : Boolean(roomActiveCallers.has(uid) || hasVideo);
+
+      const tile = document.createElement("div");
+      tile.className = `hub-call-tile${hasVideo ? " has-video" : ""}${inCall ? " is-in-call" : ""}`;
+
+      const avatar = document.createElement("img");
+      avatar.className = "hub-call-tile-avatar";
+      avatar.src = resolveAssetSrc(p?.profilePic, "img/dev.jpg");
+      avatar.alt = p?.fullName || "Member";
+
+      const vid = document.createElement("video");
+      vid.className = "hub-call-tile-video";
+      vid.autoplay = true;
+      vid.playsInline = true;
+      vid.muted = isSelf;
+      if (hasVideo && stream) {
+        vid.srcObject = stream;
+        vid.play?.().catch(() => {});
+      }
+
+      const namePill = document.createElement("div");
+      namePill.className = "hub-call-name-pill";
+      const micDot = document.createElement("span");
+      micDot.className = `hub-call-mic-dot${muted ? " is-muted" : ""}`;
+      micDot.innerHTML = muted ? micOffSvg : micOnSvg;
+      const label = document.createElement("span");
+      label.textContent = isSelf ? `${p?.fullName || "You"} (You)` : p?.fullName || "Jammer";
+      namePill.appendChild(micDot);
+      namePill.appendChild(label);
+
+      tile.appendChild(avatar);
+      tile.appendChild(vid);
+      tile.appendChild(namePill);
+      hubCallStage.appendChild(tile);
+    });
+  }
+
+  function syncRoomHubFromRoomState(room) {
+    if (!room) return;
+    const resolvedRoomName = String(room.roomName || "").trim() || "Room";
+    if (displayRoomName) {
+      displayRoomName.textContent = resolvedRoomName;
+    }
+    if (hubCenterRoomName) {
+      hubCenterRoomName.textContent = String(room.roomName || "").trim() || "Room Hub";
+    }
+    if (hubCenterRoomDesc) {
+      const desc = String(room.roomDescription || "").trim();
+      hubCenterRoomDesc.textContent = desc;
+      hubCenterRoomDesc.hidden = !desc;
+    }
+    populateHubSettingsForm();
+    updateHubNowPlayingPill();
+    if (hubActiveLeftDrawer === "call") {
+      syncHubCallDrawerUI();
+    }
+  }
+
+  function enterRoomHubMode(room) {
+    section2?.classList.add("hub-mode");
+    setHubLeftDrawer(null);
+    setHubChatOpen(false);
+    setHubStudyOpen(false);
+    setHubSoundPopoverOpen(false);
+    hubChatUnreadCount = 0;
+    hubCenterTasksDismissed = false;
+    updateHubChatBadge();
+    startHubClock();
+    applyHubVolumeState();
+    loadHubTasks();
+    renderHubAudioList();
+    syncRoomHubFromRoomState(room);
+    updateHubNowPlayingPill();
+  }
+
+  function resetRoomHubState() {
+    stopHubClock();
+    stopAllHubAmbientSounds();
+    stopHubScreenShareTracksOnly();
+    setHubLeftDrawer(null);
+    setHubChatOpen(false);
+    setHubStudyOpen(false);
+    setHubSoundPopoverOpen(false);
+    hubChatUnreadCount = 0;
+    hubCenterTasksDismissed = false;
+    updateHubChatBadge();
+    applyHubBackground("");
+    section2?.classList.remove("hub-mode", "hub-chat-open");
+    if (hubNowPlayingPill) hubNowPlayingPill.hidden = true;
+    hubTasks = [];
+    hubEditingTaskId = null;
+    renderHubTasksUI();
+  }
+
+  // Dock & Drawer Listeners
+  hubDockTasksBtn?.addEventListener("click", () => {
+    setHubSoundPopoverOpen(false);
+    setHubLeftDrawer("tasks");
+  });
+  hubDockAudioBtn?.addEventListener("click", () => {
+    setHubSoundPopoverOpen(false);
+    setHubLeftDrawer("audio");
+  });
+  hubDockCallBtn?.addEventListener("click", () => {
+    setHubSoundPopoverOpen(false);
+    setHubLeftDrawer("call");
+  });
+  hubDockSettingsBtn?.addEventListener("click", () => {
+    setHubSoundPopoverOpen(false);
+    setHubLeftDrawer("settings");
+  });
+  hubDockChatBtn?.addEventListener("click", () => {
+    setHubSoundPopoverOpen(false);
+    setHubChatOpen(!hubIsChatOpen);
+  });
+  hubDockStudyBtn?.addEventListener("click", () => {
+    setHubSoundPopoverOpen(false);
+    setHubStudyOpen(!hubIsStudyOpen);
+  });
+  hubDockWatchBtn?.addEventListener("click", () => {
+    setHubLeftDrawer(null);
+    setHubChatOpen(false);
+    setHubSoundPopoverOpen(false);
+    section2?.classList.remove("hub-mode");
+    updateHubNowPlayingPill();
+    syncChatTopOffset();
+  });
+  hubReturnBtn?.addEventListener("click", () => {
+    if (!activeRoomCode) return;
+    section2?.classList.add("hub-mode");
+    updateHubNowPlayingPill();
+    if (hubActiveLeftDrawer === "call") syncHubCallDrawerUI();
+  });
+  hubNowPlayingPill?.addEventListener("click", () => {
+    setHubSoundPopoverOpen(false);
+    setHubLeftDrawer("audio");
+  });
+  hubDockFullscreenBtn?.addEventListener("click", async () => {
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch (_) {}
+  });
+  document.addEventListener("fullscreenchange", () => {
+    const isFs = Boolean(document.fullscreenElement);
+    hubDockFullscreenBtn?.classList.toggle("is-active", isFs);
+    hubDockFullscreenBtn?.setAttribute("aria-pressed", String(isFs));
+  });
+
+  // Sound Popover
+  hubDockSoundBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setHubSoundPopoverOpen(Boolean(hubSoundPopover && !hubSoundPopover.hidden ? false : true));
+  });
+  hubSoundSlider?.addEventListener("input", () => {
+    const val = Math.max(0, Math.min(100, Number(hubSoundSlider.value) || 0));
+    hubMasterVolume = val / 100;
+    if (val > 0 && hubIsMuted) hubIsMuted = false;
+    applyHubVolumeState();
+  });
+  hubSoundMuteBtn?.addEventListener("click", () => {
+    hubIsMuted = !hubIsMuted;
+    applyHubVolumeState();
+  });
+  document.addEventListener("click", (e) => {
+    if (
+      hubSoundPopover &&
+      !hubSoundPopover.hidden &&
+      !hubSoundPopover.contains(e.target) &&
+      !hubDockSoundBtn?.contains(e.target)
+    ) {
+      setHubSoundPopoverOpen(false);
+    }
+  });
+
+  // Close drawer & hover-close buttons
+  document.querySelectorAll("[data-hub-close-drawer]").forEach((btn) => {
+    btn.addEventListener("click", () => setHubLeftDrawer(null));
+  });
+  hubCenterTasksCloseBtn?.addEventListener("click", () => {
+    hubCenterTasksDismissed = true;
+    if (hubCenterTasksEl) hubCenterTasksEl.hidden = true;
+  });
+  hubChatCloseBtn?.addEventListener("click", () => setHubChatOpen(false));
+  hubCenterTasksList?.addEventListener("click", (e) => {
+    const toggleBtn = e.target.closest("[data-hub-center-toggle]");
+    if (!toggleBtn) return;
+    toggleHubTaskDone(toggleBtn.dataset.hubCenterToggle || "");
+  });
+
+  // Audio Mixer Events
+  hubAudioStopAllBtn?.addEventListener("click", () => stopAllHubAmbientSounds());
+  hubAudioList?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-hub-sound-toggle]");
+    if (!btn) return;
+    const id = btn.dataset.hubSoundToggle;
+    if (hubSoundNodes.has(id)) stopHubAmbientSound(id);
+    else startHubAmbientSound(id);
+  });
+  hubAudioList?.addEventListener("input", (e) => {
+    const slider = e.target.closest("[data-hub-sound-vol]");
+    if (!slider) return;
+    const id = slider.dataset.hubSoundVol;
+    const vol = Math.max(0, Math.min(1, (Number(slider.value) || 0) / 100));
+    hubSoundVolumes.set(id, vol);
+    const active = hubSoundNodes.get(id);
+    if (active && hubAudioCtx) {
+      try {
+        active.gain.gain.setTargetAtTime(vol, hubAudioCtx.currentTime, 0.04);
+      } catch (_) {}
+    }
+  });
+
+  // Call Drawer 4-Button Pill (Mic, Cam, Screen Share, End Call)
+  hubCallMicBtn?.addEventListener("click", () => toggleLocalMedia("audio"));
+  hubCallCamBtn?.addEventListener("click", () => toggleLocalMedia("video"));
+  hubCallScreenBtn?.addEventListener("click", () => toggleHubScreenShare());
+  hubCallEndBtn?.addEventListener("click", () => {
+    stopHubScreenShareTracksOnly();
+    endCall(true, "", true);
+    setHubLeftDrawer(null);
+    updateCallUI();
+  });
+
+  // Room Settings Events
+  hubBgPresetsEl?.addEventListener("click", (e) => {
+    const sw = e.target.closest(".hub-bg-swatch");
+    if (!sw) return;
+    const preset = sw.dataset.hubBg || "";
+    applyHubBackground(preset);
+    emitHubSettingsUpdate({ hubBackground: preset }, "Background updated.");
+  });
+  hubSettingsBgApplyBtn?.addEventListener("click", () => {
+    const url = String(hubSettingsBgUrl?.value || "").trim();
+    if (!url || !/^https?:\/\//i.test(url)) {
+      showHubSettingsFeedback("Enter a valid http:// or https:// image URL.", true);
+      return;
+    }
+    applyHubBackground(url);
+    emitHubSettingsUpdate({ hubBackground: url }, "Background updated.");
+  });
+  hubSettingsBgUploadBtn?.addEventListener("click", () => hubSettingsBgFile?.click());
+  hubSettingsBgFile?.addEventListener("change", () => {
+    const file = hubSettingsBgFile.files?.[0];
+    hubSettingsBgFile.value = "";
+    if (!file) return;
+    if (!file.type.startsWith("image/") || file.size > 1100000) {
+      showHubSettingsFeedback("Choose an image under 1.1 MB.", true);
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = () => {
+      const dataUrl = typeof reader.result === "string" ? reader.result : "";
+      if (!dataUrl) return;
+      applyHubBackground(dataUrl);
+      emitHubSettingsUpdate({ hubBackground: dataUrl }, "Background uploaded.");
+    };
+    reader.readAsDataURL(file);
+  });
+  hubSettingsBgResetBtn?.addEventListener("click", () => {
+    if (hubSettingsBgUrl) hubSettingsBgUrl.value = "";
+    applyHubBackground("");
+    emitHubSettingsUpdate({ hubBackground: "" }, "Reset to default wallpaper.");
+  });
+  hubSettingsSaveBtn?.addEventListener("click", () => {
+    const isHost = Boolean(currentUser?.userId && currentRoomState?.ownerId === currentUser.userId);
+    const payload = {
+      roomDescription: String(hubSettingsDescInput?.value || "").trim(),
+      hubBackground: hubSelectedBg,
+    };
+    if (isHost) {
+      const nameVal = String(hubSettingsNameInput?.value || "").trim();
+      if (!nameVal) {
+        showHubSettingsFeedback("Room name cannot be empty.", true);
+        return;
+      }
+      payload.roomName = nameVal;
+    }
+    emitHubSettingsUpdate(payload, "Room details saved.");
+  });
+
+  // Task Manager Drawer Events
+  hubTaskAddForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = hubTaskTextInput?.value || "";
+    const priority = hubTaskPrioritySelect?.value || "medium";
+    const tag = hubTaskTagInput?.value || "";
+    if (!text.trim()) {
+      hubTaskTextInput?.focus();
+      return;
+    }
+    addHubTask(text, { priority, tag });
+    if (hubTaskTextInput) hubTaskTextInput.value = "";
+    if (hubTaskTagInput) hubTaskTagInput.value = "";
+    hubTaskTextInput?.focus();
+  });
+
+  hubTaskManageList?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-hub-task-action]");
+    if (!btn) return;
+    const item = btn.closest("[data-hub-task-id]");
+    const id = item?.dataset?.hubTaskId || "";
+    const action = btn.dataset.hubTaskAction;
+    if (!id) return;
+    const idx = hubTasks.findIndex((t) => t.id === id);
+    if (idx === -1) return;
+
+    if (action === "toggle") {
+      hubTasks[idx].done = !hubTasks[idx].done;
+      saveHubTasks();
+      renderHubTasksUI();
+    } else if (action === "delete") {
+      hubTasks.splice(idx, 1);
+      if (hubEditingTaskId === id) hubEditingTaskId = null;
+      saveHubTasks();
+      renderHubTasksUI();
+    } else if (action === "edit") {
+      hubEditingTaskId = id;
+      renderHubTasksUI();
+      hubTaskManageList.querySelector("[data-hub-task-edit-input]")?.focus();
+    } else if (action === "cancel-edit") {
+      hubEditingTaskId = null;
+      renderHubTasksUI();
+    } else if (action === "save-edit") {
+      const editInput = item.querySelector("[data-hub-task-edit-input]");
+      const nextText = String(editInput?.value || "").trim().slice(0, 120);
+      if (nextText) hubTasks[idx].text = nextText;
+      hubEditingTaskId = null;
+      saveHubTasks();
+      renderHubTasksUI();
+    }
+  });
+
+  hubTaskManageList?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("[data-hub-task-edit-input]")) {
+      e.preventDefault();
+      e.target.closest(".hub-task-edit-row")?.querySelector('[data-hub-task-action="save-edit"]')?.click();
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape" || !isHubModeActive()) return;
+    if (hubSoundPopover && !hubSoundPopover.hidden) {
+      setHubSoundPopoverOpen(false);
+    } else if (hubActiveLeftDrawer) {
+      setHubLeftDrawer(null);
+    } else if (hubIsChatOpen) {
+      setHubChatOpen(false);
+    }
+  });
+
+  // Clean public hook for Study Focus Interface
+  window.__jammingRoomHub = {
+    addTask: (text, opts) => addHubTask(text, opts),
+    setStudyOpen: (open) => setHubStudyOpen(open),
+    openDrawer: (key, forceOpen = false) => setHubLeftDrawer(key, forceOpen),
+    isHubMode: () => isHubModeActive(),
+    getActiveRoomCode: () => activeRoomCode,
+    getStudyHookElement: () => roomHubStudyHook,
+  };
+
+  // =========================================================================
+  // CENTER STUDY FOCUS CONTROLLER (Tabs, Focus Session, Live Group Grid)
+  // =========================================================================
+  const studyCardEl = document.getElementById("study-card");
+  const studyDateLabel = document.getElementById("study-date-label");
+  const studyDailyTotalEl = document.getElementById("study-daily-total");
+  const studyCloseBtn = document.getElementById("study-close-btn");
+  const studyFocusCloseBtn = document.getElementById("study-focus-close-btn");
+  const studyRowMenuPortal = document.getElementById("study-row-menu-portal");
+  const studyHubView = document.getElementById("study-hub-view");
+  const studyFocusView = document.getElementById("study-focus-view");
+  const studyPanelsScroll = studyHubView?.querySelector(".study-panels-scroll") || null;
+  const studyTabsTrack = document.getElementById("study-tabs-track");
+  const studyTabBtns = document.querySelectorAll(".study-tab-btn");
+  const studyTabPanels = {
+    timer: document.getElementById("study-panel-timer"),
+    books: document.getElementById("study-panel-books"),
+    insights: document.getElementById("study-panel-insights"),
+    planner: document.getElementById("study-panel-planner"),
+  };
+
+  const studySubjectsList = document.getElementById("study-subjects-list");
+  const studyAddSubjectForm = document.getElementById("study-add-subject-form");
+  const studyAddSubjectInput = document.getElementById("study-add-subject-input");
+  const studyAddSubjectCancel = document.getElementById("study-add-subject-cancel");
+  const studyOpenAddSubjectBtn = document.getElementById("study-open-add-subject-btn");
+
+  const studyAddTodoForm = document.getElementById("study-add-todo-form");
+  const studyAddTodoInput = document.getElementById("study-add-todo-input");
+  const studyAddTodoCancel = document.getElementById("study-add-todo-cancel");
+  const studyOpenAddTodoBtn = document.getElementById("study-open-add-todo-btn");
+
+  const studyBookAddForm = document.getElementById("study-book-add-form");
+  const studyBookTitleInput = document.getElementById("study-book-title-input");
+  const studyBookTotalInput = document.getElementById("study-book-total-input");
+  const studyBookUnitSelect = document.getElementById("study-book-unit-select");
+  const studyBooksList = document.getElementById("study-books-list");
+  const studyBooksEmpty = document.getElementById("study-books-empty");
+
+  const studyInsightTotal = document.getElementById("study-insight-total");
+  const studyInsightTop = document.getElementById("study-insight-top");
+  const studyBreakdownList = document.getElementById("study-breakdown-list");
+
+  const studyPlannerAddForm = document.getElementById("study-planner-add-form");
+  const studyPlannerTimeInput = document.getElementById("study-planner-time-input");
+  const studyPlannerTitleInput = document.getElementById("study-planner-title-input");
+  const studyPlannerDurationInput = document.getElementById("study-planner-duration-input");
+  const studyPlannerList = document.getElementById("study-planner-list");
+  const studyPlannerEmpty = document.getElementById("study-planner-empty");
+
+  const studyFocusSubjectName = document.getElementById("study-focus-subject-name");
+  const studyFocusSubjectTime = document.getElementById("study-focus-subject-time");
+  const studyFocusBackBtn = document.getElementById("study-focus-back-btn");
+  const studyFocusGridToggleBtn = document.getElementById("study-focus-grid-toggle-btn");
+  const studyFeaturesPopover = document.getElementById("study-features-popover");
+  const studyFeatThemeLabel = document.getElementById("study-feat-theme-label");
+  const studyFeatWakeLockLabel = document.getElementById("study-feat-wakelock-label");
+  const studyFeatHideOthersLabel = document.getElementById("study-feat-hideothers-label");
+  const studyFeatPrimaryLabel = document.getElementById("study-feat-primary-label");
+  const studyFocusLabel = document.getElementById("study-focus-label");
+  const studyFocusSessionTime = document.getElementById("study-focus-session-time");
+  const studyTabSwitchNotice = document.getElementById("study-tab-switch-notice");
+  const studyTabSwitchNoticeText = document.getElementById("study-tab-switch-notice-text");
+  const studyTabSwitchNoticeDismiss = document.getElementById("study-tab-switch-notice-dismiss");
+  const studyPomodoroBar = document.getElementById("study-pomodoro-bar");
+  const studyPomoCustomInput = document.getElementById("study-pomo-custom-input");
+  const studyFocusPauseBtn = document.getElementById("study-focus-pause-btn");
+  const studyFocusStopBtn = document.getElementById("study-focus-stop-btn");
+  const studySelfAvatarWrap = document.getElementById("study-self-avatar-wrap");
+  const studyFocusSelfAvatar = document.getElementById("study-focus-self-avatar");
+  const studyFocusSelfDaily = document.getElementById("study-focus-self-daily");
+  const studyTimelinePanel = document.getElementById("study-timeline-panel");
+  const studyTimelineList = document.getElementById("study-timeline-list");
+  const studyTimelineCloseBtn = document.getElementById("study-timeline-close-btn");
+  const studyGroupSection = document.getElementById("study-group-section");
+  const studyGroupRoomName = document.getElementById("study-group-room-name");
+  const studyGroupCount = document.getElementById("study-group-count");
+  const studyGroupGrid = document.getElementById("study-group-grid");
+  const studyCalcWidget = document.getElementById("study-calc-widget");
+  const studyCalcDragHandle = document.getElementById("study-calc-drag-handle");
+  const studyCalcCloseBtn = document.getElementById("study-calc-close-btn");
+  const studyCalcDisplay = document.getElementById("study-calc-display");
+  const studyCalcKeys = document.getElementById("study-calc-keys");
+
+  const STUDY_THEMES = [
+    { key: "indigo", label: "Indigo" },
+    { key: "slate", label: "Slate" },
+    { key: "ocean", label: "Ocean" },
+    { key: "emerald", label: "Emerald" },
+    { key: "amber", label: "Amber" },
+  ];
+  const STUDY_PREFS_KEY = "jamming_study_prefs_v1";
+
+  const STUDY_STARTER_SUBJECTS = [
+    { id: "sub_math", name: "Mathematics", seconds: 0 },
+    { id: "sub_cs", name: "Computer Science", seconds: 0 },
+    { id: "sub_read", name: "Reading", seconds: 0 },
+    { id: "sub_rev", name: "Revision", seconds: 0 },
+  ];
+
+  let studyData = {
+    subjects: STUDY_STARTER_SUBJECTS.map((s) => ({ ...s })),
+    books: [],
+    planner: [],
+    sessions: [],
+  };
+  let studyLoadedKey = "";
+  let studyActiveTab = "timer";
+  let studyOpenRowMenuId = null;
+  let studyEditingSubjectId = null;
+  let studyEditingPlanId = null;
+  let studyActiveSubjectId = null;
+  let studySessionAccumulatedSec = 0;
+  let studySessionSavedInActiveRun = 0;
+  let studySessionStartedAt = null;
+  let studySessionWallStartedAt = null;
+  let studyIsStudying = false;
+  let studyPausedByTabSwitch = "";
+  let studyVisibilityListenersBound = false;
+  let studyTickInterval = null;
+  let studyGroupVisible = true;
+  let studyFeaturesOpen = false;
+  let studyClockMode = "stopwatch";
+  let studyPomodoroMinutes = 25;
+  let studyPrimaryTimer = "session";
+  let studyHideOthers = false;
+  let studyTheme = "indigo";
+  let studyTimelineVisible = false;
+  let studyWakeLockSentinel = null;
+  let studyWakeLockWanted = false;
+  let studyCalcExpr = "0";
+  let studyCalcJustEvaluated = false;
+  const studyRemoteStates = new Map();
+
+  function formatStudyHms(totalSec, compactHours = false) {
+    const safe = Math.max(0, Math.floor(Number(totalSec) || 0));
+    const h = Math.floor(safe / 3600);
+    const m = Math.floor((safe % 3600) / 60);
+    const s = safe % 60;
+    const hh = compactHours ? String(h) : String(h).padStart(2, "0");
+    return `${hh}:${String(m).padStart(2, "0")}:${String(s).padStart(2, "0")}`;
+  }
+
+  function formatStudyDateLabel() {
+    const now = new Date();
+    const day = now.toLocaleDateString(undefined, { weekday: "short" });
+    const dd = String(now.getDate()).padStart(2, "0");
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    return `${day}, ${dd}/${mm}`;
+  }
+
+  function getStudyStorageKey() {
+    const uid = currentUser?.userId || "guest";
+    const now = new Date();
+    const yyyy = now.getFullYear();
+    const mm = String(now.getMonth() + 1).padStart(2, "0");
+    const dd = String(now.getDate()).padStart(2, "0");
+    return `jamming_study_v1:${uid}:${yyyy}-${mm}-${dd}`;
+  }
+
+  function loadStudyData() {
+    const key = getStudyStorageKey();
+    studyLoadedKey = key;
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        studyData = {
+          subjects: Array.isArray(parsed?.subjects) && parsed.subjects.length > 0
+            ? parsed.subjects
+                .filter((s) => s && typeof s.name === "string")
+                .map((s) => ({
+                  id: String(s.id || `sub_${Math.random().toString(36).slice(2, 8)}`),
+                  name: s.name.slice(0, 48),
+                  seconds: Math.max(0, Math.floor(Number(s.seconds) || 0)),
+                }))
+            : STUDY_STARTER_SUBJECTS.map((s) => ({ ...s })),
+          books: Array.isArray(parsed?.books) ? parsed.books : [],
+          planner: Array.isArray(parsed?.planner) ? parsed.planner : [],
+          sessions: Array.isArray(parsed?.sessions) ? parsed.sessions : [],
+        };
+        return;
+      }
+    } catch (_) {}
+    studyData = {
+      subjects: STUDY_STARTER_SUBJECTS.map((s) => ({ ...s })),
+      books: [],
+      planner: [],
+      sessions: [],
+    };
+  }
+
+  function loadStudyPrefs() {
+    try {
+      const raw = localStorage.getItem(STUDY_PREFS_KEY);
+      if (!raw) return;
+      const p = JSON.parse(raw);
+      if (STUDY_THEMES.some((t) => t.key === p?.theme)) studyTheme = p.theme;
+      if (Number.isFinite(Number(p?.pomodoroMinutes))) {
+        studyPomodoroMinutes = Math.max(1, Math.min(240, Math.floor(Number(p.pomodoroMinutes))));
+      }
+      if (p?.primaryTimer === "daily" || p?.primaryTimer === "session") studyPrimaryTimer = p.primaryTimer;
+      studyHideOthers = Boolean(p?.hideOthers);
+    } catch (_) {}
+  }
+
+  function saveStudyPrefs() {
+    try {
+      localStorage.setItem(
+        STUDY_PREFS_KEY,
+        JSON.stringify({
+          theme: studyTheme,
+          pomodoroMinutes: studyPomodoroMinutes,
+          primaryTimer: studyPrimaryTimer,
+          hideOthers: studyHideOthers,
+        })
+      );
+    } catch (_) {}
+  }
+
+  function applyStudyThemeAndBadges() {
+    if (studyCardEl) studyCardEl.setAttribute("data-study-theme", studyTheme);
+    const themeEntry = STUDY_THEMES.find((t) => t.key === studyTheme) || STUDY_THEMES[0];
+    if (studyFeatThemeLabel) studyFeatThemeLabel.textContent = themeEntry.label;
+    if (studyFeatHideOthersLabel) studyFeatHideOthersLabel.textContent = studyHideOthers ? "On" : "Off";
+    if (studyFeatPrimaryLabel) studyFeatPrimaryLabel.textContent = studyPrimaryTimer === "daily" ? "Daily" : "Session";
+    const wakeSupported = Boolean(navigator?.wakeLock?.request);
+    if (studyFeatWakeLockLabel) {
+      studyFeatWakeLockLabel.textContent = !wakeSupported ? "N/A" : studyWakeLockWanted ? "On" : "Off";
+    }
+    const wakeBtn = studyFeaturesPopover?.querySelector('[data-study-feat="wakelock"]');
+    if (wakeBtn) {
+      wakeBtn.disabled = !wakeSupported;
+      wakeBtn.classList.toggle("is-active", wakeSupported && studyWakeLockWanted);
+    }
+    studyFeaturesPopover?.querySelector('[data-study-feat="hideothers"]')?.classList.toggle("is-active", studyHideOthers);
+    studyFeaturesPopover?.querySelector('[data-study-feat="timeline"]')?.classList.toggle("is-active", studyTimelineVisible);
+    studyFeaturesPopover?.querySelector('[data-study-feat="timer"]')?.classList.toggle("is-active", studyClockMode === "timer");
+    studyFeaturesPopover?.querySelector('[data-study-feat="stopwatch"]')?.classList.toggle("is-active", studyClockMode === "stopwatch");
+    studyFeaturesPopover?.querySelector('[data-study-feat="calculator"]')?.classList.toggle("is-active", Boolean(studyCalcWidget && !studyCalcWidget.hidden));
+    if (studyPomodoroBar) studyPomodoroBar.hidden = studyClockMode !== "timer";
+    if (studyPomoCustomInput) studyPomoCustomInput.value = String(studyPomodoroMinutes);
+    studyPomodoroBar?.querySelectorAll("[data-pomo-min]").forEach((btn) => {
+      btn.classList.toggle("is-selected", Number(btn.dataset.pomoMin) === studyPomodoroMinutes);
+    });
+  }
+
+  function closeStudyRowMenuPortal() {
+    studyOpenRowMenuId = null;
+    if (studyRowMenuPortal) {
+      studyRowMenuPortal.hidden = true;
+    }
+    studySubjectsList?.querySelectorAll(".study-subject-row.is-menu-open").forEach((r) => {
+      r.classList.remove("is-menu-open", "menu-open");
+      r.querySelector(".study-dots-btn")?.setAttribute("aria-expanded", "false");
+    });
+  }
+
+  function openStudyRowMenuPortal(subjectId, triggerBtn) {
+    if (!studyRowMenuPortal || !studyCardEl || !triggerBtn) return;
+    if (studyOpenRowMenuId === subjectId && !studyRowMenuPortal.hidden) {
+      closeStudyRowMenuPortal();
+      return;
+    }
+    closeStudyRowMenuPortal();
+    studyOpenRowMenuId = subjectId;
+    const row = triggerBtn.closest(".study-subject-row");
+    row?.classList.add("is-menu-open", "menu-open");
+    triggerBtn.setAttribute("aria-expanded", "true");
+    studyRowMenuPortal.hidden = false;
+    const cardRect = studyCardEl.getBoundingClientRect();
+    const btnRect = triggerBtn.getBoundingClientRect();
+    const menuW = studyRowMenuPortal.offsetWidth || 140;
+    const menuH = studyRowMenuPortal.offsetHeight || 116;
+    let top = btnRect.bottom - cardRect.top + 4;
+    if (top + menuH > cardRect.height - 8 && btnRect.top - cardRect.top - menuH - 4 > 4) {
+      top = btnRect.top - cardRect.top - menuH - 4;
+    }
+    let left = btnRect.right - cardRect.left - menuW;
+    left = Math.max(8, Math.min(cardRect.width - menuW - 8, left));
+    studyRowMenuPortal.style.top = `${Math.round(top)}px`;
+    studyRowMenuPortal.style.left = `${Math.round(left)}px`;
+  }
+
+  function setStudyFeaturesOpen(open) {
+    studyFeaturesOpen = Boolean(open);
+    if (studyFeaturesPopover) studyFeaturesPopover.hidden = !studyFeaturesOpen;
+    studyFocusGridToggleBtn?.setAttribute("aria-expanded", String(studyFeaturesOpen));
+    if (studyFeaturesOpen) applyStudyThemeAndBadges();
+  }
+
+  function parseStudyBookInput(rawInput) {
+    const raw = String(rawInput || "").trim();
+    if (!raw) return null;
+    const looksLikeUrl = /^https?:\/\/\S+$/i.test(raw);
+    if (!looksLikeUrl) {
+      return { title: raw.slice(0, 100), url: "" };
+    }
+    try {
+      const parsed = new URL(raw);
+      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+        return { title: raw.slice(0, 100), url: "" };
+      }
+      const segments = parsed.pathname.split("/").filter(Boolean);
+      const lastSeg = segments[segments.length - 1] || "";
+      let label = "";
+      if (lastSeg) {
+        try {
+          label = decodeURIComponent(lastSeg).replace(/[-_]+/g, " ").trim();
+        } catch (_) {
+          label = lastSeg;
+        }
+      }
+      const host = parsed.hostname.replace(/^www\./i, "");
+      const derived = label && label.length >= 2 && label.toLowerCase() !== "edit" && label.toLowerCase() !== "view"
+        ? label
+        : segments.length > 0
+        ? `${host} / ${label || segments[0]}`
+        : host;
+      return { title: derived.slice(0, 100), url: parsed.toString() };
+    } catch (_) {
+      return { title: raw.slice(0, 100), url: "" };
+    }
+  }
+
+  function saveStudyData() {
+    try {
+      localStorage.setItem(studyLoadedKey || getStudyStorageKey(), JSON.stringify(studyData));
+    } catch (_) {}
+  }
+
+  function getCurrentUnflushedSec() {
+    if (!studyIsStudying || !studySessionStartedAt) return studySessionAccumulatedSec;
+    return studySessionAccumulatedSec + Math.max(0, Math.floor((Date.now() - studySessionStartedAt) / 1000));
+  }
+
+  function getCurrentSessionElapsedSec() {
+    return studySessionSavedInActiveRun + getCurrentUnflushedSec();
+  }
+
+  function getTotalDailyStudySeconds() {
+    const base = studyData.subjects.reduce((sum, s) => sum + (Math.max(0, Math.floor(Number(s.seconds) || 0))), 0);
+    return base + getCurrentUnflushedSec();
+  }
+
+  function flushActiveStudyDeltaToSubject() {
+    const subj = getActiveStudySubject();
+    const delta = getCurrentUnflushedSec();
+    if (subj && delta > 0) {
+      subj.seconds = Math.max(0, Math.floor(Number(subj.seconds) || 0)) + delta;
+      studySessionSavedInActiveRun += delta;
+      saveStudyData();
+    }
+    studySessionAccumulatedSec = 0;
+    studySessionStartedAt = null;
+    return delta;
+  }
+
+  function setStudyTabSwitchNotice(subjectName = "") {
+    studyPausedByTabSwitch = subjectName || "";
+    if (!studyTabSwitchNotice) return;
+    if (!studyPausedByTabSwitch) {
+      studyTabSwitchNotice.hidden = true;
+      return;
+    }
+    if (studyTabSwitchNoticeText) {
+      studyTabSwitchNoticeText.textContent = `Paused on tab switch — time saved to ${studyPausedByTabSwitch}`;
+    }
+    studyTabSwitchNotice.hidden = false;
+  }
+
+  function getActiveStudySubject() {
+    return studyData.subjects.find((s) => s.id === studyActiveSubjectId) || null;
+  }
+
+  function emitStudyTimerEvent(eventName, overrides = {}) {
+    const roomId = window.__jammingRoomHub?.getActiveRoomCode?.() || activeRoomCode || "";
+    if (!roomId || !currentUser?.userId) return;
+    const subj = getActiveStudySubject();
+    const isStudyingNow = overrides.isStudying !== undefined ? Boolean(overrides.isStudying) : studyIsStudying;
+    socket.emit(eventName, {
+      roomId,
+      userId: currentUser.userId,
+      subject: overrides.subject !== undefined ? overrides.subject : subj?.name || "",
+      isStudying: isStudyingNow,
+      totalDailySeconds: getTotalDailyStudySeconds(),
+      sessionStartedAt: isStudyingNow ? studySessionStartedAt || Date.now() : null,
+    });
+  }
+
+  function startStudyTickLoop() {
+    stopStudyTickLoop();
+    updateStudyLiveTimers();
+    studyTickInterval = setInterval(updateStudyLiveTimers, 1000);
+  }
+
+  function stopStudyTickLoop() {
+    clearInterval(studyTickInterval);
+    studyTickInterval = null;
+  }
+
+  function switchStudyTab(tabName) {
+    const order = ["timer", "books", "insights", "planner"];
+    const idx = Math.max(0, order.indexOf(tabName));
+    studyActiveTab = order[idx];
+    studyTabsTrack?.style.setProperty("--study-tab-idx", String(idx));
+    studyTabBtns.forEach((btn) => {
+      const active = btn.dataset.studyTab === studyActiveTab;
+      btn.classList.toggle("is-active", active);
+      btn.setAttribute("aria-selected", String(active));
+    });
+    Object.entries(studyTabPanels).forEach(([key, panel]) => {
+      if (!panel) return;
+      const active = key === studyActiveTab;
+      panel.hidden = !active;
+      panel.classList.toggle("is-active", active);
+    });
+    if (studyActiveTab === "insights") renderStudyInsights();
+    if (studyActiveTab === "books") renderStudyBooks();
+    if (studyActiveTab === "planner") renderStudyPlanner();
+  }
+
+  function renderStudySubjects() {
+    if (!studySubjectsList) return;
+    studySubjectsList.innerHTML = studyData.subjects
+      .map((subj) => {
+        const isCurrent = subj.id === studyActiveSubjectId;
+        const extra = isCurrent ? getCurrentUnflushedSec() : 0;
+        const timeStr = formatStudyHms(subj.seconds + extra);
+        const menuOpen = studyOpenRowMenuId === subj.id;
+        const editing = studyEditingSubjectId === subj.id;
+        if (editing) {
+          return `
+            <li class="study-subject-row" data-study-subject-id="${escapeHtml(subj.id)}">
+              <input type="text" class="study-input" data-study-rename-input maxlength="48" value="${escapeHtml(subj.name)}" />
+              <button type="button" class="study-pill-btn is-accent" data-study-subj-action="save-rename">Save</button>
+              <button type="button" class="study-pill-btn is-subtle" data-study-subj-action="cancel-rename">&times;</button>
+            </li>
+          `;
+        }
+        return `
+          <li class="study-subject-row${isCurrent ? " is-active" : ""}${menuOpen ? " is-menu-open menu-open" : ""}" data-study-subject-id="${escapeHtml(subj.id)}">
+            <button type="button" class="study-play-btn" data-study-subj-action="start" title="Start ${escapeHtml(subj.name)}" aria-label="Start studying ${escapeHtml(subj.name)}">
+              <svg viewBox="0 0 24 24" width="14" height="14" fill="currentColor" aria-hidden="true"><polygon points="8,5.5 19,12 8,18.5"></polygon></svg>
+            </button>
+            <span class="study-subject-name" title="${escapeHtml(subj.name)}">${escapeHtml(subj.name)}</span>
+            <span class="study-subject-time" data-study-subj-timer="${escapeHtml(subj.id)}">${timeStr}</span>
+            <div class="study-subject-menu-wrap">
+              <button type="button" class="study-dots-btn" data-study-subj-action="menu" aria-label="More options for ${escapeHtml(subj.name)}" aria-expanded="${menuOpen}">
+                <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true">
+                  <circle cx="12" cy="5.5" r="1.8"></circle>
+                  <circle cx="12" cy="12" r="1.8"></circle>
+                  <circle cx="12" cy="18.5" r="1.8"></circle>
+                </svg>
+              </button>
+            </div>
+          </li>
+        `;
+      })
+      .join("");
+  }
+
+  function renderStudyBooks() {
+    if (!studyBooksList || !studyBooksEmpty) return;
+    studyBooksEmpty.hidden = studyData.books.length > 0;
+    const extLinkSvg =
+      '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>';
+    studyBooksList.innerHTML = studyData.books
+      .map((book) => {
+        const total = Math.max(1, Number(book.total) || 1);
+        const done = Math.max(0, Math.min(total, Number(book.done) || 0));
+        const pct = Math.round((done / total) * 100);
+        const unit = book.unit === "pg" ? "pg" : book.unit === "vid" ? "vid" : "ch";
+        const safeUrl = typeof book.url === "string" && /^https?:\/\//i.test(book.url) ? book.url : "";
+        const titleHtml = safeUrl
+          ? `<a class="study-book-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(safeUrl)}"><span class="study-book-link-text">${escapeHtml(book.title)}</span>${extLinkSvg}</a>`
+          : `<span class="study-book-title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</span>`;
+        return `
+          <li class="study-book-item" data-study-book-id="${escapeHtml(book.id)}">
+            <div class="study-book-top">
+              ${titleHtml}
+              <span class="study-book-meta">${done}/${total} ${unit} (${pct}%)</span>
+            </div>
+            <div class="study-progress-track" aria-hidden="true">
+              <div class="study-progress-fill" style="width:${pct}%"></div>
+            </div>
+            <div class="study-book-actions">
+              <button type="button" class="study-mini-btn" data-study-book-action="dec" aria-label="Decrease progress">−1</button>
+              <button type="button" class="study-mini-btn" data-study-book-action="inc" aria-label="Increase progress">+1</button>
+              <button type="button" class="study-mini-btn is-danger" data-study-book-action="del" aria-label="Remove book">Remove</button>
+            </div>
+          </li>
+        `;
+      })
+      .join("");
+  }
+
+  function renderStudyInsights() {
+    const total = getTotalDailyStudySeconds();
+    if (studyInsightTotal) studyInsightTotal.textContent = formatStudyHms(total);
+    const enriched = studyData.subjects
+      .map((s) => ({
+        name: s.name,
+        sec: Math.max(0, Math.floor(s.seconds)) + (s.id === studyActiveSubjectId ? getCurrentUnflushedSec() : 0),
+      }))
+      .sort((a, b) => b.sec - a.sec);
+    if (studyInsightTop) {
+      studyInsightTop.textContent = enriched[0]?.sec > 0 ? enriched[0].name : "—";
+    }
+    if (studyBreakdownList) {
+      studyBreakdownList.innerHTML = enriched
+        .map((row) => {
+          const pct = total > 0 ? Math.round((row.sec / total) * 100) : 0;
+          return `
+            <div class="study-breakdown-row">
+              <div class="study-breakdown-head">
+                <span class="study-breakdown-name">${escapeHtml(row.name)}</span>
+                <span class="study-breakdown-meta">${formatStudyHms(row.sec)} · ${pct}%</span>
+              </div>
+              <div class="study-progress-track">
+                <div class="study-progress-fill" style="width:${pct}%"></div>
+              </div>
+            </div>
+          `;
+        })
+        .join("");
+    }
+  }
+
+  function renderStudyPlanner() {
+    if (!studyPlannerList || !studyPlannerEmpty) return;
+    studyPlannerEmpty.hidden = studyData.planner.length > 0;
+    const checkSvg = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
+    studyPlannerList.innerHTML = studyData.planner
+      .map((item) => {
+        if (studyEditingPlanId === item.id) {
+          return `
+            <li class="study-planner-item" data-study-plan-id="${escapeHtml(item.id)}">
+              <div class="study-inline-form">
+                <input type="time" class="study-input study-time-input" data-study-plan-edit-time value="${escapeHtml(item.time || "09:00")}" aria-label="Edit time" />
+                <input type="text" class="study-input" data-study-plan-edit-title maxlength="80" value="${escapeHtml(item.title)}" aria-label="Edit block title" />
+              </div>
+              <div class="study-form-row">
+                <input type="text" class="study-input" data-study-plan-edit-dur maxlength="20" value="${escapeHtml(item.duration || "")}" placeholder="Duration" aria-label="Edit duration" />
+                <button type="button" class="study-pill-btn is-accent" data-study-plan-action="save-edit">Save</button>
+                <button type="button" class="study-pill-btn is-subtle" data-study-plan-action="cancel-edit">&times;</button>
+              </div>
+            </li>
+          `;
+        }
+        return `
+        <li class="study-planner-item${item.done ? " is-done" : ""}" data-study-plan-id="${escapeHtml(item.id)}">
+          <div class="study-planner-top">
+            <button type="button" class="study-planner-check" data-study-plan-action="toggle" aria-label="Toggle block complete">${item.done ? checkSvg : ""}</button>
+            <span class="study-planner-time">${escapeHtml(item.time || "09:00")}</span>
+            <span class="study-planner-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
+            ${item.duration ? `<span class="study-planner-dur">${escapeHtml(item.duration)}</span>` : ""}
+            <button type="button" class="study-mini-btn" data-study-plan-action="edit" aria-label="Edit block">&#9998;</button>
+            <button type="button" class="study-mini-btn is-danger" data-study-plan-action="del" aria-label="Delete block">&times;</button>
+          </div>
+        </li>`;
+      })
+      .join("");
+  }
+
+  function getMemberLiveSeconds(uid) {
+    if (currentUser?.userId && uid === currentUser.userId) {
+      return getTotalDailyStudySeconds();
+    }
+    const remote = studyRemoteStates.get(uid);
+    if (!remote) return 0;
+    const base = Math.max(0, Math.floor(Number(remote.totalDailySeconds) || 0));
+    if (remote.isStudying && remote.sessionStartedAt) {
+      return base + Math.max(0, Math.floor((Date.now() - Number(remote.sessionStartedAt)) / 1000));
+    }
+    return base;
+  }
+
+  function renderStudyGroupGrid() {
+    if (!studyGroupGrid) return;
+    if (studyGroupRoomName) {
+      studyGroupRoomName.textContent = String(currentRoomState?.roomName || "Study Room").trim() || "Study Room";
+    }
+    const participants = Array.isArray(currentRoomState?.participants)
+      ? currentRoomState.participants
+      : currentUser
+      ? [currentUser]
+      : [];
+
+    let studyingCount = 0;
+    const lampSvg = '<svg viewBox="0 0 24 24" width="11" height="11" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"></path><path d="M10 22h4"></path><path d="M12 2a7 7 0 0 0-4 12.7c.7.6 1 1.3 1 2.3h6c0-1 .3-1.7 1-2.3A7 7 0 0 0 12 2z"></path></svg>';
+    const idleSvg = '<svg viewBox="0 0 24 24" width="10" height="10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z"></path></svg>';
+
+    const visibleParticipants = [];
+    participants.forEach((member) => {
+      const uid = String(member?.userId || "");
+      const isSelf = Boolean(currentUser?.userId && uid === currentUser.userId);
+      const state = isSelf
+        ? {
+            isStudying: studyIsStudying,
+            subject: getActiveStudySubject()?.name || "",
+          }
+        : studyRemoteStates.get(uid) || { isStudying: false, subject: "" };
+      if (state.isStudying) studyingCount += 1;
+      if (!studyHideOthers || isSelf) {
+        visibleParticipants.push({ member, uid, isSelf, state });
+      }
+    });
+
+    studyGroupGrid.innerHTML = visibleParticipants
+      .map(({ member, uid, isSelf, state }) => {
+        const avatarSrc = resolveAssetSrc(member?.profilePic, "img/dev.jpg");
+        const timerStr = formatStudyHms(getMemberLiveSeconds(uid));
+        return `
+          <div class="study-desk-tile${state.isStudying ? " is-studying" : ""}${isSelf ? " is-self" : ""}" role="listitem" data-study-member="${escapeHtml(uid)}">
+            <div class="study-desk-avatar-wrap">
+              <img class="study-desk-avatar" src="${escapeHtml(avatarSrc)}" alt="" />
+              <span class="study-lamp-badge" aria-hidden="true">${state.isStudying ? lampSvg : idleSvg}</span>
+            </div>
+            <span class="study-desk-name">${escapeHtml(member?.fullName || "Jammer")}</span>
+            <span class="study-desk-timer" data-study-member-timer="${escapeHtml(uid)}">${timerStr}</span>
+            ${state.isStudying && state.subject ? `<span class="study-desk-subject">${escapeHtml(state.subject)}</span>` : ""}
+          </div>
+        `;
+      })
+      .join("");
+
+    if (studyGroupCount) {
+      studyGroupCount.textContent = `${studyingCount} ${studyingCount === 1 ? "member" : "members"} Studying`;
+    }
+  }
+
+  function renderStudyTimeline() {
+    if (!studyTimelineList) return;
+    const rows = [];
+    const sessions = Array.isArray(studyData.sessions) ? studyData.sessions : [];
+    sessions.slice(0, 10).forEach((s) => {
+      rows.push(`
+        <div class="study-timeline-row">
+          <span class="study-timeline-name">${escapeHtml(s.subject || "Study")}</span>
+          <span class="study-timeline-meta">${escapeHtml(s.startLabel || "")} · ${formatStudyHms(s.seconds)}</span>
+        </div>
+      `);
+    });
+    if (rows.length === 0) {
+      studyData.subjects
+        .filter((s) => (Number(s.seconds) || 0) > 0 || s.id === studyActiveSubjectId)
+        .forEach((s) => {
+          const extra = s.id === studyActiveSubjectId ? getCurrentUnflushedSec() : 0;
+          rows.push(`
+            <div class="study-timeline-row">
+              <span class="study-timeline-name">${escapeHtml(s.name)}</span>
+              <span class="study-timeline-meta">${formatStudyHms(s.seconds + extra)}</span>
+            </div>
+          `);
+        });
+    }
+    studyTimelineList.innerHTML =
+      rows.length > 0
+        ? rows.join("")
+        : '<p class="study-empty-text">Start and stop a focus session to build today\'s timeline.</p>';
+  }
+
+  function updateStudyLiveTimers() {
+    const dailyTotal = getTotalDailyStudySeconds();
+    if (studyDailyTotalEl) studyDailyTotalEl.textContent = formatStudyHms(dailyTotal);
+    if (studyFocusSelfDaily) studyFocusSelfDaily.textContent = formatStudyHms(dailyTotal);
+
+    if (studyFocusView && !studyFocusView.hidden) {
+      const subj = getActiveStudySubject();
+      const sessionSec = getCurrentSessionElapsedSec();
+      const unflushedSec = getCurrentUnflushedSec();
+      const targetSec = studyPomodoroMinutes * 60;
+      if (studyClockMode === "timer" && studyIsStudying && sessionSec >= targetSec) {
+        toggleStudyFocusPause();
+        showGlobalToast?.("Focus timer finished!", 3200);
+      }
+      const displaySec =
+        studyPrimaryTimer === "daily"
+          ? dailyTotal
+          : studyClockMode === "timer"
+          ? Math.max(0, targetSec - sessionSec)
+          : sessionSec;
+      if (studyFocusLabel) {
+        studyFocusLabel.textContent =
+          studyPrimaryTimer === "daily"
+            ? "Total daily study time"
+            : studyClockMode === "timer"
+            ? "Focus countdown timer"
+            : "Current focus time";
+      }
+      if (studyFocusSessionTime) {
+        studyFocusSessionTime.textContent = formatStudyHms(displaySec, studyPrimaryTimer !== "daily");
+      }
+      if (studyFocusSubjectTime && subj) {
+        studyFocusSubjectTime.textContent = formatStudyHms(subj.seconds + unflushedSec);
+      }
+      studyGroupGrid?.querySelectorAll("[data-study-member-timer]").forEach((el) => {
+        el.textContent = formatStudyHms(getMemberLiveSeconds(el.dataset.studyMemberTimer || ""));
+      });
+      if (studyTimelineVisible) renderStudyTimeline();
+    } else if (studyActiveTab === "timer" && studyActiveSubjectId) {
+      const subj = getActiveStudySubject();
+      const rowTimer = studySubjectsList?.querySelector(`[data-study-subj-timer="${studyActiveSubjectId}"]`);
+      if (rowTimer && subj) {
+        rowTimer.textContent = formatStudyHms(subj.seconds + getCurrentUnflushedSec());
+      }
+    } else if (studyActiveTab === "insights") {
+      if (studyInsightTotal) studyInsightTotal.textContent = formatStudyHms(dailyTotal);
+    }
+  }
+
+  function showStudyFocusView(subjectId) {
+    const subj = studyData.subjects.find((s) => s.id === subjectId);
+    if (!subj) return;
+    if (studyActiveSubjectId && studyActiveSubjectId !== subjectId) {
+      commitActiveStudySessionToSubject();
+    }
+    studyActiveSubjectId = subj.id;
+    studySessionAccumulatedSec = 0;
+    studySessionSavedInActiveRun = 0;
+    studySessionStartedAt = Date.now();
+    studySessionWallStartedAt = studySessionStartedAt;
+    studyIsStudying = true;
+    setStudyTabSwitchNotice("");
+    closeStudyRowMenuPortal();
+    setStudyFeaturesOpen(false);
+    applyStudyThemeAndBadges();
+
+    if (studyFocusSubjectName) studyFocusSubjectName.textContent = subj.name;
+    if (studyFocusSelfAvatar) studyFocusSelfAvatar.src = resolveAssetSrc(currentUser?.profilePic, "img/dev.jpg");
+    studySelfAvatarWrap?.classList.add("is-studying");
+    studyFocusPauseBtn?.classList.remove("is-paused");
+    studyFocusPauseBtn?.setAttribute("aria-label", "Pause focus timer");
+    studyFocusPauseBtn?.setAttribute("title", "Pause");
+
+    if (studyHubView) studyHubView.hidden = true;
+    if (studyFocusView) studyFocusView.hidden = false;
+
+    emitStudyTimerEvent("study-timer-start", { isStudying: true, subject: subj.name });
+    const roomId = window.__jammingRoomHub?.getActiveRoomCode?.() || activeRoomCode || "";
+    if (roomId) socket.emit("study-timer-request-sync", { roomId });
+    renderStudyGroupGrid();
+    startStudyTickLoop();
+  }
+
+  function commitActiveStudySessionToSubject() {
+    const subj = getActiveStudySubject();
+    flushActiveStudyDeltaToSubject();
+    const totalRunSec = studySessionSavedInActiveRun;
+    if (subj && totalRunSec > 0) {
+      if (!Array.isArray(studyData.sessions)) studyData.sessions = [];
+      const started = new Date(studySessionWallStartedAt || Date.now() - totalRunSec * 1000);
+      const startLabel = started.toLocaleTimeString(undefined, { hour: "2-digit", minute: "2-digit" });
+      studyData.sessions.unshift({
+        id: `ses_${Date.now().toString(36)}`,
+        subject: subj.name,
+        seconds: totalRunSec,
+        startLabel,
+      });
+      if (studyData.sessions.length > 30) studyData.sessions.length = 30;
+      saveStudyData();
+    }
+    studySessionSavedInActiveRun = 0;
+    studySessionAccumulatedSec = 0;
+    studySessionStartedAt = null;
+    studySessionWallStartedAt = null;
+    studyIsStudying = false;
+  }
+
+  function stopStudyFocusSession() {
+    const subjName = getActiveStudySubject()?.name || "";
+    const wasActive = Boolean(studyActiveSubjectId || studyIsStudying || studySessionSavedInActiveRun > 0 || studySessionAccumulatedSec > 0);
+    stopStudyTickLoop();
+    commitActiveStudySessionToSubject();
+    studyActiveSubjectId = null;
+    setStudyTabSwitchNotice("");
+    studySelfAvatarWrap?.classList.remove("is-studying");
+    if (wasActive) {
+      emitStudyTimerEvent("study-timer-stop", { isStudying: false, subject: subjName });
+    }
+    if (studyFocusView) studyFocusView.hidden = true;
+    if (studyHubView) studyHubView.hidden = false;
+    renderStudySubjects();
+    renderStudyInsights();
+    renderStudyGroupGrid();
+    updateStudyLiveTimers();
+  }
+
+  function pauseStudyForTabSwitch() {
+    if (!studyIsStudying || !studyActiveSubjectId) return false;
+    const subjName = getActiveStudySubject()?.name || "Subject";
+    flushActiveStudyDeltaToSubject();
+    studyIsStudying = false;
+    stopStudyTickLoop();
+    studyFocusPauseBtn?.classList.add("is-paused");
+    studyFocusPauseBtn?.setAttribute("aria-label", "Resume focus timer");
+    studyFocusPauseBtn?.setAttribute("title", "Resume");
+    studySelfAvatarWrap?.classList.remove("is-studying");
+    setStudyTabSwitchNotice(subjName);
+    emitStudyTimerEvent("study-timer-pause", { isStudying: false, subject: subjName });
+    renderStudySubjects();
+    renderStudyInsights();
+    renderStudyGroupGrid();
+    updateStudyLiveTimers();
+    return true;
+  }
+
+  function toggleStudyFocusPause() {
+    if (!studyActiveSubjectId) return;
+    if (studyIsStudying) {
+      flushActiveStudyDeltaToSubject();
+      studyIsStudying = false;
+      stopStudyTickLoop();
+      studyFocusPauseBtn?.classList.add("is-paused");
+      studyFocusPauseBtn?.setAttribute("aria-label", "Resume focus timer");
+      studyFocusPauseBtn?.setAttribute("title", "Resume");
+      studySelfAvatarWrap?.classList.remove("is-studying");
+      emitStudyTimerEvent("study-timer-pause", { isStudying: false });
+      renderStudySubjects();
+      renderStudyInsights();
+    } else {
+      studySessionStartedAt = Date.now();
+      studyIsStudying = true;
+      setStudyTabSwitchNotice("");
+      studyFocusPauseBtn?.classList.remove("is-paused");
+      studyFocusPauseBtn?.setAttribute("aria-label", "Pause focus timer");
+      studyFocusPauseBtn?.setAttribute("title", "Pause");
+      studySelfAvatarWrap?.classList.add("is-studying");
+      emitStudyTimerEvent("study-timer-start", { isStudying: true });
+      startStudyTickLoop();
+    }
+    renderStudyGroupGrid();
+    updateStudyLiveTimers();
+  }
+
+  if (!studyVisibilityListenersBound) {
+    studyVisibilityListenersBound = true;
+    document.addEventListener("visibilitychange", () => {
+      if (document.visibilityState === "hidden") {
+        pauseStudyForTabSwitch();
+      } else if (document.visibilityState === "visible" && studyPausedByTabSwitch) {
+        setStudyTabSwitchNotice(studyPausedByTabSwitch);
+      }
+    });
+    window.addEventListener("pagehide", () => {
+      pauseStudyForTabSwitch();
+    });
+  }
+  studyTabSwitchNoticeDismiss?.addEventListener("click", () => setStudyTabSwitchNotice(""));
+
+  // Event Listeners
+  window.addEventListener("jamming:hub-study-toggle", (e) => {
+    const { open, roomCode } = e.detail || {};
+    if (open) {
+      if (studyDateLabel) studyDateLabel.textContent = formatStudyDateLabel();
+      if (studyLoadedKey !== getStudyStorageKey()) loadStudyData();
+      renderStudySubjects();
+      renderStudyBooks();
+      renderStudyInsights();
+      renderStudyPlanner();
+      updateStudyLiveTimers();
+      if (roomCode) socket.emit("study-timer-request-sync", { roomId: roomCode });
+      if (studyIsStudying) startStudyTickLoop();
+      if (studyFocusView && !studyFocusView.hidden) renderStudyGroupGrid();
+    } else {
+      closeStudyRowMenuPortal();
+      setStudyFeaturesOpen(false);
+      if (studyActiveSubjectId || studyIsStudying || studySessionSavedInActiveRun > 0 || studySessionAccumulatedSec > 0) {
+        stopStudyFocusSession();
+      } else {
+        stopStudyTickLoop();
+      }
+    }
+  });
+
+  studyCloseBtn?.addEventListener("click", () => {
+    closeStudyRowMenuPortal();
+    window.__jammingRoomHub?.setStudyOpen?.(false);
+  });
+  studyFocusCloseBtn?.addEventListener("click", () => {
+    setStudyFeaturesOpen(false);
+    window.__jammingRoomHub?.setStudyOpen?.(false);
+  });
+
+  studyTabBtns.forEach((btn) => {
+    btn.addEventListener("click", () => {
+      closeStudyRowMenuPortal();
+      switchStudyTab(btn.dataset.studyTab || "timer");
+    });
+  });
+
+  studyPanelsScroll?.addEventListener("scroll", () => {
+    if (studyOpenRowMenuId) closeStudyRowMenuPortal();
+  }, { passive: true });
+
+  // Tab 1: Subject Row Actions + Portal Menu
+  function runStudySubjectAction(id, action, rowEl = null) {
+    if (!id) return;
+    const idx = studyData.subjects.findIndex((s) => s.id === id);
+    if (idx === -1) return;
+
+    if (action === "start") {
+      showStudyFocusView(id);
+    } else if (action === "rename") {
+      closeStudyRowMenuPortal();
+      studyEditingSubjectId = id;
+      renderStudySubjects();
+      const inp = studySubjectsList?.querySelector("[data-study-rename-input]");
+      inp?.focus();
+      inp?.select?.();
+    } else if (action === "cancel-rename") {
+      studyEditingSubjectId = null;
+      renderStudySubjects();
+    } else if (action === "save-rename") {
+      const inp = rowEl?.querySelector("[data-study-rename-input]");
+      const nextName = String(inp?.value || "").trim().slice(0, 48);
+      if (nextName) {
+        studyData.subjects[idx].name = nextName;
+        saveStudyData();
+      }
+      studyEditingSubjectId = null;
+      renderStudySubjects();
+      renderStudyInsights();
+    } else if (action === "reset") {
+      closeStudyRowMenuPortal();
+      studyData.subjects[idx].seconds = 0;
+      if (studyActiveSubjectId === id) {
+        studySessionAccumulatedSec = 0;
+        studySessionSavedInActiveRun = 0;
+        if (studyIsStudying) studySessionStartedAt = Date.now();
+      }
+      saveStudyData();
+      renderStudySubjects();
+      renderStudyInsights();
+      updateStudyLiveTimers();
+    } else if (action === "delete") {
+      closeStudyRowMenuPortal();
+      if (studyActiveSubjectId === id) stopStudyFocusSession();
+      studyData.subjects.splice(idx, 1);
+      saveStudyData();
+      renderStudySubjects();
+      renderStudyInsights();
+      updateStudyLiveTimers();
+    }
+  }
+
+  studySubjectsList?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-study-subj-action]");
+    if (!btn) return;
+    const row = btn.closest("[data-study-subject-id]");
+    const id = row?.dataset?.studySubjectId || "";
+    const action = btn.dataset.studySubjAction;
+    if (action === "menu") {
+      e.stopPropagation();
+      openStudyRowMenuPortal(id, btn);
+      return;
+    }
+    runStudySubjectAction(id, action, row);
+  });
+
+  studyRowMenuPortal?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-study-portal-action]");
+    if (!btn || !studyOpenRowMenuId) return;
+    e.stopPropagation();
+    runStudySubjectAction(studyOpenRowMenuId, btn.dataset.studyPortalAction);
+  });
+
+  studySubjectsList?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && e.target.matches("[data-study-rename-input]")) {
+      e.preventDefault();
+      e.target.closest("[data-study-subject-id]")?.querySelector('[data-study-subj-action="save-rename"]')?.click();
+    } else if (e.key === "Escape" && e.target.matches("[data-study-rename-input]")) {
+      studyEditingSubjectId = null;
+      renderStudySubjects();
+    }
+  });
+
+  document.addEventListener("click", (e) => {
+    if (
+      studyOpenRowMenuId &&
+      !e.target.closest(".study-subject-menu-wrap") &&
+      !e.target.closest("#study-row-menu-portal")
+    ) {
+      closeStudyRowMenuPortal();
+    }
+    if (
+      studyFeaturesOpen &&
+      !e.target.closest("#study-features-popover") &&
+      !e.target.closest("#study-focus-grid-toggle-btn")
+    ) {
+      setStudyFeaturesOpen(false);
+    }
+  });
+
+  document.addEventListener("keydown", (e) => {
+    if (e.key !== "Escape") return;
+    if (studyOpenRowMenuId) {
+      closeStudyRowMenuPortal();
+    } else if (studyFeaturesOpen) {
+      setStudyFeaturesOpen(false);
+    }
+  });
+
+  // + Subject / + To-do Inline Forms
+  studyOpenAddSubjectBtn?.addEventListener("click", () => {
+    if (studyAddTodoForm) studyAddTodoForm.hidden = true;
+    if (studyAddSubjectForm) studyAddSubjectForm.hidden = false;
+    studyAddSubjectInput?.focus();
+  });
+  studyAddSubjectCancel?.addEventListener("click", () => {
+    if (studyAddSubjectForm) studyAddSubjectForm.hidden = true;
+    if (studyAddSubjectInput) studyAddSubjectInput.value = "";
+  });
+  studyAddSubjectForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const name = String(studyAddSubjectInput?.value || "").trim().slice(0, 48);
+    if (!name) return;
+    studyData.subjects.push({
+      id: `sub_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 5)}`,
+      name,
+      seconds: 0,
+    });
+    saveStudyData();
+    if (studyAddSubjectInput) studyAddSubjectInput.value = "";
+    studyAddSubjectForm.hidden = true;
+    renderStudySubjects();
+    renderStudyInsights();
+  });
+
+  studyOpenAddTodoBtn?.addEventListener("click", () => {
+    if (studyAddSubjectForm) studyAddSubjectForm.hidden = true;
+    if (studyAddTodoForm) studyAddTodoForm.hidden = false;
+    studyAddTodoInput?.focus();
+  });
+  studyAddTodoCancel?.addEventListener("click", () => {
+    if (studyAddTodoForm) studyAddTodoForm.hidden = true;
+    if (studyAddTodoInput) studyAddTodoInput.value = "";
+  });
+  studyAddTodoForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const text = String(studyAddTodoInput?.value || "").trim().slice(0, 120);
+    if (!text) return;
+    window.__jammingRoomHub?.addTask?.(text, { priority: "medium", tag: "Study" });
+    if (studyAddTodoInput) studyAddTodoInput.value = "";
+    studyAddTodoForm.hidden = true;
+    showGlobalToast("Added to Today's Tasks.", 2200);
+  });
+
+  // Tab 2: Books (supports pasted URLs + Chapters/Pages/Videos)
+  studyBookAddForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const parsed = parseStudyBookInput(studyBookTitleInput?.value || "");
+    if (!parsed) return;
+    const rawTotal = String(studyBookTotalInput?.value || "").trim();
+    const total = rawTotal ? Math.max(1, Math.min(5000, Number(rawTotal) || 10)) : 10;
+    const rawUnit = studyBookUnitSelect?.value;
+    const unit = rawUnit === "pg" ? "pg" : rawUnit === "vid" ? "vid" : "ch";
+    studyData.books.unshift({
+      id: `bk_${Date.now().toString(36)}`,
+      title: parsed.title,
+      url: parsed.url,
+      total,
+      done: 0,
+      unit,
+    });
+    saveStudyData();
+    if (studyBookTitleInput) studyBookTitleInput.value = "";
+    if (studyBookTotalInput) studyBookTotalInput.value = "";
+    renderStudyBooks();
+  });
+  studyBooksList?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-study-book-action]");
+    if (!btn) return;
+    const id = btn.closest("[data-study-book-id]")?.dataset?.studyBookId || "";
+    const idx = studyData.books.findIndex((b) => b.id === id);
+    if (idx === -1) return;
+    const action = btn.dataset.studyBookAction;
+    if (action === "inc") {
+      studyData.books[idx].done = Math.min(studyData.books[idx].total, (Number(studyData.books[idx].done) || 0) + 1);
+    } else if (action === "dec") {
+      studyData.books[idx].done = Math.max(0, (Number(studyData.books[idx].done) || 0) - 1);
+    } else if (action === "del") {
+      studyData.books.splice(idx, 1);
+    }
+    saveStudyData();
+    renderStudyBooks();
+  });
+
+  // Tab 4: Planner
+  studyPlannerAddForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const title = String(studyPlannerTitleInput?.value || "").trim().slice(0, 80);
+    if (!title) return;
+    studyData.planner.push({
+      id: `pln_${Date.now().toString(36)}`,
+      time: String(studyPlannerTimeInput?.value || "09:00").slice(0, 8),
+      title,
+      duration: String(studyPlannerDurationInput?.value || "").trim().slice(0, 20),
+      done: false,
+    });
+    saveStudyData();
+    if (studyPlannerTitleInput) studyPlannerTitleInput.value = "";
+    if (studyPlannerDurationInput) studyPlannerDurationInput.value = "";
+    renderStudyPlanner();
+  });
+  studyPlannerList?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-study-plan-action]");
+    if (!btn) return;
+    const row = btn.closest("[data-study-plan-id]");
+    const id = row?.dataset?.studyPlanId || "";
+    const idx = studyData.planner.findIndex((p) => p.id === id);
+    if (idx === -1) return;
+    const action = btn.dataset.studyPlanAction;
+    if (action === "toggle") {
+      studyData.planner[idx].done = !studyData.planner[idx].done;
+    } else if (action === "edit") {
+      studyEditingPlanId = id;
+      renderStudyPlanner();
+      studyPlannerList.querySelector("[data-study-plan-edit-title]")?.focus();
+      return;
+    } else if (action === "cancel-edit") {
+      studyEditingPlanId = null;
+      renderStudyPlanner();
+      return;
+    } else if (action === "save-edit") {
+      const nextTitle = String(row.querySelector("[data-study-plan-edit-title]")?.value || "").trim().slice(0, 80);
+      const nextTime = String(row.querySelector("[data-study-plan-edit-time]")?.value || "09:00").slice(0, 8);
+      const nextDur = String(row.querySelector("[data-study-plan-edit-dur]")?.value || "").trim().slice(0, 20);
+      if (nextTitle) studyData.planner[idx].title = nextTitle;
+      studyData.planner[idx].time = nextTime;
+      studyData.planner[idx].duration = nextDur;
+      studyEditingPlanId = null;
+    } else if (action === "del") {
+      if (studyEditingPlanId === id) studyEditingPlanId = null;
+      studyData.planner.splice(idx, 1);
+    }
+    saveStudyData();
+    renderStudyPlanner();
+  });
+
+  socket.on("room-updated", () => {
+    if (studyFocusView && !studyFocusView.hidden) {
+      renderStudyGroupGrid();
+    }
+  });
+
+  // Wake Lock helper
+  async function toggleStudyWakeLock() {
+    if (!navigator?.wakeLock?.request) {
+      showGlobalToast?.("Keep screen on isn't supported in this browser.", 2600);
+      return;
+    }
+    if (studyWakeLockWanted) {
+      studyWakeLockWanted = false;
+      try { await studyWakeLockSentinel?.release?.(); } catch (_) {}
+      studyWakeLockSentinel = null;
+      applyStudyThemeAndBadges();
+      return;
+    }
+    try {
+      const sentinel = await navigator.wakeLock.request("screen");
+      studyWakeLockSentinel = sentinel;
+      studyWakeLockWanted = true;
+      sentinel.addEventListener?.("release", () => {
+        if (studyWakeLockSentinel === sentinel) studyWakeLockSentinel = null;
+        if (!document.hidden && !studyWakeLockWanted) applyStudyThemeAndBadges();
+      });
+      applyStudyThemeAndBadges();
+    } catch (_) {
+      studyWakeLockWanted = false;
+      applyStudyThemeAndBadges();
+    }
+  }
+  document.addEventListener("visibilitychange", async () => {
+    if (!document.hidden && studyWakeLockWanted && !studyWakeLockSentinel && navigator?.wakeLock?.request) {
+      try {
+        studyWakeLockSentinel = await navigator.wakeLock.request("screen");
+      } catch (_) {}
+    }
+  });
+
+  // Safe arithmetic parser for mini-calculator (no eval / Function)
+  function evaluateSafeCalcExpr(rawExpr) {
+    const tokens = String(rawExpr || "")
+      .replace(/×/g, "*")
+      .replace(/÷/g, "/")
+      .replace(/−/g, "-")
+      .replace(/\s+/g, "")
+      .match(/\d*\.?\d+|[+\-*/]/g);
+    if (!tokens || tokens.length === 0) return "0";
+    // Collapse leading unary minus
+    const norm = [];
+    for (let i = 0; i < tokens.length; i++) {
+      const tok = tokens[i];
+      if (tok === "-" && (norm.length === 0 || ["+", "-", "*", "/"].includes(norm[norm.length - 1]))) {
+        const next = tokens[i + 1];
+        if (next !== undefined && /^\d*\.?\d+$/.test(next)) {
+          norm.push(String(-parseFloat(next)));
+          i++;
+          continue;
+        }
+      }
+      norm.push(tok);
+    }
+    if (["+", "-", "*", "/"].includes(norm[norm.length - 1])) norm.pop();
+    if (norm.length === 0) return "0";
+    // First pass: * and /
+    const pass1 = [parseFloat(norm[0])];
+    if (!Number.isFinite(pass1[0])) return "Error";
+    for (let i = 1; i < norm.length; i += 2) {
+      const op = norm[i];
+      const rhs = parseFloat(norm[i + 1]);
+      if (!Number.isFinite(rhs)) break;
+      if (op === "*") pass1[pass1.length - 1] *= rhs;
+      else if (op === "/") {
+        if (rhs === 0) return "Error";
+        pass1[pass1.length - 1] /= rhs;
+      } else {
+        pass1.push(op, rhs);
+      }
+    }
+    // Second pass: + and -
+    let total = pass1[0];
+    for (let i = 1; i < pass1.length; i += 2) {
+      const op = pass1[i];
+      const rhs = pass1[i + 1];
+      if (op === "+") total += rhs;
+      else if (op === "-") total -= rhs;
+    }
+    if (!Number.isFinite(total)) return "Error";
+    return String(Math.round(total * 1e9) / 1e9);
+  }
+
+  function updateStudyCalcDisplay() {
+    if (studyCalcDisplay) studyCalcDisplay.textContent = studyCalcExpr || "0";
+  }
+
+  studyCalcKeys?.addEventListener("click", (e) => {
+    const key = e.target.closest("[data-calc-key]")?.dataset?.calcKey;
+    if (!key) return;
+    if (key === "C") {
+      studyCalcExpr = "0";
+      studyCalcJustEvaluated = false;
+    } else if (key === "back") {
+      studyCalcExpr = studyCalcExpr.length > 1 ? studyCalcExpr.slice(0, -1) : "0";
+      studyCalcJustEvaluated = false;
+    } else if (key === "=") {
+      studyCalcExpr = evaluateSafeCalcExpr(studyCalcExpr);
+      studyCalcJustEvaluated = true;
+    } else if (["+", "-", "×", "÷"].includes(key)) {
+      if (studyCalcExpr === "Error") studyCalcExpr = "0";
+      if (/[+\-×÷]$/.test(studyCalcExpr)) studyCalcExpr = studyCalcExpr.slice(0, -1) + key;
+      else studyCalcExpr += key;
+      studyCalcJustEvaluated = false;
+    } else {
+      if (studyCalcExpr === "0" || studyCalcExpr === "Error" || studyCalcJustEvaluated) {
+        studyCalcExpr = key === "." ? "0." : key;
+      } else {
+        const lastNum = studyCalcExpr.split(/[+\-×÷]/).pop() || "";
+        if (key === "." && lastNum.includes(".")) return;
+        studyCalcExpr += key;
+      }
+      studyCalcJustEvaluated = false;
+    }
+    updateStudyCalcDisplay();
+  });
+
+  studyCalcCloseBtn?.addEventListener("click", () => {
+    if (studyCalcWidget) studyCalcWidget.hidden = true;
+    applyStudyThemeAndBadges();
+  });
+
+  // Drag mini-calculator inside #study-card
+  (() => {
+    if (!studyCalcDragHandle || !studyCalcWidget || !studyCardEl) return;
+    let drag = null;
+    studyCalcDragHandle.addEventListener("pointerdown", (e) => {
+      if (e.target.closest("button")) return;
+      const cardRect = studyCardEl.getBoundingClientRect();
+      const calcRect = studyCalcWidget.getBoundingClientRect();
+      drag = {
+        id: e.pointerId,
+        dx: e.clientX - calcRect.left,
+        dy: e.clientY - calcRect.top,
+        cardLeft: cardRect.left,
+        cardTop: cardRect.top,
+        maxLeft: Math.max(4, cardRect.width - calcRect.width - 4),
+        maxTop: Math.max(4, cardRect.height - calcRect.height - 4),
+      };
+      studyCalcDragHandle.setPointerCapture?.(e.pointerId);
+    });
+    studyCalcDragHandle.addEventListener("pointermove", (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      const nextLeft = Math.max(4, Math.min(drag.maxLeft, e.clientX - drag.cardLeft - drag.dx));
+      const nextTop = Math.max(4, Math.min(drag.maxTop, e.clientY - drag.cardTop - drag.dy));
+      studyCalcWidget.style.right = "auto";
+      studyCalcWidget.style.left = `${Math.round(nextLeft)}px`;
+      studyCalcWidget.style.top = `${Math.round(nextTop)}px`;
+    });
+    const endDrag = (e) => {
+      if (!drag || e.pointerId !== drag.id) return;
+      studyCalcDragHandle.releasePointerCapture?.(e.pointerId);
+      drag = null;
+    };
+    studyCalcDragHandle.addEventListener("pointerup", endDrag);
+    studyCalcDragHandle.addEventListener("pointercancel", endDrag);
+  })();
+
+  // Pomodoro controls
+  studyPomodoroBar?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-pomo-min]");
+    if (!btn) return;
+    studyPomodoroMinutes = Math.max(1, Math.min(240, Number(btn.dataset.pomoMin) || 25));
+    saveStudyPrefs();
+    applyStudyThemeAndBadges();
+    updateStudyLiveTimers();
+  });
+  studyPomoCustomInput?.addEventListener("input", () => {
+    const val = Number(studyPomoCustomInput.value);
+    if (!Number.isFinite(val) || val < 1) return;
+    studyPomodoroMinutes = Math.min(240, Math.floor(val));
+    saveStudyPrefs();
+    applyStudyThemeAndBadges();
+    updateStudyLiveTimers();
+  });
+  studyTimelineCloseBtn?.addEventListener("click", () => {
+    studyTimelineVisible = false;
+    if (studyTimelinePanel) studyTimelinePanel.hidden = true;
+    applyStudyThemeAndBadges();
+  });
+
+  // Active Focus Controls & Features Popover
+  studyFocusPauseBtn?.addEventListener("click", toggleStudyFocusPause);
+  studyFocusStopBtn?.addEventListener("click", stopStudyFocusSession);
+  studyFocusBackBtn?.addEventListener("click", () => {
+    setStudyFeaturesOpen(false);
+    if (studyFocusView) studyFocusView.hidden = true;
+    if (studyHubView) studyHubView.hidden = false;
+    renderStudySubjects();
+    renderStudyInsights();
+    updateStudyLiveTimers();
+  });
+  studyFocusGridToggleBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    setStudyFeaturesOpen(!studyFeaturesOpen);
+  });
+
+  studyFeaturesPopover?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-study-feat]");
+    if (!btn || btn.disabled) return;
+    const feat = btn.dataset.studyFeat;
+    if (feat === "timeline") {
+      studyTimelineVisible = !studyTimelineVisible;
+      if (studyTimelinePanel) studyTimelinePanel.hidden = !studyTimelineVisible;
+      if (studyTimelineVisible) renderStudyTimeline();
+      setStudyFeaturesOpen(false);
+    } else if (feat === "timer") {
+      studyClockMode = "timer";
+      setStudyFeaturesOpen(false);
+    } else if (feat === "stopwatch") {
+      studyClockMode = "stopwatch";
+      setStudyFeaturesOpen(false);
+    } else if (feat === "calculator") {
+      if (studyCalcWidget) studyCalcWidget.hidden = !studyCalcWidget.hidden;
+      setStudyFeaturesOpen(false);
+    } else if (feat === "books") {
+      setStudyFeaturesOpen(false);
+      if (studyFocusView) studyFocusView.hidden = true;
+      if (studyHubView) studyHubView.hidden = false;
+      switchStudyTab("books");
+    } else if (feat === "timetable") {
+      setStudyFeaturesOpen(false);
+      if (studyFocusView) studyFocusView.hidden = true;
+      if (studyHubView) studyHubView.hidden = false;
+      switchStudyTab("planner");
+    } else if (feat === "music") {
+      setStudyFeaturesOpen(false);
+      window.__jammingRoomHub?.openDrawer?.("audio", false);
+    } else if (feat === "whitenoise") {
+      setStudyFeaturesOpen(false);
+      window.__jammingRoomHub?.openDrawer?.("audio", true);
+    } else if (feat === "theme") {
+      const idx = STUDY_THEMES.findIndex((t) => t.key === studyTheme);
+      studyTheme = STUDY_THEMES[(idx + 1) % STUDY_THEMES.length].key;
+      saveStudyPrefs();
+    } else if (feat === "wakelock") {
+      toggleStudyWakeLock();
+      return;
+    } else if (feat === "hideothers") {
+      studyHideOthers = !studyHideOthers;
+      saveStudyPrefs();
+      renderStudyGroupGrid();
+    } else if (feat === "primarytimer") {
+      studyPrimaryTimer = studyPrimaryTimer === "session" ? "daily" : "session";
+      saveStudyPrefs();
+    }
+    applyStudyThemeAndBadges();
+    updateStudyLiveTimers();
+  });
+
+  // Socket.IO Study Timer Sync Listeners
+  socket.on("study-timer-state", ({ roomId, states } = {}) => {
+    const curRoom = window.__jammingRoomHub?.getActiveRoomCode?.() || activeRoomCode || "";
+    if (!curRoom || (roomId && roomId !== curRoom)) return;
+    studyRemoteStates.clear();
+    if (Array.isArray(states)) {
+      states.forEach((entry) => {
+        if (entry?.userId && entry.userId !== currentUser?.userId) {
+          studyRemoteStates.set(entry.userId, entry);
+        }
+      });
+    }
+    if (studyFocusView && !studyFocusView.hidden) {
+      renderStudyGroupGrid();
+    }
+  });
+
+  socket.on("study-timer-update", (entry = {}) => {
+    const curRoom = window.__jammingRoomHub?.getActiveRoomCode?.() || activeRoomCode || "";
+    if (!curRoom || (entry.roomId && entry.roomId !== curRoom)) return;
+    if (entry.userId && entry.userId !== currentUser?.userId) {
+      studyRemoteStates.set(entry.userId, entry);
+      if (studyFocusView && !studyFocusView.hidden) {
+        renderStudyGroupGrid();
+      }
+    }
+  });
+
+  // Initial load for Study date/tabs/prefs
+  if (studyDateLabel) studyDateLabel.textContent = formatStudyDateLabel();
+  loadStudyPrefs();
+  loadStudyData();
+  applyStudyThemeAndBadges();
+  renderStudySubjects();
+  switchStudyTab("timer");
 
   // PWA Service Worker
   if ("serviceWorker" in navigator) {

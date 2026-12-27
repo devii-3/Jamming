@@ -3827,6 +3827,7 @@
             const cleanRoomName = sanitizeRoomNameInput(roomName, defaultName);
 
             const room = await Room.create({
+            publicId: crypto.randomUUID(),
             roomCode,
             roomName: cleanRoomName,
             ownerId: authUser.userId,
@@ -3839,6 +3840,7 @@
                 },
             ],
             });
+            grantRoomAuthorization(room.roomCode, authUser.userId);
 
             res.status(201).json(room);
         } catch (err) {
@@ -3846,12 +3848,56 @@
         }
         });
 
-        // List currently active rooms (rooms with >= 1 live connected Socket.IO client)
+        // Shared live Study Focus states across all sockets (in-memory, never leaks room codes)
+        const roomStudyStates = new Map();
+
+        function serializeRoomStudyStates(roomCode) {
+            const stateMap = roomStudyStates.get(roomCode);
+            if (!stateMap) return [];
+            const list = [];
+            for (const [uid, entry] of stateMap.entries()) {
+                list.push({
+                    userId: uid,
+                    subject: entry.subject || "",
+                    isStudying: Boolean(entry.isStudying),
+                    totalDailySeconds: Math.max(0, Math.floor(Number(entry.totalDailySeconds) || 0)),
+                    sessionStartedAt: entry.isStudying ? entry.sessionStartedAt : null,
+                    updatedAt: entry.updatedAt || Date.now(),
+                });
+            }
+            return list;
+        }
+
+        function getRoomStudySummary(roomCode, liveUserIds = null) {
+            const stateMap = roomStudyStates.get(roomCode);
+            if (!stateMap || stateMap.size === 0) {
+                return { studyingCount: 0, isStudying: false, studyLabel: "" };
+            }
+            let studyingCount = 0;
+            let firstSubject = "";
+            for (const [uid, entry] of stateMap.entries()) {
+                if (!entry?.isStudying) continue;
+                if (liveUserIds && !liveUserIds.has(uid)) continue;
+                studyingCount += 1;
+                if (!firstSubject && typeof entry.subject === "string" && entry.subject.trim()) {
+                    firstSubject = entry.subject.trim().slice(0, 40);
+                }
+            }
+            if (studyingCount === 0) {
+                return { studyingCount: 0, isStudying: false, studyLabel: "" };
+            }
+            return {
+                studyingCount,
+                isStudying: true,
+                studyLabel: firstSubject || "Studying",
+            };
+        }
+
+        // List currently active rooms (public discovery — NEVER expose roomCode/code)
         app.get("/api/rooms/active", requireSessionUser, async (req, res) => {
         try {
             const rawQuery = typeof req.query?.q === "string" ? req.query.q.trim().slice(0, 60) : "";
             const queryLower = rawQuery.toLowerCase();
-            const isCodeQuery = /^[0-9]+$/.test(rawQuery);
 
             const allRooms = await Room.find({}).lean();
             const activeEntries = [];
@@ -3860,17 +3906,6 @@
                 if (!room?.roomCode) continue;
                 const adapterRoom = io.sockets.adapter.rooms.get(room.roomCode);
                 if (!adapterRoom || adapterRoom.size === 0) continue;
-
-                const cleanCode = String(room.roomCode);
-                const cleanName = String(room.roomName || "").trim();
-                if (queryLower) {
-                    const nameMatch = cleanName.toLowerCase().includes(queryLower);
-                    const codeMatch = isCodeQuery
-                        ? cleanCode === rawQuery || cleanCode.startsWith(rawQuery)
-                        : cleanCode.includes(rawQuery);
-                    if (!nameMatch && !codeMatch) continue;
-                }
-
                 activeEntries.push({ room, socketIds: adapterRoom });
             }
 
@@ -3903,12 +3938,29 @@
                     const roomSockets = await io.in(room.roomCode).fetchSockets();
                     if (roomSockets.length === 0) return null;
 
+                    const ownerPart = Array.isArray(room.participants)
+                        ? room.participants.find((p) => p?.userId === room.ownerId)
+                        : null;
+                    const hostDoc = hostDocsMap.get(room.ownerId);
+                    const hostName = ownerPart?.fullName || hostDoc?.fullName || "Jammer";
+                    const displayName =
+                        String(room.roomName || "").trim() || `${hostName}'s Room`.slice(0, 60);
+
+                    if (queryLower) {
+                        const nameMatch = displayName.toLowerCase().includes(queryLower);
+                        const hostMatch = hostName.toLowerCase().includes(queryLower);
+                        if (!nameMatch && !hostMatch) return null;
+                    }
+
+                    const publicId = await ensureRoomPublicId(room);
+                    if (!publicId) return null;
+
                     const liveUserIds = new Set();
                     for (const s of roomSockets) {
                         const uid = s.data?.user?.userId || s.data?.registeredUserId || s.id;
                         liveUserIds.add(uid);
                     }
-                    const participantCount = Math.max(1, liveUserIds.size);
+                    const activeCount = Math.max(1, liveUserIds.size);
 
                     const hostSockets = room.ownerId
                         ? await io.in(`user:${room.ownerId}`).fetchSockets()
@@ -3919,11 +3971,6 @@
                             (s) => (s.data?.user?.userId || s.data?.registeredUserId) === room.ownerId
                         );
 
-                    const ownerPart = Array.isArray(room.participants)
-                        ? room.participants.find((p) => p?.userId === room.ownerId)
-                        : null;
-                    const hostDoc = hostDocsMap.get(room.ownerId);
-                    const hostName = ownerPart?.fullName || hostDoc?.fullName || "Jammer";
                     const hostAvatar = sanitizeProfilePicInput(
                         ownerPart?.profilePic || hostDoc?.profilePic || ""
                     ) || "img/dev.jpg";
@@ -3966,28 +4013,40 @@
                             }
                         }
                     }
+
                     const isMember =
                         room.ownerId === req.authUserId ||
                         (Array.isArray(room.participants) &&
                             room.participants.some((p) => p?.userId === req.authUserId));
 
+                    const safePlatform =
+                        mediaMeta.source ||
+                        (mediaType === "local" ? "Local" : hasMedia ? "Stream" : "Idle");
+
+                    const studySummary = getRoomStudySummary(room.roomCode, liveUserIds);
+
                     return {
-                        roomCode: room.roomCode,
-                        roomName: String(room.roomName || "").trim() || `${hostName}'s Room`.slice(0, 60),
-                        roomType: room.roomType === "permanent" ? "permanent" : "temporary",
-                        ownerId: room.ownerId,
-                        hostName,
-                        hostAvatar,
-                        participantCount,
-                        maxParticipants: 50,
-                        isPlaying: Boolean(room.playback?.isPlaying),
-                        mediaType,
-                        mediaUrl: room.mediaUrl || "",
-                        mediaTitle: mediaMeta.title,
-                        mediaThumbnail: mediaMeta.poster,
-                        mediaMeta,
-                        localFileName: room.localFileName || "",
-                        isHostOnline,
+                        publicId,
+                        name: displayName,
+                        host: {
+                            name: hostName,
+                            avatar: hostAvatar,
+                            isOnline: isHostOnline,
+                        },
+                        activeCount,
+                        maxUsers: 50,
+                        studyingCount: studySummary.studyingCount,
+                        isStudying: studySummary.isStudying,
+                        studyLabel: studySummary.studyLabel,
+                        mediaMeta: {
+                            title: mediaMeta.title || "",
+                            poster: mediaMeta.poster || "",
+                            mediaType: mediaMeta.mediaType || mediaType || "",
+                            source: safePlatform,
+                            hasMedia,
+                            isPlaying: Boolean(room.playback?.isPlaying && hasMedia),
+                        },
+                        isLocked: true,
                         isMember,
                         updatedAt: room.updatedAt ? new Date(room.updatedAt).getTime() : 0,
                     };
@@ -3996,16 +4055,19 @@
 
             const filtered = results.filter(Boolean);
             filtered.sort((a, b) => {
-                if (a.isPlaying !== b.isPlaying) return a.isPlaying ? -1 : 1;
-                const aHasMedia = Boolean(a.mediaUrl || a.localFileName);
-                const bHasMedia = Boolean(b.mediaUrl || b.localFileName);
-                if (aHasMedia !== bHasMedia) return aHasMedia ? -1 : 1;
-                if (a.participantCount !== b.participantCount) {
-                    return b.participantCount - a.participantCount;
+                if (a.mediaMeta.isPlaying !== b.mediaMeta.isPlaying) {
+                    return a.mediaMeta.isPlaying ? -1 : 1;
+                }
+                if (a.mediaMeta.hasMedia !== b.mediaMeta.hasMedia) {
+                    return a.mediaMeta.hasMedia ? -1 : 1;
+                }
+                if (a.activeCount !== b.activeCount) {
+                    return b.activeCount - a.activeCount;
                 }
                 return b.updatedAt - a.updatedAt;
             });
 
+            res.setHeader("Cache-Control", "no-store");
             res.json(filtered.map(({ updatedAt, ...rest }) => rest));
         } catch (err) {
             res.status(500).json({ error: err.message });
@@ -4037,29 +4099,59 @@
         }
         });
 
-        // Join an existing 6-digit Room (capped at 50 people)
-        app.post("/api/rooms/join", roomJoinRateLimiter, requireSessionUser, async (req, res) => {
+        // Direct join by secret 6-digit room code (rate limited against brute force)
+        async function handleJoinRoomByCode(req, res, rawCode) {
         try {
-            const { roomCode } = req.body || {};
-            if (typeof roomCode !== "string" || !roomCode.trim()) {
-            return res.status(400).json({ error: "Valid room code is required." });
+            const authUserId = req.authUserId;
+            const ip = req.ip || req.socket?.remoteAddress || "unknown";
+            const rateCheck = checkRoomCodeRateLimit(authUserId, ip);
+            if (!rateCheck.allowed) {
+            res.setHeader("Retry-After", String(rateCheck.retryAfterSec));
+            return res.status(429).json({
+                error: "Too many attempts, try again shortly",
+            });
             }
 
-            const authUser = await User.findOne({ userId: req.authUserId }).lean();
+            if (typeof rawCode !== "string" || !rawCode.trim()) {
+            const fail = recordRoomCodeFailure(authUserId, ip);
+            if (fail.blocked) {
+                res.setHeader("Retry-After", String(fail.retryAfterSec));
+                return res.status(429).json({ error: "Too many attempts, try again shortly" });
+            }
+            return res.status(400).json({ error: "Please enter a valid 6-digit room code." });
+            }
+
+            const cleanCode = rawCode.trim();
+            if (!/^\d{6}$/.test(cleanCode)) {
+            const fail = recordRoomCodeFailure(authUserId, ip);
+            if (fail.blocked) {
+                res.setHeader("Retry-After", String(fail.retryAfterSec));
+                return res.status(429).json({ error: "Too many attempts, try again shortly" });
+            }
+            return res.status(400).json({ error: "Invalid room code. Enter a 6-digit code." });
+            }
+
+            const authUser = await User.findOne({ userId: authUserId }).lean();
             if (!authUser) {
             return res.status(401).json({ error: "Authentication required." });
             }
 
-            const cleanCode = roomCode.trim();
             const cleanUserId = authUser.userId;
             const cleanName = authUser.fullName || "Jammer";
             const cleanPic = sanitizeProfilePicInput(authUser.profilePic) || "img/dev.jpg";
 
-            // If already in room, return current room
             let room = await Room.findOne({ roomCode: cleanCode });
             if (!room) {
+            const fail = recordRoomCodeFailure(authUserId, ip);
+            if (fail.blocked) {
+                res.setHeader("Retry-After", String(fail.retryAfterSec));
+                return res.status(429).json({ error: "Too many attempts, try again shortly" });
+            }
             return res.status(404).json({ error: "Room not found. Check the 6-digit code." });
             }
+
+            clearRoomCodeFailures(authUserId, ip);
+            await ensureRoomPublicId(room);
 
             const alreadyInRoom = room.participants.some((p) => p.userId === cleanUserId);
             if (!alreadyInRoom) {
@@ -4091,14 +4183,28 @@
             }
             }
 
+            grantRoomAuthorization(cleanCode, cleanUserId);
+
             const roomObj = room.toObject ? room.toObject() : { ...room };
             roomObj.mediaType = roomObj.mediaType || inferMediaTypeFromUrl(roomObj.mediaUrl);
             roomObj.playback = getEffectivePlayback(roomObj);
             roomObj.queue = formatRoomQueue(roomObj.queue);
-            res.json(roomObj);
+            res.setHeader("Cache-Control", "no-store");
+            return res.json(roomObj);
         } catch (err) {
-            res.status(500).json({ error: err.message });
+            return res.status(500).json({ error: err.message });
         }
+        }
+
+        app.post("/api/rooms/join-by-code", requireSessionUser, async (req, res) => {
+        const { code, roomCode } = req.body || {};
+        return handleJoinRoomByCode(req, res, typeof code === "string" ? code : roomCode);
+        });
+
+        // Join an existing 6-digit Room (capped at 50 people, same brute-force protection)
+        app.post("/api/rooms/join", requireSessionUser, async (req, res) => {
+        const { roomCode, code } = req.body || {};
+        return handleJoinRoomByCode(req, res, typeof roomCode === "string" ? roomCode : code);
         });
 
         // Get saved message history for a room (last 200 messages in chronological order)
@@ -5467,9 +5573,137 @@
             .catch(() => {});
         }
 
+        const authorizedRoomUsers = new Map();
+        const roomCodeFailedAttempts = new Map();
+        const ROOM_CODE_RATE_LIMIT_WINDOW_MS = 60 * 1000;
+        const ROOM_CODE_MAX_FAILED_ATTEMPTS = 6;
+
+        function grantRoomAuthorization(roomCode, userId) {
+        const cleanCode = String(roomCode || "").trim();
+        const cleanUserId = String(userId || "").trim();
+        if (!cleanCode || !cleanUserId) return;
+        let allowed = authorizedRoomUsers.get(cleanCode);
+        if (!allowed) {
+            allowed = new Set();
+            authorizedRoomUsers.set(cleanCode, allowed);
+        }
+        allowed.add(cleanUserId);
+        }
+
+        function revokeRoomAuthorization(roomCode, userId) {
+        const cleanCode = String(roomCode || "").trim();
+        const cleanUserId = String(userId || "").trim();
+        if (!cleanCode || !cleanUserId) return;
+        const allowed = authorizedRoomUsers.get(cleanCode);
+        if (!allowed) return;
+        allowed.delete(cleanUserId);
+        if (allowed.size === 0) authorizedRoomUsers.delete(cleanCode);
+        }
+
+        function isUserAuthorizedForRoom(roomCode, userId) {
+        const cleanCode = String(roomCode || "").trim();
+        const cleanUserId = String(userId || "").trim();
+        if (!cleanCode || !cleanUserId) return false;
+        return Boolean(authorizedRoomUsers.get(cleanCode)?.has(cleanUserId));
+        }
+
+        function getRoomCodeRateLimitKeys(userId, ip) {
+        const keys = [];
+        if (userId) keys.push(`user:${String(userId).trim()}`);
+        if (ip) keys.push(`ip:${String(ip).trim()}`);
+        return keys;
+        }
+
+        function pruneExpiredRoomCodeAttempts(now = Date.now()) {
+        if (roomCodeFailedAttempts.size <= 5000) return;
+        for (const [key, entry] of roomCodeFailedAttempts.entries()) {
+            if (!entry || now >= entry.resetAt) {
+            roomCodeFailedAttempts.delete(key);
+            }
+        }
+        }
+
+        function checkRoomCodeRateLimit(userId, ip) {
+        const now = Date.now();
+        let maxRetryAfterSec = 0;
+        for (const key of getRoomCodeRateLimitKeys(userId, ip)) {
+            const entry = roomCodeFailedAttempts.get(key);
+            if (!entry) continue;
+            if (now >= entry.resetAt) {
+            roomCodeFailedAttempts.delete(key);
+            continue;
+            }
+            if (entry.count >= ROOM_CODE_MAX_FAILED_ATTEMPTS) {
+            const sec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+            if (sec > maxRetryAfterSec) maxRetryAfterSec = sec;
+            }
+        }
+        if (maxRetryAfterSec > 0) {
+            return { allowed: false, retryAfterSec: maxRetryAfterSec };
+        }
+        return { allowed: true, retryAfterSec: 0 };
+        }
+
+        function recordRoomCodeFailure(userId, ip) {
+        const now = Date.now();
+        pruneExpiredRoomCodeAttempts(now);
+        let blocked = false;
+        let maxRetryAfterSec = 0;
+        for (const key of getRoomCodeRateLimitKeys(userId, ip)) {
+            let entry = roomCodeFailedAttempts.get(key);
+            if (!entry || now >= entry.resetAt) {
+            entry = { count: 1, resetAt: now + ROOM_CODE_RATE_LIMIT_WINDOW_MS };
+            roomCodeFailedAttempts.set(key, entry);
+            } else {
+            entry.count += 1;
+            }
+            if (entry.count >= ROOM_CODE_MAX_FAILED_ATTEMPTS) {
+            blocked = true;
+            const sec = Math.max(1, Math.ceil((entry.resetAt - now) / 1000));
+            if (sec > maxRetryAfterSec) maxRetryAfterSec = sec;
+            }
+        }
+        return { blocked, retryAfterSec: maxRetryAfterSec };
+        }
+
+        function clearRoomCodeFailures(userId, ip) {
+        for (const key of getRoomCodeRateLimitKeys(userId, ip)) {
+            roomCodeFailedAttempts.delete(key);
+        }
+        }
+
+        async function ensureRoomPublicId(room) {
+        if (!room) return "";
+        if (typeof room.publicId === "string" && room.publicId.trim()) {
+            return room.publicId.trim();
+        }
+        const generated = crypto.randomUUID();
+        const updated = await Room.findOneAndUpdate(
+            {
+            _id: room._id,
+            $or: [
+                { publicId: { $exists: false } },
+                { publicId: null },
+                { publicId: "" },
+            ],
+            },
+            { $set: { publicId: generated } },
+            { returnDocument: "after" }
+        ).select("publicId").lean().catch(() => null);
+        if (updated?.publicId) {
+            room.publicId = updated.publicId;
+            return String(updated.publicId).trim();
+        }
+        const latest = await Room.findById(room._id).select("publicId").lean().catch(() => null);
+        const resolved = String(latest?.publicId || generated).trim();
+        room.publicId = resolved;
+        return resolved;
+        }
+
         function clearPendingRoomJoinRequestsForRoom(roomCode) {
         if (!roomCode) return;
         pendingRoomJoinRequests.delete(roomCode);
+        authorizedRoomUsers.delete(roomCode);
         }
 
         function clearPendingRoomJoinRequestsForUser(requesterUserId) {
@@ -5510,6 +5744,9 @@
             await Message.deleteMany({ roomCode });
             clearPendingRoomJoinRequestsForRoom(roomCode);
             } else {
+            if (room.ownerId !== user.userId) {
+                revokeRoomAuthorization(roomCode, user.userId);
+            }
             io.to(roomCode).emit("room-updated", room);
             }
         }
@@ -6091,8 +6328,21 @@
                 return;
             }
 
-            // Ensure reconnecting users stay in participants (capped at 50)
-            if (!room.participants.some((p) => p.userId === verifiedUser.userId)) {
+            const isOwner = room.ownerId === verifiedUser.userId;
+            const isParticipant =
+                Array.isArray(room.participants) &&
+                room.participants.some((p) => p.userId === verifiedUser.userId);
+            const isApproved = isUserAuthorizedForRoom(cleanCode, verifiedUser.userId);
+
+            if (!isOwner && !isParticipant && !isApproved) {
+                socket.emit("room-join-error", {
+                    error: "Not authorized to join this room. Request access or enter the room code.",
+                });
+                return;
+            }
+
+            // Ensure approved users/owner stay in participants (capped at 50)
+            if (!isParticipant) {
                 const updated = await Room.findOneAndUpdate(
                 {
                     roomCode: cleanCode,
@@ -6114,7 +6364,6 @@
                     }
                     if (!recheck.participants.some((p) => p.userId === verifiedUser.userId)) {
                         socket.emit("room-join-error", {
-                            roomCode: cleanCode,
                             error: "Room is full (max 50 people allowed).",
                         });
                         return;
@@ -6124,6 +6373,7 @@
                     room = updated;
                 }
             }
+            grantRoomAuthorization(cleanCode, verifiedUser.userId);
 
             socket.join(cleanCode);
             socket.data.roomCode = cleanCode;
@@ -6280,12 +6530,208 @@
             }
         });
 
+        const ALLOWED_HUB_BG_PRESETS = new Set([
+            "preset:midnight",
+            "preset:nebula",
+            "preset:aurora",
+            "preset:ember",
+            "preset:deep-sea",
+            "preset:velvet",
+        ]);
+
+        function sanitizeHubBackgroundInput(raw) {
+            if (typeof raw !== "string") return null;
+            const clean = raw.trim();
+            if (!clean) return "";
+            if (ALLOWED_HUB_BG_PRESETS.has(clean)) return clean;
+            return sanitizeBannerUrlInput(clean);
+        }
+
+        function sanitizeRoomDescriptionInput(raw) {
+            if (typeof raw !== "string") return "";
+            return raw
+                .replace(/[\u0000-\u0008\u000B\u000C\u000E-\u001F\u007F]/g, "")
+                .trim()
+                .slice(0, 280);
+        }
+
+        socket.on("room-hub-update", async (payload = {}, ack) => {
+            const respond = typeof ack === "function" ? ack : () => {};
+            try {
+                const { roomCode, roomName, roomDescription, hubBackground } = payload || {};
+                if (typeof roomCode !== "string" || !roomCode.trim()) {
+                    return respond({ ok: false, error: "Room code is required." });
+                }
+                const cleanCode = roomCode.trim();
+                if (!socket.rooms.has(cleanCode)) {
+                    return respond({ ok: false, error: "Not in this room." });
+                }
+                const requesterId = await resolveAuthenticatedSocketUserId(socket);
+                if (!requesterId) {
+                    return respond({ ok: false, error: "Authentication required." });
+                }
+
+                const room = await Room.findOne({ roomCode: cleanCode });
+                if (!room) {
+                    return respond({ ok: false, error: "Room not found." });
+                }
+
+                const isOwner = room.ownerId === requesterId;
+                const isMember =
+                    isOwner ||
+                    (Array.isArray(room.participants) &&
+                        room.participants.some((p) => p?.userId === requesterId));
+                if (!isMember) {
+                    return respond({ ok: false, error: "Not authorized for this room." });
+                }
+
+                const updates = {};
+                if (roomName !== undefined) {
+                    if (!isOwner) {
+                        return respond({ ok: false, error: "Only the room host can rename this room." });
+                    }
+                    const nextName = sanitizeRoomNameInput(roomName, "");
+                    if (!nextName) {
+                        return respond({ ok: false, error: "Room name cannot be empty." });
+                    }
+                    updates.roomName = nextName;
+                }
+                if (roomDescription !== undefined) {
+                    updates.roomDescription = sanitizeRoomDescriptionInput(roomDescription);
+                }
+                if (hubBackground !== undefined) {
+                    const safeBg = sanitizeHubBackgroundInput(hubBackground);
+                    if (safeBg === null) {
+                        return respond({ ok: false, error: "Invalid background image or preset." });
+                    }
+                    updates.hubBackground = safeBg;
+                }
+
+                if (Object.keys(updates).length === 0) {
+                    return respond({ ok: true, room });
+                }
+
+                const updatedRoom = await Room.findOneAndUpdate(
+                    { roomCode: cleanCode },
+                    { $set: updates },
+                    { returnDocument: "after" }
+                );
+                if (updatedRoom) {
+                    io.to(cleanCode).emit("room-updated", updatedRoom);
+                }
+                return respond({ ok: true, room: updatedRoom });
+            } catch (err) {
+                console.error("room-hub-update error:", err.message);
+                return respond({ ok: false, error: "Could not update room settings." });
+            }
+        });
+
+        // --- REAL-TIME STUDY FOCUS TIMER SYNC (uses shared module-level roomStudyStates) ---
+
+        function sanitizeStudyTimerPayload(payload, authUserId, mode) {
+            const subject = typeof payload?.subject === "string"
+                ? payload.subject.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, 60)
+                : "";
+            const rawTotal = Number(payload?.totalDailySeconds);
+            const totalDailySeconds = Number.isFinite(rawTotal)
+                ? Math.max(0, Math.min(86400 * 2, Math.floor(rawTotal)))
+                : 0;
+            const now = Date.now();
+            const isStudying = mode === "start";
+            let sessionStartedAt = null;
+            if (isStudying) {
+                const rawStarted = Number(payload?.sessionStartedAt);
+                sessionStartedAt =
+                    Number.isFinite(rawStarted) && Math.abs(now - rawStarted) <= 15000
+                        ? rawStarted
+                        : now;
+            }
+            return {
+                userId: authUserId,
+                subject,
+                isStudying,
+                totalDailySeconds,
+                sessionStartedAt,
+                updatedAt: now,
+            };
+        }
+
+        async function handleStudyTimerEvent(socket, payload, mode) {
+            try {
+                const rawRoomId =
+                    typeof payload?.roomId === "string" && payload.roomId.trim()
+                        ? payload.roomId.trim()
+                        : typeof payload?.roomCode === "string" && payload.roomCode.trim()
+                        ? payload.roomCode.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                if (!rawRoomId || !socket.rooms.has(rawRoomId)) return;
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) return;
+
+                let stateMap = roomStudyStates.get(rawRoomId);
+                if (!stateMap) {
+                    stateMap = new Map();
+                    roomStudyStates.set(rawRoomId, stateMap);
+                }
+
+                const entry = sanitizeStudyTimerPayload(payload, authUserId, mode);
+                stateMap.set(authUserId, entry);
+
+                io.to(rawRoomId).emit("study-timer-update", {
+                    roomId: rawRoomId,
+                    ...entry,
+                });
+                io.to(rawRoomId).emit("study-timer-state", {
+                    roomId: rawRoomId,
+                    states: serializeRoomStudyStates(rawRoomId),
+                });
+            } catch (err) {
+                console.error(`study-timer-${mode} error:`, err.message);
+            }
+        }
+
+        socket.on("study-timer-start", (payload = {}) => handleStudyTimerEvent(socket, payload, "start"));
+        socket.on("study-timer-pause", (payload = {}) => handleStudyTimerEvent(socket, payload, "pause"));
+        socket.on("study-timer-stop", (payload = {}) => handleStudyTimerEvent(socket, payload, "stop"));
+
+        socket.on("study-timer-request-sync", async (payload = {}, ack) => {
+            const respond = typeof ack === "function" ? ack : () => {};
+            try {
+                const rawRoomId =
+                    typeof payload?.roomId === "string" && payload.roomId.trim()
+                        ? payload.roomId.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                if (!rawRoomId || !socket.rooms.has(rawRoomId)) {
+                    return respond({ ok: false, states: [] });
+                }
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) {
+                    return respond({ ok: false, states: [] });
+                }
+                const states = serializeRoomStudyStates(rawRoomId);
+                socket.emit("study-timer-state", { roomId: rawRoomId, states });
+                return respond({ ok: true, roomId: rawRoomId, states });
+            } catch (err) {
+                console.error("study-timer-request-sync error:", err.message);
+                return respond({ ok: false, states: [] });
+            }
+        });
+
         socket.on("room-join-request", async (payload = {}, ack) => {
             const respond = typeof ack === "function" ? ack : () => {};
             try {
-                const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode.trim() : "";
-                if (!rawCode) {
-                    respond({ ok: false, error: "Valid room code is required." });
+                const rawPublicId =
+                    typeof payload?.publicId === "string" ? payload.publicId.trim() : "";
+                const rawCode =
+                    !rawPublicId && typeof payload?.roomCode === "string"
+                        ? payload.roomCode.trim()
+                        : "";
+                if (!rawPublicId && !rawCode) {
+                    respond({ ok: false, error: "Valid room identifier is required." });
                     return;
                 }
                 const authUserId = await resolveAuthenticatedSocketUserId(socket);
@@ -6293,9 +6739,10 @@
                     respond({ ok: false, error: "Authentication required." });
                     return;
                 }
+                const roomQuery = rawPublicId ? { publicId: rawPublicId } : { roomCode: rawCode };
                 const [requester, room] = await Promise.all([
                     User.findOne({ userId: authUserId }).select("userId fullName profilePic").lean(),
-                    Room.findOne({ roomCode: rawCode }).lean(),
+                    Room.findOne(roomQuery).lean(),
                 ]);
                 if (!requester) {
                     respond({ ok: false, error: "Authentication required." });
@@ -6306,16 +6753,20 @@
                     return;
                 }
 
+                const publicId = await ensureRoomPublicId(room);
+                const targetRoomCode = String(room.roomCode);
+
                 const alreadyMember =
                     room.ownerId === authUserId ||
                     (Array.isArray(room.participants) &&
                         room.participants.some((p) => p?.userId === authUserId));
                 if (alreadyMember) {
-                    const roomObj = { ...room };
+                    grantRoomAuthorization(targetRoomCode, authUserId);
+                    const roomObj = { ...room, publicId };
                     roomObj.mediaType = roomObj.mediaType || inferMediaTypeFromUrl(roomObj.mediaUrl);
                     roomObj.playback = getEffectivePlayback(roomObj);
                     roomObj.queue = formatRoomQueue(roomObj.queue);
-                    respond({ ok: true, status: "approved", room: roomObj });
+                    respond({ ok: true, status: "approved", publicId, room: roomObj });
                     return;
                 }
 
@@ -6335,22 +6786,23 @@
                     fullName: requester.fullName || "Jammer",
                     profilePic: sanitizeProfilePicInput(requester.profilePic) || "img/dev.jpg",
                 };
-                if (!pendingRoomJoinRequests.has(rawCode)) {
-                    pendingRoomJoinRequests.set(rawCode, new Map());
+                if (!pendingRoomJoinRequests.has(targetRoomCode)) {
+                    pendingRoomJoinRequests.set(targetRoomCode, new Map());
                 }
-                pendingRoomJoinRequests.get(rawCode).set(requester.userId, {
+                pendingRoomJoinRequests.get(targetRoomCode).set(requester.userId, {
                     ...requesterInfo,
                     ownerId: room.ownerId,
+                    publicId,
                     createdAt: Date.now(),
                 });
 
                 io.to(`user:${room.ownerId}`).emit("room-join-request-received", {
-                    roomCode: rawCode,
+                    roomCode: targetRoomCode,
                     roomName: String(room.roomName || "").trim() || "Watch Room",
                     requester: requesterInfo,
                 });
 
-                respond({ ok: true, status: "pending", roomCode: rawCode });
+                respond({ ok: true, status: "pending", publicId });
             } catch (err) {
                 console.error("room-join-request error:", err.message);
                 respond({ ok: false, error: "Could not send join request." });
@@ -6360,8 +6812,13 @@
         socket.on("room-join-cancel", async (payload = {}, ack) => {
             const respond = typeof ack === "function" ? ack : () => {};
             try {
-                const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode.trim() : "";
-                if (!rawCode) {
+                const rawPublicId =
+                    typeof payload?.publicId === "string" ? payload.publicId.trim() : "";
+                const rawCode =
+                    !rawPublicId && typeof payload?.roomCode === "string"
+                        ? payload.roomCode.trim()
+                        : "";
+                if (!rawPublicId && !rawCode) {
                     respond({ ok: false });
                     return;
                 }
@@ -6370,20 +6827,46 @@
                     respond({ ok: false });
                     return;
                 }
-                const reqMap = pendingRoomJoinRequests.get(rawCode);
+
+                let targetCode = rawCode;
+                let ownerId = "";
+                if (rawPublicId) {
+                    for (const [code, reqMap] of pendingRoomJoinRequests.entries()) {
+                        const candidate = reqMap.get(authUserId);
+                        if (candidate && candidate.publicId === rawPublicId) {
+                            targetCode = code;
+                            ownerId = candidate.ownerId || "";
+                            break;
+                        }
+                    }
+                    if (!targetCode) {
+                        const room = await Room.findOne({ publicId: rawPublicId })
+                            .select("roomCode ownerId")
+                            .lean();
+                        targetCode = room?.roomCode || "";
+                        ownerId = room?.ownerId || "";
+                    }
+                }
+
+                if (!targetCode) {
+                    respond({ ok: true });
+                    return;
+                }
+
+                const reqMap = pendingRoomJoinRequests.get(targetCode);
                 const entry = reqMap?.get(authUserId);
-                let ownerId = entry?.ownerId || "";
+                if (!ownerId) ownerId = entry?.ownerId || "";
                 if (reqMap) {
                     reqMap.delete(authUserId);
-                    if (reqMap.size === 0) pendingRoomJoinRequests.delete(rawCode);
+                    if (reqMap.size === 0) pendingRoomJoinRequests.delete(targetCode);
                 }
                 if (!ownerId) {
-                    const room = await Room.findOne({ roomCode: rawCode }).select("ownerId").lean();
+                    const room = await Room.findOne({ roomCode: targetCode }).select("ownerId").lean();
                     ownerId = room?.ownerId || "";
                 }
                 if (ownerId) {
                     io.to(`user:${ownerId}`).emit("room-join-request-cancelled", {
-                        roomCode: rawCode,
+                        roomCode: targetCode,
                         requesterUserId: authUserId,
                     });
                 }
@@ -6428,9 +6911,11 @@
                     if (reqMap.size === 0) pendingRoomJoinRequests.delete(rawCode);
                 }
 
+                const publicId = pendingEntry?.publicId || (await ensureRoomPublicId(room));
+
                 if (action === "decline") {
                     io.to(`user:${requesterUserId}`).emit("room-join-declined", {
-                        roomCode: rawCode,
+                        publicId,
                         roomName: String(room.roomName || "").trim() || "Watch Room",
                         reason: "Host declined your request to join.",
                     });
@@ -6471,7 +6956,7 @@
                         }
                         if (!recheck.participants.some((p) => p?.userId === requesterUserId)) {
                             io.to(`user:${requesterUserId}`).emit("room-join-declined", {
-                                roomCode: rawCode,
+                                publicId,
                                 roomName: String(recheck.roomName || "").trim() || "Watch Room",
                                 reason: "Room is full (max 50 people allowed).",
                             });
@@ -6484,13 +6969,17 @@
                     }
                 }
 
+                grantRoomAuthorization(rawCode, requesterUserId);
+
                 const roomObj = updatedRoom.toObject ? updatedRoom.toObject() : { ...updatedRoom };
+                roomObj.publicId = publicId;
                 roomObj.mediaType = roomObj.mediaType || inferMediaTypeFromUrl(roomObj.mediaUrl);
                 roomObj.playback = getEffectivePlayback(roomObj);
                 roomObj.queue = formatRoomQueue(roomObj.queue);
 
                 io.to(rawCode).emit("room-updated", updatedRoom);
                 io.to(`user:${requesterUserId}`).emit("room-join-approved", {
+                    publicId,
                     roomCode: rawCode,
                     room: roomObj,
                 });

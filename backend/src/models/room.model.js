@@ -1,7 +1,15 @@
+import crypto from "crypto";
 import mongoose from "mongoose";
 
 const roomSchema = new mongoose.Schema(
   {
+    publicId: {
+      type: String,
+      unique: true,
+      sparse: true,
+      index: true,
+      default: () => crypto.randomUUID(),
+    },
     roomCode: {
       type: String,
       required: true,
@@ -12,6 +20,16 @@ const roomSchema = new mongoose.Schema(
       default: "",
       trim: true,
       maxlength: 60,
+    },
+    roomDescription: {
+      type: String,
+      default: "",
+      trim: true,
+      maxlength: 280,
+    },
+    hubBackground: {
+      type: String,
+      default: "",
     },
     ownerId: {
       type: String,
