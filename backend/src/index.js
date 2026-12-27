@@ -32,16 +32,19 @@
         const app = express();
         app.set("trust proxy", 1);
         const server = http.createServer(app);
+        const PORT = process.env.PORT || 3000;
+        const SERVER_PORT = String(PORT);
         const ALLOWED_CORS_ORIGINS = new Set(
         [
-            process.env.RENDER_EXTERNAL_URL ||
-            process.env.BASE_URL ||
-            process.env.CLIENT_URL ||
-            process.env.APP_URL ||
-            "",
+            process.env.RENDER_EXTERNAL_URL || "",
+            process.env.BASE_URL || "",
+            process.env.CLIENT_URL || "",
+            process.env.APP_URL || "",
             "https://jamming-lsy7.onrender.com",
             "http://localhost:3000",
             "http://127.0.0.1:3000",
+            `http://localhost:${SERVER_PORT}`,
+            `http://127.0.0.1:${SERVER_PORT}`,
         ]
             .map((raw) => {
             try {
@@ -53,10 +56,50 @@
             .filter(Boolean)
         );
 
+        function extractHostnameFromHostHeader(rawHost) {
+        const clean = String(rawHost || "").trim().toLowerCase();
+        if (!clean) return "";
+        if (clean.startsWith("[")) {
+            const endIdx = clean.indexOf("]");
+            return endIdx !== -1 ? clean.slice(1, endIdx) : clean.slice(1);
+        }
+        return clean.split(":")[0];
+        }
+
+        function isLocalOrLanHostname(hostname) {
+        const host = String(hostname || "")
+            .toLowerCase()
+            .trim()
+            .replace(/^\[|\]$/g, "");
+        if (host === "localhost" || host === "127.0.0.1" || host === "::1") {
+            return true;
+        }
+        const ipv4 = host.match(/^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/);
+        if (!ipv4) return false;
+        const [, a, b, c, d] = ipv4.map(Number);
+        if ([a, b, c, d].some((n) => n > 255)) return false;
+        return (
+            a === 10 ||
+            a === 127 ||
+            (a === 172 && b >= 16 && b <= 31) ||
+            (a === 192 && b === 168)
+        );
+        }
+
         function isAllowedCorsOrigin(origin, callback) {
         if (!origin) return callback(null, true);
         try {
-            if (ALLOWED_CORS_ORIGINS.has(new URL(origin).origin)) {
+            const parsed = new URL(origin);
+            if (ALLOWED_CORS_ORIGINS.has(parsed.origin)) {
+            return callback(null, true);
+            }
+            const effectivePort =
+            parsed.port || (parsed.protocol === "https:" ? "443" : "80");
+            if (
+            (parsed.protocol === "http:" || parsed.protocol === "https:") &&
+            isLocalOrLanHostname(parsed.hostname) &&
+            effectivePort === SERVER_PORT
+            ) {
             return callback(null, true);
             }
         } catch {}
@@ -853,7 +896,6 @@
         };
         }
 
-        const PORT = process.env.PORT || 3000;
         const APP_URL = (
         process.env.RENDER_EXTERNAL_URL ||
         process.env.BASE_URL ||
@@ -960,7 +1002,9 @@
 
         function verifySessionCookieToken(rawToken) {
         if (typeof rawToken !== "string" || !rawToken.includes(".")) return "";
-        const [payload, sig] = rawToken.split(".");
+        const parts = rawToken.split(".");
+        if (parts.length !== 2) return "";
+        const [payload, sig] = parts;
         if (!payload || !sig) return "";
         const expected = crypto
             .createHmac("sha256", getSessionSecret())
@@ -973,8 +1017,9 @@
         }
         try {
             const parsed = JSON.parse(Buffer.from(payload, "base64url").toString("utf8"));
-            if (!parsed?.userId || !parsed?.ts) return "";
-            if (Date.now() - Number(parsed.ts) > 30 * 24 * 60 * 60 * 1000) return "";
+            const ts = Number(parsed?.ts);
+            if (!parsed?.userId || !Number.isFinite(ts) || ts <= 0) return "";
+            if (Date.now() - ts > 30 * 24 * 60 * 60 * 1000) return "";
             return String(parsed.userId).trim();
         } catch {
             return "";
@@ -999,31 +1044,37 @@
         return "";
         }
 
-        function setJammingSessionCookie(req, res, userId) {
-        const token = signSessionCookieToken(userId);
-        if (!token || !res?.cookie) return;
+        function getSessionCookieOptions(req) {
         const forwardedProto = String(req?.headers?.["x-forwarded-proto"] || "")
             .split(",")[0]
             .trim()
             .toLowerCase();
-        const rawHost = String(req?.headers?.host || req?.hostname || "").toLowerCase();
-        const hostWithoutPort = rawHost.replace(/^\[|\]$/g, "").split(":")[0];
-        const isLocalHost =
-            hostWithoutPort === "localhost" ||
-            hostWithoutPort === "127.0.0.1" ||
-            hostWithoutPort === "::1" ||
-            hostWithoutPort.startsWith("192.168.") ||
-            hostWithoutPort.startsWith("10.") ||
-            /^172\.(?:1[6-9]|2\d|3[0-1])\./.test(hostWithoutPort);
+        const hostWithoutPort = extractHostnameFromHostHeader(req?.headers?.host || req?.hostname);
+        const isLocalHost = isLocalOrLanHostname(hostWithoutPort);
         const isHttps = Boolean(req?.secure || req?.protocol === "https" || forwardedProto === "https");
         const isSecureCookie = !isLocalHost && isHttps;
-        res.cookie(JAMMING_SESSION_COOKIE, token, {
+        return {
             httpOnly: true,
             sameSite: "lax",
             secure: isSecureCookie,
             path: "/",
+        };
+        }
+
+        function setJammingSessionCookie(req, res, userId) {
+        const token = signSessionCookieToken(userId);
+        if (!token || !res?.cookie) return;
+        res.cookie(JAMMING_SESSION_COOKIE, token, {
+            ...getSessionCookieOptions(req),
             maxAge: 30 * 24 * 60 * 60 * 1000,
         });
+        }
+
+        function clearJammingSessionCookie(req, res) {
+        if (!res?.clearCookie) return;
+        res.clearCookie("connect.sid");
+        res.clearCookie("token");
+        res.clearCookie(JAMMING_SESSION_COOKIE, getSessionCookieOptions(req));
         }
 
         async function getAuthenticatedProxyUserId(req) {
@@ -2632,6 +2683,25 @@
         return null;
         }
 
+        // 2c-0. Verify active session cookie and restore current user
+        app.get("/api/auth/me", requireSessionUser, async (req, res) => {
+        try {
+            const user = await User.findOne({ userId: req.authUserId });
+            if (!user) {
+            return res.status(401).json({ error: "Authentication required." });
+            }
+            setJammingSessionCookie(req, res, user.userId);
+            res.setHeader("Cache-Control", "no-store");
+            const enriched = await buildEnrichedProfilePayload(user, {
+                viewerId: user.userId,
+                isSelf: true,
+            });
+            return res.json({ user: enriched });
+        } catch (err) {
+            return res.status(500).json({ error: err.message });
+        }
+        });
+
         // 2c-bis. Fetch User Account / Profile Details (for Member Since, sync & viewing others)
         app.get("/api/auth/profile", async (req, res) => {
         try {
@@ -3106,19 +3176,15 @@
             io.to(roomCode).emit("room-closed", { roomCode });
             });
 
-            res.clearCookie("connect.sid");
-            res.clearCookie("token");
-            res.clearCookie(JAMMING_SESSION_COOKIE, { path: "/" });
+            clearJammingSessionCookie(req, res);
             res.json({ success: true });
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
         });
 
-        app.post("/api/auth/logout", (_req, res) => {
-        res.clearCookie("connect.sid");
-        res.clearCookie("token");
-        res.clearCookie(JAMMING_SESSION_COOKIE, { path: "/" });
+        app.post("/api/auth/logout", (req, res) => {
+        clearJammingSessionCookie(req, res);
         res.json({ success: true });
         });
 
@@ -3493,7 +3559,9 @@
                 window.opener.postMessage({ type: "JAMMING_OAUTH_SUCCESS", user: user }, window.location.origin);
                 window.close();
               } else {
-                localStorage.setItem("jamming_user", JSON.stringify(user));
+                try {
+                  localStorage.setItem("jamming_user", JSON.stringify(user));
+                } catch (_) {}
                 window.location.replace("/");
               }
             })();

@@ -1688,6 +1688,39 @@ window.addEventListener("DOMContentLoaded", () => {
   let roomChatHasUnread = false;
   const seenFriendRequestIds = new Set();
 
+  const VALID_PRESENCE_KEYS = new Set(["online", "benching", "dnd", "ghosted"]);
+  const LEGACY_PRESENCE_MAP = {
+    idle: "benching",
+    invisible: "ghosted",
+  };
+  const PRESENCE_META = {
+    online: {
+      label: "Online",
+      dotClass: "status-online",
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#22c55e"/></svg>',
+    },
+    benching: {
+      label: "Benching",
+      dotClass: "status-benching",
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#f59e0b"/></svg>',
+    },
+    dnd: {
+      label: "Do Not Disturb",
+      dotClass: "status-dnd",
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#ef4444"/><rect x="3" y="5.1" width="6" height="1.8" rx="0.9" fill="#0b0c18"/></svg>',
+    },
+    ghosted: {
+      label: "Ghosted",
+      dotClass: "status-ghosted",
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="#94a3b8" stroke-width="2"/></svg>',
+    },
+    offline: {
+      label: "Offline",
+      dotClass: "status-offline",
+      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="#94a3b8" stroke-width="2"/></svg>',
+    },
+  };
+
   function formatDmNotifPreview(msg) {
     if (!msg) return "New message";
     if (msg.text) {
@@ -1809,7 +1842,7 @@ window.addEventListener("DOMContentLoaded", () => {
         return;
       }
       const res = await fetch(`/api/auth/profile?userId=${encodeURIComponent(notifEntry.senderId)}`, {
-        credentials: "same-origin",
+        credentials: "include",
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.user) {
@@ -2056,7 +2089,18 @@ window.addEventListener("DOMContentLoaded", () => {
     );
   }
 
+  let authSessionSeq = 0;
   let proxySessionReadyPromise = null;
+
+  function persistCurrentUserLocally(userObj) {
+    try {
+      if (userObj) {
+        localStorage.setItem("jamming_user", JSON.stringify(userObj));
+      } else {
+        localStorage.removeItem("jamming_user");
+      }
+    } catch (_) {}
+  }
 
   function ensureProxySessionReady() {
     if (!currentUser?.userId) return Promise.resolve(false);
@@ -2069,18 +2113,29 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   async function syncCurrentUserFromServer({ clearOnUnauthorized = false } = {}) {
-    if (!currentUser?.userId) return false;
+    const reqAuthSeq = authSessionSeq;
     try {
-      const res = await fetch(`/api/auth/profile?userId=${encodeURIComponent(currentUser.userId)}`, {
+      const res = await fetch("/api/auth/me", {
         credentials: "include",
+        cache: "no-store",
       });
+      if (reqAuthSeq !== authSessionSeq) return Boolean(currentUser);
       const data = await res.json().catch(() => null);
-      if (res.ok && data?.user && currentUser?.userId === data.user.userId) {
+      if (reqAuthSeq !== authSessionSeq) return Boolean(currentUser);
+      const serverUser = data?.user?.userId ? data.user : data?.userId ? data : null;
+      if (res.ok && serverUser) {
+        const prevUserId = currentUser?.userId || "";
         proxySessionReadyPromise = Promise.resolve(true);
-        currentUser = { ...currentUser, ...data.user };
-        localStorage.setItem("jamming_user", JSON.stringify(currentUser));
+        currentUser =
+          prevUserId === serverUser.userId
+            ? { ...currentUser, ...serverUser }
+            : serverUser;
+        persistCurrentUserLocally(currentUser);
         updateProfileUI();
         renderNotificationsPopup();
+        if (!prevUserId || prevUserId !== serverUser.userId) {
+          socket.emit("register-user");
+        }
         if (
           profileViewModal?.classList.contains("active") &&
           !profileViewTargetUser &&
@@ -2101,7 +2156,8 @@ window.addEventListener("DOMContentLoaded", () => {
       }
       if (clearOnUnauthorized && res.status === 401) {
         currentUser = null;
-        localStorage.removeItem("jamming_user");
+        proxySessionReadyPromise = null;
+        persistCurrentUserLocally(null);
         socket.emit("unregister-user");
         return false;
       }
@@ -2110,9 +2166,10 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function completeAuth(userObj) {
+    authSessionSeq += 1;
     currentUser = userObj;
     proxySessionReadyPromise = userObj?.userId ? Promise.resolve(true) : null;
-    localStorage.setItem("jamming_user", JSON.stringify(userObj));
+    persistCurrentUserLocally(userObj);
     currentSpotifyTrack = null;
     partnerSpotifyTrack = null;
     spotifyErrorText = "";
@@ -2143,19 +2200,26 @@ window.addEventListener("DOMContentLoaded", () => {
 
   const savedUser = localStorage.getItem("jamming_user");
   if (savedUser) {
+    let parsedSavedUser = null;
     try {
-      currentUser = JSON.parse(savedUser);
-      updateProfileUI({ updateMobileNavAvatar: false });
-      renderNotificationsPopup();
-      if (currentUser?.userId) {
-        socket.emit("register-user", { userId: currentUser.userId });
-        ensureProxySessionReady();
+      const candidate = JSON.parse(savedUser);
+      if (candidate && typeof candidate === "object" && candidate.userId) {
+        parsedSavedUser = candidate;
+      } else {
+        localStorage.removeItem("jamming_user");
       }
+    } catch (_) {
+      localStorage.removeItem("jamming_user");
+    }
+    if (parsedSavedUser) {
+      currentUser = parsedSavedUser;
+      try {
+        updateProfileUI({ updateMobileNavAvatar: false });
+        renderNotificationsPopup();
+      } catch (_) {}
+      socket.emit("register-user", { userId: currentUser.userId });
       loginSection?.classList.remove("active");
       updateMobileBottomNav();
-    } catch (_) {
-      currentUser = null;
-      localStorage.removeItem("jamming_user");
     }
   }
 
@@ -2435,39 +2499,6 @@ window.addEventListener("DOMContentLoaded", () => {
       return "";
     }
   }
-
-  const VALID_PRESENCE_KEYS = new Set(["online", "benching", "dnd", "ghosted"]);
-  const LEGACY_PRESENCE_MAP = {
-    idle: "benching",
-    invisible: "ghosted",
-  };
-  const PRESENCE_META = {
-    online: {
-      label: "Online",
-      dotClass: "status-online",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#22c55e"/></svg>',
-    },
-    benching: {
-      label: "Benching",
-      dotClass: "status-benching",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#f59e0b"/></svg>',
-    },
-    dnd: {
-      label: "Do Not Disturb",
-      dotClass: "status-dnd",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="5" fill="#ef4444"/><rect x="3" y="5.1" width="6" height="1.8" rx="0.9" fill="#0b0c18"/></svg>',
-    },
-    ghosted: {
-      label: "Ghosted",
-      dotClass: "status-ghosted",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="#94a3b8" stroke-width="2"/></svg>',
-    },
-    offline: {
-      label: "Offline",
-      dotClass: "status-offline",
-      svg: '<svg viewBox="0 0 12 12" width="12" height="12"><circle cx="6" cy="6" r="4" fill="none" stroke="#94a3b8" stroke-width="2"/></svg>',
-    },
-  };
 
   function normalizePresenceKey(raw) {
     const clean = typeof raw === "string" ? raw.trim().toLowerCase() : "";
@@ -3238,7 +3269,7 @@ window.addEventListener("DOMContentLoaded", () => {
         try {
           const res = await fetch(`/api/users/unblock/${encodeURIComponent(targetId)}`, {
             method: "POST",
-            credentials: "same-origin",
+            credentials: "include",
             headers: {
               "Content-Type": "application/json",
               "x-user-id": currentUser.userId,
@@ -3283,7 +3314,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(
         `/api/users/blocked?userId=${encodeURIComponent(currentUser.userId)}`,
-        { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
+        { credentials: "include", headers: { "x-user-id": currentUser.userId } }
       );
       if (!res.ok || seq !== uaBlockedLoadSeq) return;
       const data = await res.json().catch(() => ({}));
@@ -3304,7 +3335,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(
         `/api/auth/profile?userId=${encodeURIComponent(currentUser.userId)}`,
-        { credentials: "same-origin" }
+        { credentials: "include" }
       );
       const data = await res.json().catch(() => null);
       if (res.ok && data?.user && currentUser?.userId === data.user.userId) {
@@ -3380,7 +3411,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const viewerQuery = currentUser?.userId ? `&viewerId=${encodeURIComponent(currentUser.userId)}` : "";
       const res = await fetch(
         `/api/auth/profile?userId=${encodeURIComponent(targetId)}${viewerQuery}`,
-        { credentials: "same-origin" }
+        { credentials: "include" }
       );
       const data = await res.json().catch(() => null);
       if (res.ok && data?.user && profileViewTargetUser?.userId === targetId) {
@@ -3859,7 +3890,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(`/api/user/links/${encodeURIComponent(link.id)}`, {
         method: "DELETE",
-        credentials: "same-origin",
+        credentials: "include",
       });
       const data = await res.json().catch(() => ({}));
       if (!res.ok) {
@@ -4237,7 +4268,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(endpoint, {
         method,
-        credentials: "same-origin",
+        credentials: "include",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ url: checked.url }),
       });
@@ -4739,7 +4770,7 @@ window.addEventListener("DOMContentLoaded", () => {
         const { res, data } = await withAppLoader("UPDATING ACCOUNT...", async () => {
           const response = await fetch("/api/auth/password", {
             method: "PUT",
-            credentials: "same-origin",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({
               userId: currentUser.userId,
@@ -5262,7 +5293,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await withAppLoader("UPDATING ACCOUNT...", async () => {
         const res = await fetch("/api/account/delete", {
           method: "DELETE",
-          credentials: "same-origin",
+          credentials: "include",
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({
             userId: currentUser.userId,
@@ -5626,6 +5657,7 @@ window.addEventListener("DOMContentLoaded", () => {
       uaBlockedUsers = [];
       renderBlockedUsersList();
       socket.emit("unregister-user");
+      authSessionSeq += 1;
       proxySessionReadyPromise = null;
       fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
       localStorage.removeItem("jamming_user");
@@ -5689,7 +5721,7 @@ window.addEventListener("DOMContentLoaded", () => {
         await withAppLoader("SENDING RESET CODE...", async () => {
           const res = await fetch("/api/auth/forgot-password", {
             method: "POST",
-            credentials: "same-origin",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ identifier }),
           });
@@ -5710,7 +5742,7 @@ window.addEventListener("DOMContentLoaded", () => {
         await withAppLoader("RESETTING PASSWORD...", async () => {
           const res = await fetch("/api/auth/reset-password", {
             method: "POST",
-            credentials: "same-origin",
+            credentials: "include",
             headers: { "Content-Type": "application/json" },
             body: JSON.stringify({ identifier, code, newPassword }),
           });
@@ -5752,7 +5784,7 @@ window.addEventListener("DOMContentLoaded", () => {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) return showAuthError(data.error || "Sign in failed.");
-        completeAuth(data);
+        completeAuth(data.user || data);
       });
     } catch (_) {
       showAuthError("Server unreachable. Check if backend is running.");
@@ -5775,7 +5807,7 @@ window.addEventListener("DOMContentLoaded", () => {
         });
         const data = await res.json().catch(() => ({}));
         if (!res.ok) return showAuthError(data.error || "Could not create account.");
-        completeAuth(data);
+        completeAuth(data.user || data);
       });
     } catch (_) {
       showAuthError("Server unreachable. Check if backend is running.");
@@ -12670,7 +12702,7 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const res = await fetch(
         `/api/users/search?userId=${encodeURIComponent(currentUser.userId)}&q=${encodeURIComponent(cleanQuery)}`,
-        { credentials: "same-origin", headers: { "x-user-id": currentUser.userId } }
+        { credentials: "include", headers: { "x-user-id": currentUser.userId } }
       );
       if (!res.ok || seq !== dmUserSearchSeq) return;
       const data = await res.json().catch(() => null);
@@ -14216,7 +14248,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const targetId = dmActiveFriend.friendId;
     const res = await fetch(`/api/users/block/${encodeURIComponent(targetId)}`, {
       method: "POST",
-      credentials: "same-origin",
+      credentials: "include",
       headers: {
         "Content-Type": "application/json",
         "x-user-id": currentUser.userId,
@@ -15150,7 +15182,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!targetId) return;
     try {
       const res = await fetch(`/api/users/${encodeURIComponent(targetId)}`, {
-        credentials: "same-origin",
+        credentials: "include",
       });
       const data = await res.json().catch(() => null);
       if (res.ok && data?.user && dmActiveFriend && (dmActiveFriend.friendId === targetId || dmActiveFriend.userId === targetId)) {
@@ -16261,8 +16293,11 @@ window.addEventListener("DOMContentLoaded", () => {
   async function verifyInitialAuthAndRoute() {
     setAuthPendingState(true);
     try {
-      if (currentUser?.userId) {
-        await syncCurrentUserFromServer({ clearOnUnauthorized: true });
+      const checkPromise = syncCurrentUserFromServer({ clearOnUnauthorized: true });
+      proxySessionReadyPromise = checkPromise;
+      const isAuthenticated = await checkPromise;
+      if (!isAuthenticated && proxySessionReadyPromise === checkPromise) {
+        proxySessionReadyPromise = null;
       }
     } finally {
       setAuthPendingState(false);
