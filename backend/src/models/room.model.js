@@ -45,6 +45,10 @@ const roomSchema = new mongoose.Schema(
       enum: ["temporary", "permanent"],
       default: "temporary",
     },
+    isLocked: {
+      type: Boolean,
+      default: true,
+    },
     participants: [
       {
         userId: String,

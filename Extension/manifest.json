@@ -18,7 +18,7 @@
       "128": "logo.png"
     }
   },
-  "permissions": ["tabs", "storage", "declarativeNetRequest"],
+  "permissions": ["tabs", "storage", "scripting", "declarativeNetRequest"],
   "host_permissions": ["<all_urls>"],
   "declarative_net_request": {
     "rule_resources": [
@@ -40,9 +40,15 @@
       "js": ["video-hook.js"]
     },
     {
+      "matches": ["<all_urls>"],
+      "all_frames": false,
+      "run_at": "document_idle",
+      "js": ["media-detector.js"]
+    },
+    {
       "matches": [
-        "http://localhost:3000/*",
-        "http://127.0.0.1:3000/*",
+        "http://localhost/*",
+        "http://127.0.0.1/*",
         "https://jamming-lsy7.onrender.com/*"
       ],
       "run_at": "document_idle",

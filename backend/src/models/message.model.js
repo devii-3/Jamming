@@ -7,6 +7,12 @@ const messageSchema = new mongoose.Schema(
       required: true,
       index: true,
     },
+    chatScope: {
+      type: String,
+      enum: ["watch", "study"],
+      default: "watch",
+      index: true,
+    },
     senderId: {
       type: String,
       required: true,
@@ -34,6 +40,7 @@ const messageSchema = new mongoose.Schema(
 );
 
 messageSchema.index({ roomCode: 1, createdAt: -1 });
+messageSchema.index({ roomCode: 1, chatScope: 1, createdAt: -1 });
 
 const Message = mongoose.model("Message", messageSchema);
 export default Message;

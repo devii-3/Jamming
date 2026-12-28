@@ -23,6 +23,7 @@
         import Room from "./models/room.model.js";
         import Message from "./models/message.model.js";
         import DirectMessage from "./models/directMessage.model.js";
+        import StudyLog from "./models/studyLog.model.js";
 
         const __filename = fileURLToPath(import.meta.url);
         const __dirname = path.dirname(__filename);
@@ -3142,6 +3143,7 @@
             await DirectMessage.deleteMany({
             $or: [{ senderId: user.userId }, { receiverId: user.userId }],
             });
+            await StudyLog.deleteMany({ userId: user.userId });
             await Room.updateMany(
             { $or: [{ "participants.userId": user.userId }, { controllers: user.userId }] },
             {
@@ -3862,6 +3864,9 @@
                     isStudying: Boolean(entry.isStudying),
                     totalDailySeconds: Math.max(0, Math.floor(Number(entry.totalDailySeconds) || 0)),
                     sessionStartedAt: entry.isStudying ? entry.sessionStartedAt : null,
+                    camOn: Boolean(entry.camOn),
+                    micOn: Boolean(entry.micOn),
+                    currentActivity: entry.currentActivity || null,
                     updatedAt: entry.updatedAt || Date.now(),
                 });
             }
@@ -4046,7 +4051,7 @@
                             hasMedia,
                             isPlaying: Boolean(room.playback?.isPlaying && hasMedia),
                         },
-                        isLocked: true,
+                        isLocked: room.isLocked !== false,
                         isMember,
                         updatedAt: room.updatedAt ? new Date(room.updatedAt).getTime() : 0,
                     };
@@ -4207,7 +4212,7 @@
         return handleJoinRoomByCode(req, res, typeof roomCode === "string" ? roomCode : code);
         });
 
-        // Get saved message history for a room (last 200 messages in chronological order)
+        // Get unified saved message history for a room (last 200 messages)
         app.get("/api/rooms/:roomCode/messages", requireSessionUser, async (req, res) => {
         try {
             const roomCode = String(req.params.roomCode || "").trim();
@@ -4230,6 +4235,320 @@
             res.json(recentDesc.reverse());
         } catch (err) {
             res.status(500).json({ error: err.message });
+        }
+        });
+
+        // --- STUDY LOGS & ROOM REPORTS HELPERS / REST ROUTES ---
+        const STUDY_DATE_KEY_RE = /^\d{4}-\d{2}-\d{2}$/;
+
+        function formatUtcDateKey(dateObj = new Date()) {
+        const y = dateObj.getUTCFullYear();
+        const m = String(dateObj.getUTCMonth() + 1).padStart(2, "0");
+        const d = String(dateObj.getUTCDate()).padStart(2, "0");
+        return `${y}-${m}-${d}`;
+        }
+
+        function sanitizeStudyDateKey(raw) {
+        const clean = typeof raw === "string" ? raw.trim() : "";
+        return STUDY_DATE_KEY_RE.test(clean) ? clean : formatUtcDateKey();
+        }
+
+        function parseDateKeyUtc(dateKey) {
+        const [y, m, d] = dateKey.split("-").map(Number);
+        return new Date(Date.UTC(y, m - 1, d));
+        }
+
+        function shiftDateKey(dateKey, deltaDays) {
+        const dt = parseDateKeyUtc(dateKey);
+        dt.setUTCDate(dt.getUTCDate() + deltaDays);
+        return formatUtcDateKey(dt);
+        }
+
+        function getStudyReportRange(mode, dateKey) {
+        const dt = parseDateKeyUtc(dateKey);
+        if (mode === "week") {
+            const dow = dt.getUTCDay(); // 0=Sun..6=Sat
+            const diffToMon = dow === 0 ? -6 : 1 - dow;
+            const start = new Date(dt);
+            start.setUTCDate(dt.getUTCDate() + diffToMon);
+            const end = new Date(start);
+            end.setUTCDate(start.getUTCDate() + 6);
+            return { rangeStart: formatUtcDateKey(start), rangeEnd: formatUtcDateKey(end) };
+        }
+        if (mode === "month") {
+            const start = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth(), 1));
+            const end = new Date(Date.UTC(dt.getUTCFullYear(), dt.getUTCMonth() + 1, 0));
+            return { rangeStart: formatUtcDateKey(start), rangeEnd: formatUtcDateKey(end) };
+        }
+        return { rangeStart: dateKey, rangeEnd: dateKey };
+        }
+
+        function computeStudyStreak(dailyMap, todayKey) {
+        let cursor = todayKey;
+        if ((dailyMap[cursor] || 0) <= 0) {
+            cursor = shiftDateKey(todayKey, -1);
+        }
+        let streak = 0;
+        for (let i = 0; i < 400; i += 1) {
+            if ((dailyMap[cursor] || 0) > 0) {
+                streak += 1;
+                cursor = shiftDateKey(cursor, -1);
+            } else {
+                break;
+            }
+        }
+        return streak;
+        }
+
+        async function upsertUserStudyLog(userId, rawDateKey, rawSeconds) {
+        if (!userId) return null;
+        const dateKey = sanitizeStudyDateKey(rawDateKey);
+        const num = Number(rawSeconds);
+        const safeSeconds = Number.isFinite(num) ? Math.max(0, Math.min(86400, Math.floor(num))) : 0;
+        const doc = await StudyLog.findOneAndUpdate(
+            { userId, dateKey },
+            {
+                $max: { seconds: safeSeconds },
+                $set: { updatedAt: new Date() },
+            },
+            { upsert: true, new: true, setDefaultsOnInsert: true }
+        ).lean();
+        return doc;
+        }
+
+        app.post("/api/study/log", requireSessionUser, async (req, res) => {
+        try {
+            const authUserId = req.authUserId;
+            const dateKey = sanitizeStudyDateKey(req.body?.dateKey);
+            const doc = await upsertUserStudyLog(authUserId, dateKey, req.body?.totalDailySeconds);
+            const yearAgo = shiftDateKey(dateKey, -370);
+            const myLogs = await StudyLog.find({
+                userId: authUserId,
+                dateKey: { $gte: yearAgo, $lte: dateKey },
+            }).lean();
+            const dailyMap = {};
+            myLogs.forEach((l) => {
+                if (l?.dateKey) dailyMap[l.dateKey] = Math.max(0, Math.floor(Number(l.seconds) || 0));
+            });
+            const streak = computeStudyStreak(dailyMap, dateKey);
+
+            const roomCode = typeof req.body?.roomCode === "string" ? req.body.roomCode.trim() : "";
+            if (roomCode) {
+                const room = await Room.findOne({ roomCode }).lean();
+                const isMember =
+                    room &&
+                    (room.ownerId === authUserId ||
+                        (Array.isArray(room.participants) &&
+                            room.participants.some((p) => p.userId === authUserId)));
+                if (isMember) {
+                    io.to(roomCode).emit("study-reports-updated", {
+                        roomCode,
+                        userId: authUserId,
+                        dateKey,
+                        seconds: doc?.seconds || 0,
+                    });
+                }
+            }
+            return res.json({
+                ok: true,
+                dateKey,
+                seconds: doc?.seconds || 0,
+                streak,
+            });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err.message });
+        }
+        });
+
+        app.get("/api/rooms/:roomCode/study-reports", requireSessionUser, async (req, res) => {
+        try {
+            const authUserId = req.authUserId;
+            const roomCode = String(req.params.roomCode || "").trim();
+            if (!roomCode) return res.status(400).json({ ok: false, error: "Room code is required." });
+            const room = await Room.findOne({ roomCode }).lean();
+            if (!room) return res.status(404).json({ ok: false, error: "Room not found." });
+
+            const participants = Array.isArray(room.participants) ? room.participants : [];
+            const isMember =
+                room.ownerId === authUserId || participants.some((p) => p.userId === authUserId);
+            if (!isMember) {
+                return res.status(403).json({ ok: false, error: "Not authorized for this room." });
+            }
+
+            const mode =
+                req.query.mode === "week" || req.query.mode === "month" ? req.query.mode : "day";
+            const dateKey = sanitizeStudyDateKey(req.query.date);
+            const todayKey = sanitizeStudyDateKey(req.query.today || dateKey);
+            const { rangeStart, rangeEnd } = getStudyReportRange(mode, dateKey);
+
+            // Unique member map
+            const memberMap = new Map();
+            participants.forEach((p) => {
+                if (p?.userId) {
+                    memberMap.set(p.userId, {
+                        userId: p.userId,
+                        fullName: String(p.fullName || "Jammer").trim() || "Jammer",
+                        profilePic: String(p.profilePic || "img/dev.jpg"),
+                    });
+                }
+            });
+            if (!memberMap.has(authUserId)) {
+                const me = await User.findOne({ userId: authUserId }).select("userId fullName profilePic").lean();
+                memberMap.set(authUserId, {
+                    userId: authUserId,
+                    fullName: String(me?.fullName || "You").trim() || "You",
+                    profilePic: String(me?.profilePic || "img/dev.jpg"),
+                });
+            }
+            const memberIds = Array.from(memberMap.keys());
+
+            const rangeLogs = await StudyLog.find({
+                userId: { $in: memberIds },
+                dateKey: { $gte: rangeStart, $lte: rangeEnd },
+            }).lean();
+
+            const totalsByUser = new Map();
+            const includesToday = todayKey >= rangeStart && todayKey <= rangeEnd;
+            const liveStateMap = roomStudyStates.get(roomCode);
+
+            rangeLogs.forEach((log) => {
+                const uid = log.userId;
+                totalsByUser.set(uid, (totalsByUser.get(uid) || 0) + Math.max(0, Math.floor(Number(log.seconds) || 0)));
+            });
+
+            // Fold live study seconds if today is inside selected range and live value exceeds stored today row
+            if (includesToday && liveStateMap) {
+                const storedTodayByUser = new Map();
+                rangeLogs.forEach((log) => {
+                    if (log.dateKey === todayKey) {
+                        storedTodayByUser.set(log.userId, Math.max(0, Math.floor(Number(log.seconds) || 0)));
+                    }
+                });
+                const now = Date.now();
+                liveStateMap.forEach((entry, uid) => {
+                    if (!memberMap.has(uid)) return;
+                    const base = Math.max(0, Math.floor(Number(entry?.totalDailySeconds) || 0));
+                    const liveSec =
+                        entry?.isStudying && entry?.sessionStartedAt
+                            ? base + Math.max(0, Math.floor((now - Number(entry.sessionStartedAt)) / 1000))
+                            : base;
+                    const storedToday = storedTodayByUser.get(uid) || 0;
+                    if (liveSec > storedToday) {
+                        totalsByUser.set(uid, (totalsByUser.get(uid) || 0) + (liveSec - storedToday));
+                    }
+                });
+            }
+
+            // Full history map for ALL room members (Day calendar, Week 5-bar, Month 12-bar, and streak)
+            const calDt = parseDateKeyUtc(dateKey);
+            const rawYear = Number(req.query.year);
+            const targetYear =
+                Number.isFinite(rawYear) && rawYear >= 2000 && rawYear <= 2100
+                    ? Math.floor(rawYear)
+                    : calDt.getUTCFullYear();
+            const yearStart = `${targetYear}-01-01`;
+            const yearEnd = `${targetYear}-12-31`;
+            const monthStartRaw = formatUtcDateKey(new Date(Date.UTC(calDt.getUTCFullYear(), calDt.getUTCMonth(), 1)));
+            const monthEndRaw = formatUtcDateKey(new Date(Date.UTC(calDt.getUTCFullYear(), calDt.getUTCMonth() + 1, 0)));
+            const monthStartPadded = shiftDateKey(monthStartRaw, -6);
+            const monthEndPadded = shiftDateKey(monthEndRaw, 6);
+            const streakStart = shiftDateKey(todayKey, -370);
+            let queryStart = monthStartPadded < streakStart ? monthStartPadded : streakStart;
+            if (rangeStart < queryStart) queryStart = rangeStart;
+            if (yearStart < queryStart) queryStart = yearStart;
+            let queryEnd = monthEndPadded > todayKey ? monthEndPadded : todayKey;
+            if (rangeEnd > queryEnd) queryEnd = rangeEnd;
+            if (yearEnd > queryEnd) queryEnd = yearEnd;
+
+            const allMemberLogs = await StudyLog.find({
+                userId: { $in: memberIds },
+                dateKey: { $gte: queryStart, $lte: queryEnd },
+            }).lean();
+
+            const dailyMapByUser = {};
+            memberIds.forEach((uid) => {
+                dailyMapByUser[uid] = {};
+            });
+            allMemberLogs.forEach((l) => {
+                if (!l?.userId || !l?.dateKey) return;
+                if (!dailyMapByUser[l.userId]) dailyMapByUser[l.userId] = {};
+                dailyMapByUser[l.userId][l.dateKey] = Math.max(
+                    dailyMapByUser[l.userId][l.dateKey] || 0,
+                    Math.max(0, Math.floor(Number(l.seconds) || 0))
+                );
+            });
+
+            // Fold live study seconds for today into every member's dailyMap
+            if (liveStateMap) {
+                const now = Date.now();
+                liveStateMap.forEach((entry, uid) => {
+                    if (!memberMap.has(uid)) return;
+                    const base = Math.max(0, Math.floor(Number(entry?.totalDailySeconds) || 0));
+                    const liveSec =
+                        entry?.isStudying && entry?.sessionStartedAt
+                            ? base + Math.max(0, Math.floor((now - Number(entry.sessionStartedAt)) / 1000))
+                            : base;
+                    if (!dailyMapByUser[uid]) dailyMapByUser[uid] = {};
+                    if (liveSec > (dailyMapByUser[uid][todayKey] || 0)) {
+                        dailyMapByUser[uid][todayKey] = liveSec;
+                    }
+                });
+            }
+
+            const yearPrefix = `${targetYear}-`;
+            const buildMonthlyTotals = (map) => {
+                const totals = new Array(12).fill(0);
+                Object.entries(map || {}).forEach(([k, v]) => {
+                    if (!k.startsWith(yearPrefix)) return;
+                    const mIdx = Number(k.slice(5, 7)) - 1;
+                    if (mIdx >= 0 && mIdx < 12) {
+                        totals[mIdx] += Math.max(0, Math.floor(Number(v) || 0));
+                    }
+                });
+                return totals;
+            };
+
+            const myDailyMap = dailyMapByUser[authUserId] || {};
+            const myStreak = computeStudyStreak(myDailyMap, todayKey);
+
+            const members = memberIds
+                .map((uid) => {
+                    const info = memberMap.get(uid);
+                    const liveEntry = liveStateMap?.get(uid);
+                    const userDailyMap = dailyMapByUser[uid] || {};
+                    const userStreak = computeStudyStreak(userDailyMap, todayKey);
+                    return {
+                        userId: uid,
+                        fullName: info.fullName,
+                        profilePic: info.profilePic,
+                        isSelf: uid === authUserId,
+                        isStudying: Boolean(liveEntry?.isStudying),
+                        seconds: totalsByUser.get(uid) || 0,
+                        streak: userStreak,
+                        dailyMap: userDailyMap,
+                        monthlyTotals: buildMonthlyTotals(userDailyMap),
+                    };
+                })
+                .sort((a, b) => {
+                    if (b.seconds !== a.seconds) return b.seconds - a.seconds;
+                    if (a.isSelf !== b.isSelf) return a.isSelf ? -1 : 1;
+                    return a.fullName.localeCompare(b.fullName);
+                });
+
+            return res.json({
+                ok: true,
+                mode,
+                year: targetYear,
+                dateKey,
+                todayKey,
+                rangeStart,
+                rangeEnd,
+                myStreak,
+                myDailyMap,
+                members,
+            });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err.message });
         }
         });
 
@@ -6457,6 +6776,7 @@
 
             const savedMsg = await Message.create({
                 roomCode: cleanCode,
+                chatScope: "watch",
                 senderId: authUserId,
                 senderName: String(senderName).slice(0, 60),
                 text: cleanText,
@@ -6558,7 +6878,7 @@
         socket.on("room-hub-update", async (payload = {}, ack) => {
             const respond = typeof ack === "function" ? ack : () => {};
             try {
-                const { roomCode, roomName, roomDescription, hubBackground } = payload || {};
+                const { roomCode, roomName, roomDescription, hubBackground, isLocked } = payload || {};
                 if (typeof roomCode !== "string" || !roomCode.trim()) {
                     return respond({ ok: false, error: "Room code is required." });
                 }
@@ -6596,6 +6916,12 @@
                     }
                     updates.roomName = nextName;
                 }
+                if (isLocked !== undefined) {
+                    if (!isOwner) {
+                        return respond({ ok: false, error: "Only the room host can lock or unlock this room." });
+                    }
+                    updates.isLocked = Boolean(isLocked);
+                }
                 if (roomDescription !== undefined) {
                     updates.roomDescription = sanitizeRoomDescriptionInput(roomDescription);
                 }
@@ -6618,6 +6944,13 @@
                 );
                 if (updatedRoom) {
                     io.to(cleanCode).emit("room-updated", updatedRoom);
+                    if (updates.isLocked !== undefined) {
+                        const pubId = await ensureRoomPublicId(updatedRoom);
+                        io.emit("active-rooms-updated", {
+                            publicId: pubId,
+                            isLocked: updatedRoom.isLocked !== false,
+                        });
+                    }
                 }
                 return respond({ ok: true, room: updatedRoom });
             } catch (err) {
@@ -6628,7 +6961,26 @@
 
         // --- REAL-TIME STUDY FOCUS TIMER SYNC (uses shared module-level roomStudyStates) ---
 
-        function sanitizeStudyTimerPayload(payload, authUserId, mode) {
+        function sanitizeStudyActivity(raw) {
+            if (!raw || typeof raw !== "object" || raw.isPlaying !== true) return null;
+            const strip = (s, max) =>
+                typeof s === "string"
+                    ? s.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, max)
+                    : "";
+            const platform = strip(raw.platform || raw.app, 32);
+            const title = strip(raw.title, 120);
+            if (!platform || !title) return null;
+            const rawKey = typeof raw.platformKey === "string" ? raw.platformKey.toLowerCase() : "";
+            const platformKey = rawKey.replace(/[^a-z0-9-]+/g, "").slice(0, 24) || "other";
+            return {
+                platform,
+                platformKey,
+                title,
+                isPlaying: true,
+            };
+        }
+
+        function sanitizeStudyTimerPayload(payload, authUserId, mode, prevEntry = null) {
             const subject = typeof payload?.subject === "string"
                 ? payload.subject.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, 60)
                 : "";
@@ -6646,12 +6998,29 @@
                         ? rawStarted
                         : now;
             }
+            const currentActivity =
+                payload && Object.prototype.hasOwnProperty.call(payload, "currentActivity")
+                    ? sanitizeStudyActivity(payload.currentActivity)
+                    : prevEntry?.currentActivity || null;
+            const camOn = mode === "stop"
+                ? false
+                : typeof payload?.camOn === "boolean"
+                ? payload.camOn
+                : Boolean(prevEntry?.camOn);
+            const micOn = mode === "stop"
+                ? false
+                : typeof payload?.micOn === "boolean"
+                ? payload.micOn
+                : Boolean(prevEntry?.micOn);
             return {
                 userId: authUserId,
                 subject,
                 isStudying,
                 totalDailySeconds,
                 sessionStartedAt,
+                camOn,
+                micOn,
+                currentActivity,
                 updatedAt: now,
             };
         }
@@ -6676,8 +7045,23 @@
                     roomStudyStates.set(rawRoomId, stateMap);
                 }
 
-                const entry = sanitizeStudyTimerPayload(payload, authUserId, mode);
+                const prevEntry = stateMap.get(authUserId) || null;
+                const entry = sanitizeStudyTimerPayload(payload, authUserId, mode, prevEntry);
                 stateMap.set(authUserId, entry);
+
+                if (entry.totalDailySeconds > 0) {
+                    const logDateKey = sanitizeStudyDateKey(payload?.dateKey);
+                    upsertUserStudyLog(authUserId, logDateKey, entry.totalDailySeconds)
+                        .then((doc) => {
+                            io.to(rawRoomId).emit("study-reports-updated", {
+                                roomCode: rawRoomId,
+                                userId: authUserId,
+                                dateKey: logDateKey,
+                                seconds: doc?.seconds || entry.totalDailySeconds,
+                            });
+                        })
+                        .catch(() => {});
+                }
 
                 io.to(rawRoomId).emit("study-timer-update", {
                     roomId: rawRoomId,
@@ -6695,6 +7079,115 @@
         socket.on("study-timer-start", (payload = {}) => handleStudyTimerEvent(socket, payload, "start"));
         socket.on("study-timer-pause", (payload = {}) => handleStudyTimerEvent(socket, payload, "pause"));
         socket.on("study-timer-stop", (payload = {}) => handleStudyTimerEvent(socket, payload, "stop"));
+
+        socket.on("study-activity-update", async (payload = {}) => {
+            try {
+                const rawRoomId =
+                    typeof payload?.roomId === "string" && payload.roomId.trim()
+                        ? payload.roomId.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                if (!rawRoomId || !socket.rooms.has(rawRoomId)) return;
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) return;
+
+                let stateMap = roomStudyStates.get(rawRoomId);
+                if (!stateMap) {
+                    stateMap = new Map();
+                    roomStudyStates.set(rawRoomId, stateMap);
+                }
+                const prev = stateMap.get(authUserId) || {
+                    userId: authUserId,
+                    subject: "",
+                    isStudying: false,
+                    totalDailySeconds: 0,
+                    sessionStartedAt: null,
+                    camOn: false,
+                    micOn: false,
+                };
+                const entry = {
+                    ...prev,
+                    currentActivity: sanitizeStudyActivity(payload?.currentActivity),
+                    updatedAt: Date.now(),
+                };
+                stateMap.set(authUserId, entry);
+                io.to(rawRoomId).emit("study-timer-update", { roomId: rawRoomId, ...entry });
+            } catch (err) {
+                console.error("study-activity-update error:", err.message);
+            }
+        });
+
+        socket.on("study-media-state", async (payload = {}) => {
+            try {
+                const rawRoomId =
+                    typeof payload?.roomId === "string" && payload.roomId.trim()
+                        ? payload.roomId.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                if (!rawRoomId || !socket.rooms.has(rawRoomId)) return;
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) return;
+
+                let stateMap = roomStudyStates.get(rawRoomId);
+                if (!stateMap) {
+                    stateMap = new Map();
+                    roomStudyStates.set(rawRoomId, stateMap);
+                }
+                const prev = stateMap.get(authUserId) || {
+                    userId: authUserId,
+                    subject: "",
+                    isStudying: false,
+                    totalDailySeconds: 0,
+                    sessionStartedAt: null,
+                    currentActivity: null,
+                };
+                const entry = {
+                    ...prev,
+                    camOn: Boolean(payload?.camOn),
+                    micOn: Boolean(payload?.micOn),
+                    updatedAt: Date.now(),
+                };
+                stateMap.set(authUserId, entry);
+                io.to(rawRoomId).emit("study-timer-update", { roomId: rawRoomId, ...entry });
+                io.to(rawRoomId).emit("study-media-state", {
+                    roomId: rawRoomId,
+                    userId: authUserId,
+                    camOn: entry.camOn,
+                    micOn: entry.micOn,
+                    fromSocketId: socket.id,
+                });
+            } catch (err) {
+                console.error("study-media-state error:", err.message);
+            }
+        });
+
+        socket.on("study-log-sync", async (payload = {}) => {
+            try {
+                const rawRoomId =
+                    typeof payload?.roomId === "string" && payload.roomId.trim()
+                        ? payload.roomId.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                if (!rawRoomId || !socket.rooms.has(rawRoomId)) return;
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) return;
+                const rawTotal = Number(payload?.totalDailySeconds);
+                if (!Number.isFinite(rawTotal) || rawTotal <= 0) return;
+                const dateKey = sanitizeStudyDateKey(payload?.dateKey);
+                const doc = await upsertUserStudyLog(authUserId, dateKey, rawTotal);
+                io.to(rawRoomId).emit("study-reports-updated", {
+                    roomCode: rawRoomId,
+                    userId: authUserId,
+                    dateKey,
+                    seconds: doc?.seconds || Math.floor(rawTotal),
+                });
+            } catch (err) {
+                console.error("study-log-sync error:", err.message);
+            }
+        });
 
         socket.on("study-timer-request-sync", async (payload = {}, ack) => {
             const respond = typeof ack === "function" ? ack : () => {};
@@ -6772,6 +7265,46 @@
 
                 if (Array.isArray(room.participants) && room.participants.length >= 50) {
                     respond({ ok: false, error: "Room is full (max 50 people allowed)." });
+                    return;
+                }
+
+                // Instant join when room is unlocked (still never exposes roomCode in Active Rooms listing)
+                if (room.isLocked === false) {
+                    const requesterEntry = {
+                        userId: requester.userId,
+                        fullName: requester.fullName || "Jammer",
+                        profilePic: sanitizeProfilePicInput(requester.profilePic) || "img/dev.jpg",
+                    };
+                    const updatedRoom = await Room.findOneAndUpdate(
+                        {
+                            roomCode: targetRoomCode,
+                            "participants.userId": { $ne: requester.userId },
+                            "participants.49": { $exists: false },
+                        },
+                        { $push: { participants: requesterEntry } },
+                        { returnDocument: "after" }
+                    );
+                    let finalRoom = updatedRoom;
+                    if (!finalRoom) {
+                        const recheck = await Room.findOne({ roomCode: targetRoomCode }).lean();
+                        if (!recheck) {
+                            respond({ ok: false, error: "Room is no longer active." });
+                            return;
+                        }
+                        if (!recheck.participants?.some((p) => p?.userId === requester.userId)) {
+                            respond({ ok: false, error: "Room is full (max 50 people allowed)." });
+                            return;
+                        }
+                        finalRoom = recheck;
+                    }
+                    grantRoomAuthorization(targetRoomCode, requester.userId);
+                    const roomObj = finalRoom.toObject ? finalRoom.toObject() : { ...finalRoom };
+                    roomObj.publicId = publicId;
+                    roomObj.mediaType = roomObj.mediaType || inferMediaTypeFromUrl(roomObj.mediaUrl);
+                    roomObj.playback = getEffectivePlayback(roomObj);
+                    roomObj.queue = formatRoomQueue(roomObj.queue);
+                    io.to(targetRoomCode).emit("room-updated", roomObj);
+                    respond({ ok: true, status: "approved", publicId, room: roomObj });
                     return;
                 }
 
@@ -7661,6 +8194,51 @@
             from: fromUserId,
             fromSocketId: socket.id,
             }).catch(() => {});
+        });
+
+        // --- ISOLATED STUDY FOCUS WEBRTC SIGNALING (strictly separate from Call drawer) ---
+        socket.on("study-rtc-offer", (payload = {}) => {
+            const cleanCode = getAuthorizedRoomCode(payload);
+            if (!cleanCode || !payload?.offer) return;
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            emitWebRtcSignal(cleanCode, "study-rtc-offer", payload, {
+                offer: payload.offer,
+                from: fromUserId,
+                fromSocketId: socket.id,
+            }).catch(() => {});
+        });
+
+        socket.on("study-rtc-answer", (payload = {}) => {
+            const cleanCode = getAuthorizedRoomCode(payload);
+            if (!cleanCode || !payload?.answer) return;
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            emitWebRtcSignal(cleanCode, "study-rtc-answer", payload, {
+                answer: payload.answer,
+                from: fromUserId,
+                fromSocketId: socket.id,
+            }).catch(() => {});
+        });
+
+        socket.on("study-rtc-ice", (payload = {}) => {
+            const cleanCode = getAuthorizedRoomCode(payload);
+            if (!cleanCode || !payload?.candidate) return;
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            emitWebRtcSignal(cleanCode, "study-rtc-ice", payload, {
+                candidate: payload.candidate,
+                from: fromUserId,
+                fromSocketId: socket.id,
+            }).catch(() => {});
+        });
+
+        socket.on("study-rtc-stop", (payload = {}) => {
+            const cleanCode = getAuthorizedRoomCode(payload);
+            if (!cleanCode) return;
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            socket.to(cleanCode).emit("study-rtc-stop", {
+                roomCode: cleanCode,
+                from: fromUserId,
+                fromSocketId: socket.id,
+            });
         });
 
         socket.on("webrtc-call-end", (payload = {}) => {
