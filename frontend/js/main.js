@@ -15,6 +15,83 @@ window.addEventListener("DOMContentLoaded", () => {
   let activeRoomCode = null;
   let activeSocialView = false;
   let activeDmFriendId = null;
+
+  // =========================================================================
+  // VIEW STATE PERSISTENCE (sessionStorage across all viewport sizes)
+  // =========================================================================
+  const VIEW_STATE_KEY = "jamming_last_view_state";
+  let isRestoringViewState = true;
+  let restoredRoomSnapshot = null;
+  let viewStateProvider = null;
+
+  function readSavedViewState() {
+    try {
+      const raw = sessionStorage.getItem(VIEW_STATE_KEY);
+      if (!raw) return null;
+      const parsed = JSON.parse(raw);
+      return parsed && typeof parsed === "object" ? parsed : null;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  function saveViewState(overrides = {}) {
+    if (isRestoringViewState) return;
+    try {
+      const curPath = normalizeRoutePath(window.location.pathname) || "/";
+      const hubSnap = typeof viewStateProvider === "function" ? viewStateProvider() || {} : {};
+      const next = {
+        path: curPath,
+        activeSettingsTab: typeof activeSettingsTab === "string" ? activeSettingsTab : "account",
+        settingsDetailOpen: Boolean(settingsModalShell?.classList.contains("is-detail-open")),
+        roomCode: activeRoomCode || null,
+        roomMode: activeRoomCode ? hubSnap.roomMode || "hub" : null,
+        hubOpenPanels: activeRoomCode
+          ? {
+              studyOpen: Boolean(hubSnap.studyOpen),
+              studyTab: hubSnap.studyTab || "timer",
+              studyView: hubSnap.studyView || "hub",
+              studySubjectId: hubSnap.studySubjectId || null,
+              leftDrawer: hubSnap.leftDrawer || null,
+              reportsMode: hubSnap.reportsMode || "day",
+              chatOpen: Boolean(hubSnap.chatOpen),
+              lastFocusedPanel: hubSnap.lastFocusedPanel || null,
+              centerTasksHidden: Boolean(hubSnap.centerTasksHidden),
+            }
+          : null,
+        watchQueueOpen: activeRoomCode ? Boolean(isRoomQueueOpen) : false,
+        ...overrides,
+        updatedAt: Date.now(),
+      };
+      sessionStorage.setItem(VIEW_STATE_KEY, JSON.stringify(next));
+    } catch (_) {}
+  }
+
+  function clearSavedRoomState() {
+    try {
+      const existing = readSavedViewState();
+      if (!existing) return;
+      const next = {
+        ...existing,
+        path: existing.path && existing.path.startsWith("/room/") ? "/" : existing.path || "/",
+        roomCode: null,
+        roomMode: null,
+        hubOpenPanels: null,
+        watchQueueOpen: false,
+        updatedAt: Date.now(),
+      };
+      sessionStorage.setItem(VIEW_STATE_KEY, JSON.stringify(next));
+    } catch (_) {}
+  }
+
+  function clearAllSavedViewState() {
+    try {
+      sessionStorage.removeItem(VIEW_STATE_KEY);
+    } catch (_) {}
+  }
+
+  window.addEventListener("beforeunload", () => saveViewState());
+  window.addEventListener("pagehide", () => saveViewState());
   let roomSocialFriendId = null;
   let roomSocialFriend = null;
   let roomSocialMessages = [];
@@ -62,6 +139,8 @@ window.addEventListener("DOMContentLoaded", () => {
   let pendingOpenTabTimer = null;
   let extRemoteSyncSuppressUntil = 0;
   const renderedMessageIds = new Set();
+  const renderedRoomMessages = new Map();
+  let roomMsgClientSeq = 0;
 
   // =========================================================================
   // REUSABLE FROSTED-GLASS LOADING OVERLAY CONTROLLER
@@ -401,7 +480,9 @@ window.addEventListener("DOMContentLoaded", () => {
   const settingThemeBtns = settingThemeGroup
     ? settingThemeGroup.querySelectorAll(".cs-seg-btn[data-theme]")
     : [];
+  const settingsUploadBgBtn = document.getElementById("settings-upload-bg-btn");
   const settingsChangeBgBtn = document.getElementById("settings-change-bg-btn");
+  const settingsBgFileInput = document.getElementById("settings-bg-file-input");
   const settingBlurSlider = document.getElementById("setting-blur-slider");
   const settingBlurValue = document.getElementById("setting-blur-value");
   const settingCompactChat = document.getElementById("setting-compact-chat");
@@ -1338,7 +1419,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (fromPopState && activeRoomCode) {
           partnerSpotifyTrack = null;
           renderSpotifyPresenceIndicators();
-          resetRoomView(true);
+          resetRoomView(true, true);
           return;
         }
 
@@ -1419,7 +1500,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (activeRoomCode) {
           partnerSpotifyTrack = null;
           renderSpotifyPresenceIndicators();
-          resetRoomView(true);
+          resetRoomView(true, true);
         }
 
         activeSocialView = true;
@@ -1503,6 +1584,7 @@ window.addEventListener("DOMContentLoaded", () => {
       await syncViewToPath(fallbackPath, { fromPopState });
     } finally {
       updateMobileBottomNav();
+      saveViewState();
     }
   }
 
@@ -1642,9 +1724,82 @@ window.addEventListener("DOMContentLoaded", () => {
     "https://images.unsplash.com/photo-1568607689150-17e625c1586e?auto=format&fit=crop&w=1920&q=80",
   ];
 
+  const CUSTOM_BG_STORAGE_KEY = "jamming_custom_bg_data_url";
   let activeBgLoadSeq = 0;
 
+  function applyCustomBackgroundDataUrl(dataUrl, { persist = false } = {}) {
+    const safe = typeof dataUrl === "string" ? dataUrl.trim() : "";
+    if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(safe)) return false;
+    const loadSeq = ++activeBgLoadSeq;
+    const img = new Image();
+    img.onload = () => {
+      if (loadSeq !== activeBgLoadSeq) return;
+      document.body.style.setProperty("--app-bg-image", `url("${safe}")`);
+    };
+    img.onerror = () => {
+      if (loadSeq !== activeBgLoadSeq) return;
+      showGlobalToast("Could not load that image file.");
+    };
+    img.src = safe;
+    if (persist) {
+      try {
+        localStorage.setItem(CUSTOM_BG_STORAGE_KEY, safe);
+        showGlobalToast("Custom wallpaper applied.");
+      } catch (_) {
+        showGlobalToast("Custom wallpaper applied for this session (too large to save).");
+      }
+    }
+    return true;
+  }
+
+  function resizeAppWallpaperDataUrl(dataUrl, maxDim = 1920) {
+    return new Promise((resolve) => {
+      const img = new Image();
+      img.onload = () => {
+        const w = img.naturalWidth || img.width || 0;
+        const h = img.naturalHeight || img.height || 0;
+        if (!w || !h) {
+          resolve(dataUrl);
+          return;
+        }
+        const scale = Math.min(1, maxDim / Math.max(w, h));
+        const cw = Math.max(1, Math.round(w * scale));
+        const ch = Math.max(1, Math.round(h * scale));
+        try {
+          const canvas = document.createElement("canvas");
+          canvas.width = cw;
+          canvas.height = ch;
+          const ctx = canvas.getContext("2d");
+          if (!ctx) {
+            resolve(dataUrl);
+            return;
+          }
+          ctx.drawImage(img, 0, 0, cw, ch);
+          const jpeg = canvas.toDataURL("image/jpeg", 0.86);
+          resolve(jpeg.length < dataUrl.length ? jpeg : dataUrl);
+        } catch (_) {
+          resolve(dataUrl);
+        }
+      };
+      img.onerror = () => resolve(dataUrl);
+      img.src = dataUrl;
+    });
+  }
+
   function applyRandomBackground(forceNew = true) {
+    if (!forceNew) {
+      try {
+        const savedCustomBg = localStorage.getItem(CUSTOM_BG_STORAGE_KEY);
+        if (savedCustomBg && applyCustomBackgroundDataUrl(savedCustomBg, { persist: false })) {
+          return;
+        }
+      } catch (_) {}
+    } else {
+      try {
+        localStorage.removeItem(CUSTOM_BG_STORAGE_KEY);
+      } catch (_) {}
+    }
+
     if (!BG_WALLPAPERS.length) return;
     const rawLast = localStorage.getItem("jamming_bg_index");
     const parsedLast = rawLast !== null ? Number.parseInt(rawLast, 10) : -1;
@@ -2234,8 +2389,9 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function resetRoomView(emitCallEnd = true) {
+  function resetRoomView(emitCallEnd = true, clearPersistedRoom = false) {
     closeRoomSocialPopup();
+    if (clearPersistedRoom) clearSavedRoomState();
     endCall(emitCallEnd && Boolean(activeRoomCode && currentUser));
     if (activeRoomCode && currentUser) {
       socket.emit("leave-room", { roomCode: activeRoomCode, user: currentUser });
@@ -2250,6 +2406,16 @@ window.addEventListener("DOMContentLoaded", () => {
     setRoomAppsOpen(false);
     closeRoomAppStage();
     setRoomQueueOpen(false);
+    if (
+      activeRoomCode &&
+      lastRestoredWatchQueueOpen &&
+      !section2?.classList.contains("hub-mode")
+    ) {
+      lastRestoredWatchQueueOpen = false;
+      setRoomQueueOpen(true);
+    } else {
+      lastRestoredWatchQueueOpen = false;
+    }
     stopDriftSyncLoop();
     roomQueue = [];
     queueAutoAdvanceInFlight = false;
@@ -2282,6 +2448,7 @@ window.addEventListener("DOMContentLoaded", () => {
     clearTimeout(copyMobRoomCodeTimer);
     destroyActivePlayer();
     renderedMessageIds.clear();
+    renderedRoomMessages.clear();
     if (messagesContainer) messagesContainer.innerHTML = "";
     if (searchInput) searchInput.value = "";
     activeRoomBadge?.classList.remove("is-copied");
@@ -4174,6 +4341,7 @@ window.addEventListener("DOMContentLoaded", () => {
       renderSpotifyAccountCard();
       renderConnectionsWebsiteRow();
     }
+    saveViewState();
   }
 
   function filterSettingsSidebar(rawQuery) {
@@ -4218,6 +4386,7 @@ window.addEventListener("DOMContentLoaded", () => {
   settingsBackBtn?.addEventListener("click", () => {
     settingsModalShell?.classList.remove("is-detail-open");
     settingsSidebarCloseBtn?.focus();
+    saveViewState();
   });
   settingsModal?.addEventListener("click", (e) => {
     if (e.target === settingsModal) dismissSettingsModal();
@@ -4230,6 +4399,7 @@ window.addEventListener("DOMContentLoaded", () => {
         settingsModalShell?.classList.add("is-detail-open");
         closeSettingsBtn?.focus();
       }
+      saveViewState();
     });
   });
 
@@ -4399,6 +4569,26 @@ window.addEventListener("DOMContentLoaded", () => {
       saveAppSettings();
       applyLivePreferences();
     });
+  });
+  settingsUploadBgBtn?.addEventListener("click", () => {
+    settingsBgFileInput?.click();
+  });
+  settingsBgFileInput?.addEventListener("change", () => {
+    const file = settingsBgFileInput.files?.[0];
+    settingsBgFileInput.value = "";
+    if (!file || !file.type?.startsWith("image/")) {
+      if (file) showGlobalToast("Please select a valid image file.");
+      return;
+    }
+    const reader = new FileReader();
+    reader.onload = async () => {
+      const raw = typeof reader.result === "string" ? reader.result : "";
+      if (!raw) return;
+      const finalUrl = raw.length > 1500000 ? await resizeAppWallpaperDataUrl(raw) : raw;
+      applyCustomBackgroundDataUrl(finalUrl, { persist: true });
+    };
+    reader.onerror = () => showGlobalToast("Could not read image file.");
+    reader.readAsDataURL(file);
   });
   settingsChangeBgBtn?.addEventListener("click", () => {
     applyRandomBackground(true);
@@ -5613,12 +5803,49 @@ window.addEventListener("DOMContentLoaded", () => {
         closeSocialUserInfoModal();
         return;
       }
+      if (createModal?.classList.contains("active")) {
+        createModal.classList.remove("active");
+        return;
+      }
+      if (joinModal?.classList.contains("active")) {
+        if (joinRoomsCodePanel?.classList.contains("is-open")) {
+          setJoinCodePanelOpen(false, { resetValue: true });
+          joinRoomsEnterCodeBtn?.focus();
+          return;
+        }
+        closeJoinModal();
+        return;
+      }
+      if (isRoomAppsOpen) {
+        setRoomAppsOpen(false);
+        return;
+      }
+      if (roomAppStageEl) {
+        closeRoomAppStage();
+        return;
+      }
+      if (isRoomUsersOpen) {
+        setRoomUsersPopoverOpen(false);
+        return;
+      }
+      if (isRoomMobileMenuOpen) {
+        setRoomMobileMenuOpen(false);
+        return;
+      }
+      if (document.querySelector(".notif-popup.show")) {
+        closeOpenNotifPopups();
+        return;
+      }
       if (dmHeaderMoreMenu && !dmHeaderMoreMenu.hidden) {
         closeDmHeaderMoreMenu();
         return;
       }
       if ((dmAttachPopover && !dmAttachPopover.hidden) || (dmEmojiPopover && !dmEmojiPopover.hidden)) {
         closeDmPopovers();
+        return;
+      }
+      if (window.__jammingHandleHubStudyEscape?.()) {
+        return;
       }
       closeDmMessageMenus();
       return;
@@ -5675,6 +5902,7 @@ window.addEventListener("DOMContentLoaded", () => {
       proxySessionReadyPromise = null;
       fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
       localStorage.removeItem("jamming_user");
+      clearAllSavedViewState();
       currentUser = null;
       resetMobileNavAvatar();
       renderNotificationsPopup();
@@ -6729,6 +6957,7 @@ window.addEventListener("DOMContentLoaded", () => {
         } catch (_) {}
       }
     }
+    saveViewState();
   }
 
   function emitQueueAdd(rawUrl, title = "") {
@@ -6911,18 +7140,6 @@ window.addEventListener("DOMContentLoaded", () => {
       !roomMobileMenuAnchor.contains(e.target)
     ) {
       setRoomMobileMenuOpen(false);
-    }
-  });
-
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape") {
-      if (roomAppStageEl) closeRoomAppStage();
-      if (isRoomAppsOpen) setRoomAppsOpen(false);
-      if (isRoomUsersOpen) setRoomUsersPopoverOpen(false);
-      if (isRoomMobileMenuOpen) setRoomMobileMenuOpen(false);
-      if (dmEmojiPopover && !dmEmojiPopover.hidden) closeDmPopovers();
-      if (dmAttachPopover && !dmAttachPopover.hidden) closeDmPopovers();
-      if (document.querySelector(".notif-popup.show")) closeOpenNotifPopups();
     }
   });
 
@@ -7192,6 +7409,16 @@ window.addEventListener("DOMContentLoaded", () => {
     setRoomAppsOpen(false);
     closeRoomAppStage();
     setRoomQueueOpen(false);
+    if (
+      activeRoomCode &&
+      lastRestoredWatchQueueOpen &&
+      !section2?.classList.contains("hub-mode")
+    ) {
+      lastRestoredWatchQueueOpen = false;
+      setRoomQueueOpen(true);
+    } else {
+      lastRestoredWatchQueueOpen = false;
+    }
     roomQueue = Array.isArray(room?.queue) ? room.queue : [];
     queueAutoAdvanceInFlight = false;
     clearTimeout(queueAutoAdvanceResetTimer);
@@ -7199,6 +7426,7 @@ window.addEventListener("DOMContentLoaded", () => {
     startDriftSyncLoop();
     if (searchInput) searchInput.value = "";
     renderedMessageIds.clear();
+    renderedRoomMessages.clear();
     pendingSyncState = null;
     currentMediaUrl = "";
     partnerLocalFile = null;
@@ -7488,6 +7716,10 @@ window.addEventListener("DOMContentLoaded", () => {
 
   closeCreateBtn?.addEventListener("click", () => {
     createModal?.classList.remove("active");
+  });
+
+  createModal?.addEventListener("click", (e) => {
+    if (e.target === createModal) createModal.classList.remove("active");
   });
 
   async function createRoomWithType(roomType, roomName = "") {
@@ -8035,17 +8267,6 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && joinModal?.classList.contains("active")) {
-      if (joinRoomsCodePanel?.classList.contains("is-open")) {
-        setJoinCodePanelOpen(false, { resetValue: true });
-        joinRoomsEnterCodeBtn?.focus();
-        return;
-      }
-      closeJoinModal();
-    }
-  });
-
   socket.on("room-join-request-received", ({ roomCode, requester } = {}) => {
     if (!roomCode || !requester?.userId) return;
     if (!activeRoomCode || activeRoomCode !== roomCode) return;
@@ -8100,7 +8321,7 @@ window.addEventListener("DOMContentLoaded", () => {
   leaveRoomBtn?.addEventListener("click", () => {
     partnerSpotifyTrack = null;
     renderSpotifyPresenceIndicators();
-    resetRoomView(true);
+    resetRoomView(true, true);
     navigateTo("/");
   });
 
@@ -8271,9 +8492,12 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     const isMine = currentUser && msg.senderId === currentUser.userId;
+    const msgLookupKey = msg._id ? String(msg._id) : `local-${++roomMsgClientSeq}`;
+    renderedRoomMessages.set(msgLookupKey, msg);
 
     const row = document.createElement("div");
     row.className = `msg-row ${isMine ? "mine" : "theirs"}`;
+    row.dataset.msgId = msgLookupKey;
 
     const replyBtn = `<button type="button" class="reply-hover-btn" title="Reply">↩</button>`;
 
@@ -8309,9 +8533,251 @@ window.addEventListener("DOMContentLoaded", () => {
     row.innerHTML = isMine ? `${replyBtn}${bubbleHtml}` : `${bubbleHtml}${replyBtn}`;
     row.querySelector(".reply-hover-btn")?.addEventListener("click", () => setReplyTarget(msg));
 
+    const swipeIcon = document.createElement("span");
+    swipeIcon.className = "msg-swipe-reply-icon";
+    swipeIcon.setAttribute("aria-hidden", "true");
+    swipeIcon.innerHTML =
+      '<svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><polyline points="9 17 4 12 9 7"></polyline><path d="M20 18v-2a4 4 0 0 0-4-4H4"></path></svg>';
+    row.appendChild(swipeIcon);
+
     messagesContainer.appendChild(row);
     messagesContainer.scrollTop = messagesContainer.scrollHeight;
   }
+
+  const compactReplyMql =
+    typeof window.matchMedia === "function"
+      ? window.matchMedia("(max-width: 1023.98px)")
+      : { matches: false };
+
+  function isCompactReplyViewport() {
+    return Boolean(compactReplyMql.matches);
+  }
+
+  function bindCompactReplyGestures(container, { rowSelector, bubbleSelector, getMessageByRow, onReply }) {
+    if (!container) return;
+    const SWIPE_LOCK_DX = 10;
+    const SWIPE_LOCK_RATIO = 1.4;
+    const SWIPE_TRIGGER_PX = 44;
+    const SWIPE_MAX_PX = 56;
+    const DOUBLE_TAP_MS = 300;
+    const DOUBLE_TAP_MOVE_PX = 12;
+    const SWIPE_IGNORE_SEL =
+      ".dm-msg-actions, .dm-msg-more-menu, .dm-reaction-pill, .dm-room-invite-btn, .reply-hover-btn";
+    const TAP_IGNORE_SEL =
+      "a, button, .dm-reaction-pill, .dm-room-invite-btn, .msg-gif, .dm-msg-media, .dm-quoted-box, .msg-quoted-box, .dm-msg-actions, .dm-msg-more-menu, .reply-hover-btn";
+
+    let activeSwipe = null;
+    let lastTapBubble = null;
+    let lastTapAt = 0;
+    let lastTouchDoubleTapAt = 0;
+
+    const releaseSwipeCapture = (swipe) => {
+      try {
+        if (swipe?.captured && swipe.row?.releasePointerCapture) {
+          swipe.row.releasePointerCapture(swipe.pointerId);
+        }
+      } catch (_) {}
+    };
+
+    const resetSwipe = (swipe, shouldTriggerReply) => {
+      if (!swipe) return;
+      releaseSwipeCapture(swipe);
+
+      if (swipe.locked && swipe.bubble) {
+        const bubbleRef = swipe.bubble;
+        bubbleRef.style.transition = "transform 220ms cubic-bezier(0.22, 1, 0.36, 1)";
+        bubbleRef.style.transform = "translate3d(0, 0, 0)";
+        setTimeout(() => {
+          if (activeSwipe?.bubble !== bubbleRef) {
+            bubbleRef.style.transition = "";
+            bubbleRef.style.transform = "";
+          }
+        }, 240);
+      }
+      swipe.row?.classList.remove("is-swipe-ready");
+      swipe.row?.style.removeProperty("--swipe-progress");
+
+      if (shouldTriggerReply && swipe.locked && swipe.rawDeltaX >= SWIPE_TRIGGER_PX) {
+        const msg = getMessageByRow(swipe.row);
+        if (msg) {
+          try {
+            navigator.vibrate?.(12);
+          } catch (_) {}
+          try {
+            window.getSelection?.()?.removeAllRanges?.();
+          } catch (_) {}
+          onReply(msg);
+        }
+        lastTapBubble = null;
+        lastTapAt = 0;
+        return;
+      }
+
+      if (
+        shouldTriggerReply &&
+        !swipe.locked &&
+        (swipe.pointerType === "touch" || swipe.pointerType === "pen") &&
+        swipe.tapEligible &&
+        swipe.tapBubble &&
+        swipe.maxMove < DOUBLE_TAP_MOVE_PX
+      ) {
+        const now = Date.now();
+        if (lastTapBubble === swipe.tapBubble && now - lastTapAt <= DOUBLE_TAP_MS) {
+          lastTapBubble = null;
+          lastTapAt = 0;
+          lastTouchDoubleTapAt = now;
+          try {
+            window.getSelection?.()?.removeAllRanges?.();
+          } catch (_) {}
+          const msg = getMessageByRow(swipe.row);
+          if (msg) onReply(msg);
+        } else {
+          lastTapBubble = swipe.tapBubble;
+          lastTapAt = now;
+        }
+      } else if (swipe.maxMove >= DOUBLE_TAP_MOVE_PX) {
+        lastTapBubble = null;
+        lastTapAt = 0;
+      }
+    };
+
+    container.addEventListener("pointerdown", (e) => {
+      if (!isCompactReplyViewport() || e.isPrimary === false) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const target = e.target;
+      if (!(target instanceof Element) || target.closest(SWIPE_IGNORE_SEL)) return;
+      const row = target.closest(rowSelector);
+      const bubble = row?.querySelector(bubbleSelector);
+      if (!row || !bubble) return;
+      activeSwipe = {
+        pointerId: e.pointerId,
+        pointerType: e.pointerType || "touch",
+        row,
+        bubble,
+        startX: e.clientX,
+        startY: e.clientY,
+        rawDeltaX: 0,
+        maxMove: 0,
+        locked: false,
+        aborted: false,
+        vibrated: false,
+        captured: false,
+        tapBubble: target.closest(bubbleSelector),
+        tapEligible: !target.closest(TAP_IGNORE_SEL),
+      };
+    });
+
+    container.addEventListener(
+      "pointermove",
+      (e) => {
+        if (!activeSwipe || activeSwipe.pointerId !== e.pointerId) return;
+        if (!isCompactReplyViewport()) {
+          const swipe = activeSwipe;
+          activeSwipe = null;
+          resetSwipe(swipe, false);
+          return;
+        }
+        const deltaX = e.clientX - activeSwipe.startX;
+        const deltaY = e.clientY - activeSwipe.startY;
+        activeSwipe.maxMove = Math.max(activeSwipe.maxMove, Math.hypot(deltaX, deltaY));
+        if (activeSwipe.aborted) return;
+
+        if (!activeSwipe.locked) {
+          if (deltaX < -6) {
+            activeSwipe.aborted = true;
+            return;
+          }
+          if (Math.abs(deltaY) > 10 && Math.abs(deltaY) * SWIPE_LOCK_RATIO >= Math.max(0, deltaX)) {
+            activeSwipe.aborted = true;
+            return;
+          }
+          if (deltaX > SWIPE_LOCK_DX && deltaX > Math.abs(deltaY) * SWIPE_LOCK_RATIO) {
+            activeSwipe.locked = true;
+            activeSwipe.bubble.style.transition = "none";
+            try {
+              window.getSelection?.()?.removeAllRanges?.();
+            } catch (_) {}
+            try {
+              activeSwipe.row.setPointerCapture?.(e.pointerId);
+              activeSwipe.captured = true;
+            } catch (_) {}
+          } else {
+            return;
+          }
+        }
+
+        if (e.cancelable) e.preventDefault();
+        const rawX = Math.max(0, deltaX);
+        activeSwipe.rawDeltaX = rawX;
+        const clampedX = Math.min(
+          SWIPE_MAX_PX,
+          rawX <= SWIPE_TRIGGER_PX ? rawX : SWIPE_TRIGGER_PX + (rawX - SWIPE_TRIGGER_PX) * 0.35
+        );
+        activeSwipe.bubble.style.transform = `translate3d(${clampedX.toFixed(1)}px, 0, 0)`;
+
+        const progress = Math.min(1, rawX / SWIPE_TRIGGER_PX);
+        activeSwipe.row.style.setProperty("--swipe-progress", progress.toFixed(3));
+        const pastThreshold = rawX >= SWIPE_TRIGGER_PX;
+        activeSwipe.row.classList.toggle("is-swipe-ready", pastThreshold);
+        if (pastThreshold && !activeSwipe.vibrated) {
+          activeSwipe.vibrated = true;
+          try {
+            navigator.vibrate?.(12);
+          } catch (_) {}
+        }
+      },
+      { passive: false }
+    );
+
+    container.addEventListener("pointerup", (e) => {
+      if (!activeSwipe || activeSwipe.pointerId !== e.pointerId) return;
+      const swipe = activeSwipe;
+      activeSwipe = null;
+      resetSwipe(swipe, true);
+    });
+
+    container.addEventListener("pointercancel", (e) => {
+      if (!activeSwipe || activeSwipe.pointerId !== e.pointerId) return;
+      const swipe = activeSwipe;
+      activeSwipe = null;
+      resetSwipe(swipe, false);
+    });
+
+    container.addEventListener("mousedown", (e) => {
+      if (!isCompactReplyViewport() || e.detail < 2) return;
+      const target = e.target;
+      if (!(target instanceof Element) || target.closest(TAP_IGNORE_SEL)) return;
+      if (target.closest(bubbleSelector)) {
+        e.preventDefault();
+      }
+    });
+
+    container.addEventListener("dblclick", (e) => {
+      if (!isCompactReplyViewport()) return;
+      if (Date.now() - lastTouchDoubleTapAt < 450) return;
+      const target = e.target;
+      if (!(target instanceof Element) || target.closest(TAP_IGNORE_SEL)) return;
+      const bubble = target.closest(bubbleSelector);
+      const row = bubble?.closest(rowSelector);
+      if (!bubble || !row) return;
+      e.preventDefault();
+      try {
+        window.getSelection?.()?.removeAllRanges?.();
+      } catch (_) {}
+      const msg = getMessageByRow(row);
+      if (msg) onReply(msg);
+    });
+  }
+
+  bindCompactReplyGestures(messagesContainer, {
+    rowSelector: ".msg-row",
+    bubbleSelector: ".msg-bubble",
+    getMessageByRow: (row) => renderedRoomMessages.get(row?.dataset?.msgId || "") || null,
+    onReply: (msg) => {
+      setReplyTarget(msg);
+      chatInput?.focus();
+    },
+  });
 
   function sendChatMessage(text, gif = "") {
     if (!activeRoomCode || !currentUser) return;
@@ -9118,7 +9584,7 @@ window.addEventListener("DOMContentLoaded", () => {
       requestSyncOnReady: syncingToPartner,
     });
 
-    if (activeRoomCode && canControlPlayback() && !pickingForPartnerPrompt) {
+    if (activeRoomCode && canControlPlayback() && !syncingToPartner) {
       socket.emit("local-video-selected", {
         roomId: activeRoomCode,
         roomCode: activeRoomCode,
@@ -11779,7 +12245,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!activeRoomCode || (roomCode && roomCode !== activeRoomCode)) return;
     partnerSpotifyTrack = null;
     renderSpotifyPresenceIndicators();
-    resetRoomView(false);
+    resetRoomView(false, true);
     if (normalizeRoutePath(window.location.pathname).startsWith("/room/")) {
       window.history.replaceState({}, "", "/");
     }
@@ -15779,127 +16245,21 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // Right-to-left swipe-to-reply touch gesture (delegated on DM messages container)
-  if (dmMessagesContainer) {
-    const DM_SWIPE_THRESHOLD = 45;
-    const DM_SWIPE_MAX_OFFSET = -68;
-    let activeDmSwipe = null;
-
-    const resetDmSwipe = (swipe, shouldTriggerReply) => {
-      if (!swipe) return;
-      if (swipe.bubble) {
-        swipe.bubble.style.transition = "transform 0.2s cubic-bezier(0.22, 1, 0.36, 1)";
-        swipe.bubble.style.transform = "translateX(0)";
-        setTimeout(() => {
-          if (activeDmSwipe?.bubble !== swipe.bubble && swipe.bubble) {
-            swipe.bubble.style.transition = "";
-            swipe.bubble.style.transform = "";
-          }
-        }, 220);
-      }
-      swipe.row?.classList.remove("is-swipe-ready");
-
-      if (shouldTriggerReply && swipe.locked && swipe.offset <= -DM_SWIPE_THRESHOLD && swipe.msgId) {
-        const msg = dmMessages.find((m) => String(m._id || "") === swipe.msgId);
-        if (msg) {
-          closeDmMessageMenus();
-          setDmReplyTarget(msg);
-          dmMessageInput?.focus();
-        }
-      }
-    };
-
-    dmMessagesContainer.addEventListener(
-      "touchstart",
-      (e) => {
-        if (e.touches.length !== 1) return;
-        const target = e.target;
-        if (
-          !(target instanceof Element) ||
-          target.closest(".dm-msg-actions, .dm-msg-more-menu, .dm-reaction-pill, .dm-room-invite-btn")
-        ) {
-          return;
-        }
-        const row = target.closest(".dm-msg-row");
-        const bubble = row?.querySelector(".dm-bubble");
-        if (!row || !bubble) return;
-        const touch = e.touches[0];
-        activeDmSwipe = {
-          row,
-          bubble,
-          msgId: row.dataset.dmId || "",
-          startX: touch.clientX,
-          startY: touch.clientY,
-          offset: 0,
-          locked: false,
-          aborted: false,
-          vibrated: false,
-        };
-      },
-      { passive: true }
-    );
-
-    dmMessagesContainer.addEventListener(
-      "touchmove",
-      (e) => {
-        if (!activeDmSwipe || activeDmSwipe.aborted || e.touches.length !== 1) return;
-        const touch = e.touches[0];
-        const deltaX = touch.clientX - activeDmSwipe.startX;
-        const deltaY = touch.clientY - activeDmSwipe.startY;
-
-        if (!activeDmSwipe.locked) {
-          if (Math.abs(deltaY) > Math.abs(deltaX)) {
-            activeDmSwipe.aborted = true;
-            return;
-          }
-          if (deltaX >= 0) return;
-          if (deltaX < -6) {
-            activeDmSwipe.locked = true;
-            activeDmSwipe.bubble.style.transition = "none";
-          } else {
-            return;
-          }
-        }
-
-        if (e.cancelable) e.preventDefault();
-        const offset = Math.max(DM_SWIPE_MAX_OFFSET, Math.min(0, deltaX));
-        activeDmSwipe.offset = offset;
-        activeDmSwipe.bubble.style.transform = `translateX(${offset}px)`;
-
-        const pastThreshold = offset <= -DM_SWIPE_THRESHOLD;
-        activeDmSwipe.row.classList.toggle("is-swipe-ready", pastThreshold);
-        if (pastThreshold && !activeDmSwipe.vibrated) {
-          activeDmSwipe.vibrated = true;
-          if (typeof navigator.vibrate === "function") {
-            try {
-              navigator.vibrate(10);
-            } catch (_) {}
-          }
-        }
-      },
-      { passive: false }
-    );
-
-    dmMessagesContainer.addEventListener(
-      "touchend",
-      () => {
-        const swipe = activeDmSwipe;
-        activeDmSwipe = null;
-        resetDmSwipe(swipe, true);
-      },
-      { passive: true }
-    );
-
-    dmMessagesContainer.addEventListener(
-      "touchcancel",
-      () => {
-        const swipe = activeDmSwipe;
-        activeDmSwipe = null;
-        resetDmSwipe(swipe, false);
-      },
-      { passive: true }
-    );
-  }
+  // Under 1024px: left-to-right swipe & double-click/double-tap to reply on Social DMs
+  bindCompactReplyGestures(dmMessagesContainer, {
+    rowSelector: ".dm-msg-row",
+    bubbleSelector: ".dm-bubble",
+    getMessageByRow: (row) => {
+      const msgId = row?.dataset?.dmId || "";
+      if (!msgId) return null;
+      return dmMessages.find((m) => String(m._id || "") === msgId) || null;
+    },
+    onReply: (msg) => {
+      closeDmMessageMenus();
+      setDmReplyTarget(msg);
+      dmMessageInput?.focus();
+    },
+  });
 
   dmMessageInput?.addEventListener("keydown", (e) => {
     if (e.key !== "Enter" || e.isComposing) return;
@@ -16502,6 +16862,7 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   async function verifyInitialAuthAndRoute() {
+    const savedView = readSavedViewState();
     setAuthPendingState(true);
     try {
       const checkPromise = syncCurrentUserFromServer({ clearOnUnauthorized: true });
@@ -16518,13 +16879,41 @@ window.addEventListener("DOMContentLoaded", () => {
         if (openedSettingsFromSpotifyCallback) {
           await navigateTo("/settings", true, { settingsTab: "connections" });
         } else {
-          await handleRoute(window.location.pathname);
+          let targetPath = window.location.pathname;
+          if (
+            initialPath === "/" &&
+            savedView?.path &&
+            savedView.path !== "/" &&
+            /^\/(?:social(?:\/[^/]+)?|account|settings|room\/\d{6})$/.test(savedView.path)
+          ) {
+            targetPath = savedView.path;
+            window.history.replaceState({}, "", targetPath);
+          }
+          const normalizedTarget = normalizeRoutePath(targetPath);
+          const roomMatch = normalizedTarget.match(/^\/room\/(\d{6})$/);
+          if (roomMatch && savedView?.roomCode === roomMatch[1]) {
+            restoredRoomSnapshot = savedView;
+          }
+          const restoreSettingsTab =
+            normalizedTarget === "/settings" && savedView?.activeSettingsTab
+              ? savedView.activeSettingsTab
+              : null;
+          await handleRoute(targetPath);
+          if (restoreSettingsTab && settingsModal?.classList.contains("active")) {
+            switchSettingsTab(restoreSettingsTab);
+            if (
+              savedView?.settingsDetailOpen &&
+              window.matchMedia("(max-width: 600px)").matches
+            ) {
+              settingsModalShell?.classList.add("is-detail-open");
+            }
+          }
         }
         if (
           currentUser?.userId &&
           !openedSettingsFromSpotifyCallback &&
-          initialPath !== "/social" &&
-          !initialPath.startsWith("/social/")
+          normalizeRoutePath(window.location.pathname) !== "/social" &&
+          !normalizeRoutePath(window.location.pathname).startsWith("/social/")
         ) {
           loadDmConversations();
         }
@@ -16546,6 +16935,9 @@ window.addEventListener("DOMContentLoaded", () => {
           updateMobileBottomNav();
         }
       }
+      restoredRoomSnapshot = null;
+      isRestoringViewState = false;
+      saveViewState();
     }
   }
 
@@ -16704,6 +17096,29 @@ window.addEventListener("DOMContentLoaded", () => {
   let hubTasks = [];
   let hubEditingTaskId = null;
   let hubCenterTasksDismissed = false;
+  let hubLastFocusedPanel = null;
+  let lastRestoredWatchQueueOpen = false;
+  const compactHubMql = window.matchMedia ? window.matchMedia("(max-width: 1024px)") : null;
+  let wasCompactHubViewport = compactHubMql ? compactHubMql.matches : window.innerWidth <= 1024;
+  const compactMovieOnlyMql = window.matchMedia ? window.matchMedia("(max-width: 424.98px)") : null;
+
+  function isCompactMovieOnlyViewport() {
+    return compactMovieOnlyMql ? Boolean(compactMovieOnlyMql.matches) : window.innerWidth < 425;
+  }
+
+  function isCompactHubViewport() {
+    return compactHubMql ? Boolean(compactHubMql.matches) : window.innerWidth <= 1024;
+  }
+
+  function updateHubCenterTasksVisibility() {
+    if (!hubCenterTasksEl) return;
+    if (isCompactHubViewport()) {
+      const anyPanelOpen = Boolean(hubIsStudyOpen || hubActiveLeftDrawer || hubIsChatOpen);
+      hubCenterTasksEl.hidden = anyPanelOpen || hubCenterTasksDismissed;
+    } else {
+      hubCenterTasksEl.hidden = hubIsStudyOpen || hubCenterTasksDismissed;
+    }
+  }
 
   // Web Audio API State
   let hubAudioCtx = null;
@@ -16721,12 +17136,18 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function updateHubClock() {
+    if (typeof checkStudyMidnightRollover === "function") {
+      checkStudyMidnightRollover();
+    }
     if (!hubDockClock) return;
     const now = new Date();
-    hubDockClock.textContent = now.toLocaleTimeString([], {
+    const nextTime = now.toLocaleTimeString([], {
       hour: "numeric",
       minute: "2-digit",
     });
+    if (hubDockClock.textContent !== nextTime) {
+      hubDockClock.textContent = nextTime;
+    }
   }
 
   function startHubClock() {
@@ -17016,6 +17437,7 @@ window.addEventListener("DOMContentLoaded", () => {
     );
 
   const diExternalSources = new Map();
+  const diExternalAnchors = new Map();
   const diExternalIdleTimers = new Map();
   const diPaletteCache = new Map();
   const diHoverCapable =
@@ -17041,8 +17463,31 @@ window.addEventListener("DOMContentLoaded", () => {
   let diColorReqToken = 0;
   let diCurrentCoverKey = "";
   let diCurrentBadgeKey = "";
+  let diCurrentMetaKey = "";
   let diLastRenderedTitle = "";
   let diLastSourcesSig = "";
+  let diLastElapsedText = "";
+  let diLastRemainingText = "";
+  let diLastProgressPct = "";
+  let diLastSeekMax = NaN;
+  let diLastSeekVal = NaN;
+  let diLastAmbientMode = null;
+
+  function getDiTrackKey(sourceId, title, duration = 0) {
+    return `${String(sourceId || "")}|${String(title || "").trim().toLowerCase()}|${Math.max(0, Math.round(Number(duration) || 0))}`;
+  }
+
+  function getDiProjectedPosition(anchor, nowMs = Date.now()) {
+    if (!anchor) return 0;
+    const dur = Number(anchor.duration) || 0;
+    const base = Number.isFinite(Number(anchor.baseTime)) ? Math.max(0, Number(anchor.baseTime)) : 0;
+    if (!anchor.isPlaying) {
+      return dur > 0 ? clampNumber(base, 0, dur) : base;
+    }
+    const elapsedSec = Math.max(0, (nowMs - (Number(anchor.anchorAtMs) || nowMs)) / 1000);
+    const projected = base + elapsedSec;
+    return dur > 0 ? clampNumber(projected, 0, dur) : projected;
+  }
 
   function sanitizeDiImageUrl(rawUrl) {
     const val = String(rawUrl || "").trim();
@@ -17533,34 +17978,73 @@ window.addEventListener("DOMContentLoaded", () => {
       .join("");
   }
 
-  function renderDiProgress(src) {
+  function renderDynamicIslandProgress(src) {
     if (!hubNowPlayingPill || !hubDiProgressRow || !hubDiSeek || !hubDiAmbientBar) return;
+    if (diIsScrubbing && src?.sourceId === diActiveSourceId) return;
     const dur = Number(src?.duration) || 0;
     const pos = dur > 0 ? clampNumber(Number(src?.position) || 0, 0, dur) : 0;
     if (dur <= 0) {
-      hubDiProgressRow.classList.add("is-ambient");
-      hubDiAmbientBar.hidden = false;
-      hubDiSeek.hidden = true;
-      if (hubDiTimeElapsed) hubDiTimeElapsed.textContent = "0:00";
-      if (hubDiTimeRemaining) hubDiTimeRemaining.textContent = "-0:00";
+      if (diLastAmbientMode !== true) {
+        diLastAmbientMode = true;
+        hubDiProgressRow.classList.add("is-ambient");
+        hubDiAmbientBar.hidden = false;
+        hubDiSeek.hidden = true;
+      }
+      if (hubDiTimeElapsed && diLastElapsedText !== "0:00") {
+        diLastElapsedText = "0:00";
+        hubDiTimeElapsed.textContent = "0:00";
+      }
+      if (hubDiTimeRemaining && diLastRemainingText !== "-0:00") {
+        diLastRemainingText = "-0:00";
+        hubDiTimeRemaining.textContent = "-0:00";
+      }
       return;
     }
-    hubDiProgressRow.classList.remove("is-ambient");
-    hubDiAmbientBar.hidden = true;
-    hubDiSeek.hidden = false;
-    const pct = (pos / dur) * 100;
-    hubNowPlayingPill.style.setProperty("--di-progress", `${pct.toFixed(3)}%`);
-    if (!diIsScrubbing) {
-      hubDiSeek.max = String(dur);
-      hubDiSeek.value = String(pos);
+
+    const elapsedText = formatDiTime(pos);
+    const remainingText = `-${formatDiTime(Math.max(0, dur - pos))}`;
+    if (
+      diLastAmbientMode === false &&
+      diLastSeekMax === dur &&
+      elapsedText === diLastElapsedText &&
+      remainingText === diLastRemainingText
+    ) {
+      return;
     }
-    hubDiSeek.setAttribute("aria-valuemin", "0");
-    hubDiSeek.setAttribute("aria-valuemax", String(Math.round(dur)));
-    hubDiSeek.setAttribute("aria-valuenow", String(Math.round(pos)));
-    hubDiSeek.setAttribute("aria-valuetext", `${formatDiTime(pos)} of ${formatDiTime(dur)}`);
-    if (hubDiTimeElapsed) hubDiTimeElapsed.textContent = formatDiTime(pos);
-    if (hubDiTimeRemaining) hubDiTimeRemaining.textContent = `-${formatDiTime(Math.max(0, dur - pos))}`;
+
+    if (diLastAmbientMode !== false) {
+      diLastAmbientMode = false;
+      hubDiProgressRow.classList.remove("is-ambient");
+      hubDiAmbientBar.hidden = true;
+      hubDiSeek.hidden = false;
+    }
+    const pctStr = `${((pos / dur) * 100).toFixed(2)}%`;
+    if (pctStr !== diLastProgressPct) {
+      diLastProgressPct = pctStr;
+      hubNowPlayingPill.style.setProperty("--di-progress", pctStr);
+    }
+    if (!diIsScrubbing) {
+      if (diLastSeekMax !== dur) {
+        diLastSeekMax = dur;
+        hubDiSeek.max = String(dur);
+        hubDiSeek.setAttribute("aria-valuemin", "0");
+        hubDiSeek.setAttribute("aria-valuemax", String(Math.round(dur)));
+      }
+      diLastSeekVal = pos;
+      hubDiSeek.value = String(pos);
+      hubDiSeek.setAttribute("aria-valuenow", String(Math.round(pos)));
+      hubDiSeek.setAttribute("aria-valuetext", `${elapsedText} of ${formatDiTime(dur)}`);
+    }
+    if (hubDiTimeElapsed && elapsedText !== diLastElapsedText) {
+      diLastElapsedText = elapsedText;
+      hubDiTimeElapsed.textContent = elapsedText;
+    }
+    if (hubDiTimeRemaining && remainingText !== diLastRemainingText) {
+      diLastRemainingText = remainingText;
+      hubDiTimeRemaining.textContent = remainingText;
+    }
   }
+  const renderDiProgress = renderDynamicIslandProgress;
 
   function clearDiHoverTimers() {
     clearTimeout(diHoverOpenTimer);
@@ -17588,10 +18072,10 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     if (diTickTimer) return;
+    stopDiTickTimer();
     diLastTickAt = Date.now();
     diTickTimer = setInterval(() => {
       const now = Date.now();
-      const deltaSec = Math.max(0, (now - (diLastTickAt || now)) / 1000);
       diLastTickAt = now;
       if (!isHubModeActive()) {
         stopDiTickTimer();
@@ -17602,7 +18086,10 @@ window.addEventListener("DOMContentLoaded", () => {
         if (src.isPlaying && src.duration > 0) {
           const isScrubbingThis = diIsScrubbing && src.sourceId === diActiveSourceId;
           if (!isScrubbingThis) {
-            src.position = clampNumber((Number(src.position) || 0) + deltaSec, 0, src.duration);
+            const anchor = diExternalAnchors.get(src.sourceId);
+            if (anchor) {
+              src.position = getDiProjectedPosition(anchor, now);
+            }
             if (src.sourceId === diActiveSourceId) didExternalAdvance = true;
           }
         }
@@ -17614,7 +18101,7 @@ window.addEventListener("DOMContentLoaded", () => {
         return;
       }
       if (active.kind === "room" || didExternalAdvance) {
-        renderDiProgress(active);
+        renderDynamicIslandProgress(active);
         if (active.kind === "room") {
           hubNowPlayingPill.classList.toggle("is-paused", !active.isPlaying);
         }
@@ -17644,46 +18131,40 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function updateHubNowPlayingPill() {
-    if (!hubNowPlayingPill || !hubNpTitle) return;
-    const sources = getDiSources();
-    const active = getDiActiveSource(sources);
+  function renderDynamicIslandMeta(sources, active, { force = false } = {}) {
+    if (!hubNowPlayingPill || !hubNpTitle || !active) return;
+    const coverUrl = sanitizeDiImageUrl(active.coverDataUrl || active.cover);
+    const appIconUrl = sanitizeDiImageUrl(active.appIcon);
+    const accentKey = active.accentPalette ? active.accentPalette.accentRgb : "";
+    const sourceLine = formatDiSourceLine(active.app);
+    const metaKey = [
+      active.sourceId,
+      active.kind,
+      active.trackKey || "",
+      active.title,
+      active.artist || "",
+      active.album || "",
+      coverUrl,
+      sourceLine,
+      appIconUrl,
+      accentKey,
+      active.isPlaying ? "1" : "0",
+      String(sources.length),
+    ].join("\u0001");
 
-    if (!active || !isHubModeActive()) {
-      stopDiTickTimer();
-      clearDiHoverTimers();
-      diIsExpanded = false;
-      diPinnedOpen = false;
-      hubNowPlayingPill.classList.remove("is-expanded", "is-visible");
-      hubDiCollapsed?.setAttribute("aria-expanded", "false");
-      hubDiExpanded?.setAttribute("aria-hidden", "true");
-      if (!hubNowPlayingPill.hidden && !diHideTimer) {
-        diHideTimer = setTimeout(() => {
-          diHideTimer = null;
-          if (getDiSources().length === 0 || !isHubModeActive()) {
-            hubNowPlayingPill.hidden = true;
-          }
-        }, DI_HIDE_TRANSITION_MS);
-      }
-      return;
-    }
-
-    if (diHideTimer) {
-      clearTimeout(diHideTimer);
-      diHideTimer = null;
-    }
-
-    const wasHidden = hubNowPlayingPill.hidden;
-    if (wasHidden) {
-      hubNowPlayingPill.hidden = false;
-    }
+    if (!force && metaKey === diCurrentMetaKey) return;
+    diCurrentMetaKey = metaKey;
 
     hubNowPlayingPill.classList.toggle("is-paused", !active.isPlaying);
-    hubNpTitle.textContent = active.title;
-    if (hubDiCollapsedTitle) hubDiCollapsedTitle.textContent = active.title;
+    if (hubNpTitle.textContent !== active.title) {
+      hubNpTitle.textContent = active.title;
+    }
+    if (hubDiCollapsedTitle && hubDiCollapsedTitle.textContent !== active.title) {
+      hubDiCollapsedTitle.textContent = active.title;
+    }
     if (hubDiHeadSub) {
       const subText = String(active.artist || active.app || "").trim();
-      hubDiHeadSub.textContent = subText;
+      if (hubDiHeadSub.textContent !== subText) hubDiHeadSub.textContent = subText;
       hubDiHeadSub.hidden = !subText;
     }
     hubDiCollapsed?.setAttribute(
@@ -17692,23 +18173,22 @@ window.addEventListener("DOMContentLoaded", () => {
     );
 
     if (hubDiArtist) {
-      hubDiArtist.textContent = "";
+      if (hubDiArtist.textContent !== "") hubDiArtist.textContent = "";
       hubDiArtist.hidden = true;
     }
     if (hubDiAlbum) {
       const albumText = String(active.album || "").trim();
-      hubDiAlbum.textContent = albumText;
+      if (hubDiAlbum.textContent !== albumText) hubDiAlbum.textContent = albumText;
       hubDiAlbum.hidden = !albumText;
     }
-    if (hubDiSourceLine) {
-      hubDiSourceLine.textContent = formatDiSourceLine(active.app);
+    if (hubDiSourceLine && hubDiSourceLine.textContent !== sourceLine) {
+      hubDiSourceLine.textContent = sourceLine;
     }
 
-    const coverUrl = sanitizeDiImageUrl(active.coverDataUrl || active.cover);
-    const accentKey = active.accentPalette ? active.accentPalette.accentRgb : "";
     const coverKey = `${coverUrl}|${accentKey}|${active.kind}|${active.sourceId}|${active.title}`;
     if (coverUrl) {
-      if (hubDiMiniCover && hubDiMiniCover.getAttribute("src") !== coverUrl) {
+      if (hubDiMiniCover && hubDiMiniCover.dataset.coverSrc !== coverUrl) {
+        hubDiMiniCover.dataset.coverSrc = coverUrl;
         hubDiMiniCover.src = coverUrl;
       }
       if (hubDiMiniCover) hubDiMiniCover.hidden = false;
@@ -17716,6 +18196,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } else {
       if (hubDiMiniCover) {
         hubDiMiniCover.hidden = true;
+        delete hubDiMiniCover.dataset.coverSrc;
         hubDiMiniCover.removeAttribute("src");
       }
       if (hubDiMiniFallback) hubDiMiniFallback.hidden = false;
@@ -17730,7 +18211,6 @@ window.addEventListener("DOMContentLoaded", () => {
       );
     }
 
-    const appIconUrl = sanitizeDiImageUrl(active.appIcon);
     const badgeKey = `${appIconUrl}|${active.app}|${active.kind}`;
     if (badgeKey !== diCurrentBadgeKey) {
       diCurrentBadgeKey = badgeKey;
@@ -17757,21 +18237,67 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     renderDiSourceDots(sources, active);
-    renderDiProgress(active);
 
-    if (active.title !== diLastRenderedTitle || wasHidden) {
+    if (active.title !== diLastRenderedTitle || force) {
       diLastRenderedTitle = active.title;
     }
-
-    if (wasHidden) {
-      void hubNowPlayingPill.offsetWidth;
-    }
-    hubNowPlayingPill.classList.add("is-visible");
 
     if (diIsExpanded) {
       requestAnimationFrame(() => {
         syncDiMarquee();
       });
+    }
+  }
+
+  function updateHubNowPlayingPill() {
+    if (!hubNowPlayingPill || !hubNpTitle) return;
+    const sources = getDiSources();
+    const active = getDiActiveSource(sources);
+
+    if (!active || !isHubModeActive()) {
+      stopDiTickTimer();
+      clearDiHoverTimers();
+      diIsExpanded = false;
+      diPinnedOpen = false;
+      diCurrentMetaKey = "";
+      diLastElapsedText = "";
+      diLastRemainingText = "";
+      diLastProgressPct = "";
+      diLastSeekMax = NaN;
+      diLastSeekVal = NaN;
+      diLastAmbientMode = null;
+      hubNowPlayingPill.classList.remove("is-expanded", "is-visible");
+      hubDiCollapsed?.setAttribute("aria-expanded", "false");
+      hubDiExpanded?.setAttribute("aria-hidden", "true");
+      if (!hubNowPlayingPill.hidden && !diHideTimer) {
+        diHideTimer = setTimeout(() => {
+          diHideTimer = null;
+          if (getDiSources().length === 0 || !isHubModeActive()) {
+            hubNowPlayingPill.hidden = true;
+          }
+        }, DI_HIDE_TRANSITION_MS);
+      }
+      return;
+    }
+
+    if (diHideTimer) {
+      clearTimeout(diHideTimer);
+      diHideTimer = null;
+    }
+
+    const wasHidden = hubNowPlayingPill.hidden;
+    if (wasHidden) {
+      hubNowPlayingPill.hidden = false;
+    }
+
+    renderDynamicIslandMeta(sources, active, { force: wasHidden });
+    renderDynamicIslandProgress(active);
+
+    if (wasHidden) {
+      void hubNowPlayingPill.offsetWidth;
+      hubNowPlayingPill.classList.add("is-visible");
+    } else if (!hubNowPlayingPill.classList.contains("is-visible")) {
+      hubNowPlayingPill.classList.add("is-visible");
     }
 
     ensureDiTickTimer();
@@ -17814,6 +18340,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const src = diExternalSources.get(sourceId);
       if (!src || src.isPlaying) return;
       diExternalSources.delete(sourceId);
+      diExternalAnchors.delete(sourceId);
       if (diActiveSourceId === sourceId) diActiveSourceId = null;
       updateHubNowPlayingPill();
     }, DI_EXTERNAL_IDLE_CLEAR_MS);
@@ -17828,6 +18355,7 @@ window.addEventListener("DOMContentLoaded", () => {
         diActiveSourceId = null;
       }
       diExternalSources.clear();
+      diExternalAnchors.clear();
       updateHubNowPlayingPill();
       return;
     }
@@ -17848,12 +18376,21 @@ window.addEventListener("DOMContentLoaded", () => {
         diActiveSourceId = null;
       }
       diExternalSources.clear();
+      diExternalAnchors.clear();
       updateHubNowPlayingPill();
       return;
     }
 
     if (!rawSourceId && !rawApp && !String(payload.title || "").trim() && payload.isPlaying === false) {
+      const nowMs = Date.now();
       diExternalSources.forEach((src, id) => {
+        const anchor = diExternalAnchors.get(id);
+        if (anchor) {
+          anchor.baseTime = getDiProjectedPosition(anchor, nowMs);
+          anchor.anchorAtMs = nowMs;
+          anchor.isPlaying = false;
+          src.position = anchor.baseTime;
+        }
         src.isPlaying = false;
         scheduleDiExternalIdleClear(id);
       });
@@ -17864,19 +18401,27 @@ window.addEventListener("DOMContentLoaded", () => {
     if (payload.clear === true || (!String(payload.title || "").trim() && payload.isPlaying === false)) {
       clearDiExternalIdleTimer(sourceId);
       diExternalSources.delete(sourceId);
+      diExternalAnchors.delete(sourceId);
       if (diActiveSourceId === sourceId) diActiveSourceId = null;
       updateHubNowPlayingPill();
       return;
     }
 
     const existing = diExternalSources.get(sourceId);
+    const existingAnchor = diExternalAnchors.get(sourceId) || null;
     const title = String(payload.title ?? existing?.title ?? "").trim();
     if (!title) return;
 
+    const nextArtist = String(payload.artist ?? existing?.artist ?? "").trim();
     const durationRaw = Number(payload.duration ?? existing?.duration ?? 0);
     const duration = Number.isFinite(durationRaw) && durationRaw > 0 ? durationRaw : 0;
-    const positionRaw = Number(payload.position ?? existing?.position ?? 0);
-    const position =
+    const trackKey = getDiTrackKey(sourceId, title, duration);
+    const incomingRawPos = payload.position !== undefined && payload.position !== null
+      ? payload.position
+      : payload.currentTime;
+    const incomingPosProvided = incomingRawPos !== undefined && incomingRawPos !== null;
+    const positionRaw = Number(incomingRawPos ?? existing?.position ?? 0);
+    const incomingPosition =
       Number.isFinite(positionRaw) && positionRaw >= 0
         ? duration > 0
           ? clampNumber(positionRaw, 0, duration)
@@ -17886,6 +18431,45 @@ window.addEventListener("DOMContentLoaded", () => {
       typeof payload.isPlaying === "boolean"
         ? payload.isPlaying
         : existing?.isPlaying ?? true;
+    const incomingTabId =
+      payload.tabId !== undefined && payload.tabId !== null
+        ? payload.tabId
+        : payload.sourceTabId !== undefined && payload.sourceTabId !== null
+        ? payload.sourceTabId
+        : existingAnchor?.tabId ?? null;
+    const rawSentAt = Number(payload.sentAt);
+    const incomingSentAt = Number.isFinite(rawSentAt) && rawSentAt > 0 ? rawSentAt : null;
+    const isUserSeek = Boolean(payload.userSeek);
+
+    // Ignore paused background tab updates when another tab/source is actively playing
+    const otherExternalPlaying = Array.from(diExternalSources.values()).some(
+      (s) => s.sourceId !== sourceId && s.isPlaying
+    );
+    if (!isPlaying && otherExternalPlaying && !existing) {
+      return;
+    }
+    if (
+      !isPlaying &&
+      existingAnchor?.isPlaying &&
+      incomingTabId !== null &&
+      existingAnchor.tabId !== null &&
+      incomingTabId !== existingAnchor.tabId
+    ) {
+      return;
+    }
+
+    const sameTrack = Boolean(existingAnchor && existingAnchor.trackKey === trackKey);
+    // Drop strictly out-of-order stale packets for the same track while playing
+    if (
+      sameTrack &&
+      isPlaying &&
+      !isUserSeek &&
+      incomingSentAt !== null &&
+      existingAnchor.lastSentAt !== null &&
+      incomingSentAt < existingAnchor.lastSentAt
+    ) {
+      return;
+    }
 
     const sameCover =
       payload.cover === undefined ||
@@ -17899,6 +18483,11 @@ window.addEventListener("DOMContentLoaded", () => {
         : "";
     const nextCover = sanitizeDiImageUrl(rawCover);
     const nextCoverDataUrl = sanitizeDiImageUrl(rawCoverDataUrl);
+    const nextAlbum = String(payload.album ?? existing?.album ?? "").trim();
+    const nextApp = rawApp || existing?.app || "External App";
+    const nextAppIcon = sanitizeDiImageUrl(
+      payload.appIcon !== undefined ? payload.appIcon : existing?.appIcon || ""
+    );
     const explicitAccentPalette =
       payload.accentColor !== undefined
         ? buildPaletteFromAccentColor(payload.accentColor, payload.tintRgb || null)
@@ -17906,20 +18495,111 @@ window.addEventListener("DOMContentLoaded", () => {
         ? existing?.accentPalette || null
         : null;
 
+    const metaUnchanged = Boolean(
+      existing &&
+        sameTrack &&
+        existing.isPlaying === isPlaying &&
+        existing.artist === nextArtist &&
+        existing.album === nextAlbum &&
+        existing.cover === nextCover &&
+        existing.coverDataUrl === nextCoverDataUrl &&
+        existing.app === nextApp &&
+        existing.appIcon === nextAppIcon &&
+        (existing.accentPalette?.accentRgb || "") === (explicitAccentPalette?.accentRgb || "")
+    );
+
+    const nowMs = Date.now();
+    const projected = sameTrack ? getDiProjectedPosition(existingAnchor, nowMs) : incomingPosition;
+    let nextAnchor;
+
+    if (!sameTrack) {
+      nextAnchor = {
+        trackKey,
+        tabId: incomingTabId,
+        baseTime: incomingPosition,
+        anchorAtMs: nowMs,
+        lastSentAt: incomingSentAt,
+        isPlaying,
+        duration,
+      };
+    } else if (isUserSeek || existingAnchor.isPlaying !== isPlaying) {
+      nextAnchor = {
+        trackKey,
+        tabId: incomingTabId,
+        baseTime: incomingPosProvided ? incomingPosition : projected,
+        anchorAtMs: nowMs,
+        lastSentAt:
+          incomingSentAt !== null
+            ? Math.max(incomingSentAt, existingAnchor.lastSentAt ?? 0)
+            : existingAnchor.lastSentAt,
+        isPlaying,
+        duration: duration > 0 ? duration : existingAnchor.duration,
+      };
+    } else if (isPlaying) {
+      const nextDuration = duration > 0 ? duration : existingAnchor.duration;
+      const clampedIncoming = nextDuration > 0 ? clampNumber(incomingPosition, 0, nextDuration) : incomingPosition;
+      const drift = incomingPosProvided ? clampedIncoming - projected : 0;
+      const shouldIgnoreTime =
+        !incomingPosProvided || (drift < 0 && drift > -3) || (drift >= 0 && drift < 1.5);
+      if (shouldIgnoreTime && metaUnchanged) {
+        if (incomingSentAt !== null) {
+          existingAnchor.lastSentAt = Math.max(incomingSentAt, existingAnchor.lastSentAt ?? 0);
+        }
+        return;
+      }
+      const shouldReanchor = !shouldIgnoreTime;
+      nextAnchor = {
+        trackKey,
+        tabId: incomingTabId,
+        baseTime: shouldReanchor ? clampedIncoming : existingAnchor.baseTime,
+        anchorAtMs: shouldReanchor ? nowMs : existingAnchor.anchorAtMs,
+        lastSentAt:
+          incomingSentAt !== null
+            ? Math.max(incomingSentAt, existingAnchor.lastSentAt ?? 0)
+            : existingAnchor.lastSentAt,
+        isPlaying: true,
+        duration: nextDuration,
+      };
+    } else {
+      const nextDuration = duration > 0 ? duration : existingAnchor.duration;
+      nextAnchor = {
+        trackKey,
+        tabId: incomingTabId,
+        baseTime: incomingPosProvided
+          ? nextDuration > 0
+            ? clampNumber(incomingPosition, 0, nextDuration)
+            : incomingPosition
+          : existingAnchor.baseTime,
+        anchorAtMs: nowMs,
+        lastSentAt:
+          incomingSentAt !== null
+            ? Math.max(incomingSentAt, existingAnchor.lastSentAt ?? 0)
+            : existingAnchor.lastSentAt,
+        isPlaying: false,
+        duration: nextDuration,
+      };
+    }
+
+    diExternalAnchors.set(sourceId, nextAnchor);
+    const stablePosition = getDiProjectedPosition(nextAnchor, nowMs);
+
     const nextSource = {
       sourceId,
+      trackKey,
+      tabId: nextAnchor.tabId,
+      sourceTabId: nextAnchor.tabId,
       kind: "external",
       isInternal: false,
       title,
-      artist: String(payload.artist ?? existing?.artist ?? "").trim(),
-      album: String(payload.album ?? existing?.album ?? "").trim(),
+      artist: nextArtist,
+      album: nextAlbum,
       cover: nextCover,
       coverDataUrl: nextCoverDataUrl,
-      app: rawApp || existing?.app || "External App",
-      appIcon: sanitizeDiImageUrl(payload.appIcon !== undefined ? payload.appIcon : existing?.appIcon || ""),
+      app: nextApp,
+      appIcon: nextAppIcon,
       isPlaying,
-      position,
-      duration,
+      position: stablePosition,
+      duration: nextAnchor.duration,
       accentPalette: explicitAccentPalette,
       palette: DI_DEFAULT_PALETTE,
     };
@@ -17936,7 +18616,7 @@ window.addEventListener("DOMContentLoaded", () => {
       scheduleDiExternalIdleClear(sourceId);
     }
 
-    diLastTickAt = Date.now();
+    diLastTickAt = nowMs;
     updateHubNowPlayingPill();
   }
 
@@ -18001,8 +18681,16 @@ window.addEventListener("DOMContentLoaded", () => {
     }
 
     const nextPlaying = !active.isPlaying;
+    const nowMs = Date.now();
+    const anchor = diExternalAnchors.get(active.sourceId);
+    if (anchor) {
+      anchor.baseTime = getDiProjectedPosition(anchor, nowMs);
+      anchor.anchorAtMs = nowMs;
+      anchor.isPlaying = nextPlaying;
+      active.position = anchor.baseTime;
+    }
     active.isPlaying = nextPlaying;
-    diLastTickAt = Date.now();
+    diLastTickAt = nowMs;
     if (nextPlaying) clearDiExternalIdleTimer(active.sourceId);
     else scheduleDiExternalIdleClear(active.sourceId);
     dispatchDiMediaControl(nextPlaying ? "play" : "pause", null, active);
@@ -18153,13 +18841,21 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function setHubLeftDrawer(drawerKey, forceOpen = false) {
+  function setHubLeftDrawer(drawerKey, forceOpen = false, opts = {}) {
     const next =
       drawerKey && hubLeftDrawers[drawerKey]
         ? !forceOpen && hubActiveLeftDrawer === drawerKey
           ? null
           : drawerKey
         : null;
+    if (next && isCompactHubViewport() && !opts.skipCloseOthers) {
+      if (hubIsStudyOpen) {
+        setHubStudyOpen(false, { preserveSession: true, skipCloseOthers: true, skipPersist: true });
+      }
+      if (hubIsChatOpen) {
+        setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+      }
+    }
     hubActiveLeftDrawer = next;
     Object.entries(hubLeftDrawers).forEach(([key, el]) => {
       if (!el) return;
@@ -18168,10 +18864,18 @@ window.addEventListener("DOMContentLoaded", () => {
       el.setAttribute("aria-hidden", open ? "false" : "true");
       el.inert = !open;
     });
-    if (next === "tasks" && hubCenterTasksDismissed && !hubIsStudyOpen) {
+    if (next === "tasks" && hubCenterTasksDismissed && !hubIsStudyOpen && !isCompactHubViewport()) {
       hubCenterTasksDismissed = false;
-      if (hubCenterTasksEl) hubCenterTasksEl.hidden = false;
     }
+    if (next) {
+      hubLastFocusedPanel = next;
+    } else if (
+      hubLastFocusedPanel &&
+      ["reports", "tasks", "audio", "call", "settings"].includes(hubLastFocusedPanel)
+    ) {
+      hubLastFocusedPanel = hubIsStudyOpen ? "study" : hubIsChatOpen ? "chat" : null;
+    }
+    updateHubCenterTasksVisibility();
     hubDockTasksBtn?.classList.toggle("is-active", next === "tasks");
     hubDockTasksBtn?.setAttribute("aria-pressed", String(next === "tasks"));
     hubDockAudioBtn?.classList.toggle("is-active", next === "audio" || hubSoundNodes.size > 0);
@@ -18188,9 +18892,30 @@ window.addEventListener("DOMContentLoaded", () => {
       renderHubReportsUI();
       fetchHubStudyReports();
     }
+    if (!opts.skipPersist) saveViewState();
   }
 
   // --- Study Reports & Calendar Drawer State & Controllers ---
+  const MAX_DAILY_STUDY_SECONDS = 18 * 3600; // 64,800s (18 hours/day ceiling)
+
+  function clampDailyStudySeconds(seconds) {
+    const num = Number(seconds);
+    if (!Number.isFinite(num) || num <= 0) return 0;
+    return Math.min(MAX_DAILY_STUDY_SECONDS, Math.floor(num));
+  }
+
+  function ensureChartScaleHint(cardEl, className, text) {
+    if (!cardEl) return;
+    let el = cardEl.querySelector(`.${className}`);
+    if (!el) {
+      el = document.createElement("div");
+      el.className = className;
+      el.setAttribute("aria-hidden", "true");
+      cardEl.appendChild(el);
+    }
+    if (el.textContent !== text) el.textContent = text;
+  }
+
   function getLocalStudyDateKey(dateObj = new Date()) {
     const y = dateObj.getFullYear();
     const m = String(dateObj.getMonth() + 1).padStart(2, "0");
@@ -18302,19 +19027,23 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!k.startsWith(prefix)) return;
       const mIdx = Number(k.slice(5, 7)) - 1;
       if (mIdx >= 0 && mIdx < 12) {
-        localTotals[mIdx] += Math.max(0, Math.floor(Number(v) || 0));
+        localTotals[mIdx] += clampDailyStudySeconds(v);
       }
     });
     return REPORT_MONTH_INITIALS.map((shortLabel, idx) => {
+      const daysInMonth = new Date(year, idx + 1, 0).getDate();
+      const monthMaxSec = daysInMonth * MAX_DAILY_STUDY_SECONDS;
       const serverVal =
         Array.isArray(serverMonthlyTotals) && serverMonthlyTotals.length === 12
-          ? Math.max(0, Math.floor(Number(serverMonthlyTotals[idx]) || 0))
+          ? Math.max(0, Math.min(monthMaxSec, Math.floor(Number(serverMonthlyTotals[idx]) || 0)))
           : 0;
-      const totalSec = Math.max(localTotals[idx], serverVal);
+      const totalSec = Math.min(monthMaxSec, Math.max(localTotals[idx], serverVal));
       return {
         idx,
         shortLabel,
         fullLabel: `${REPORT_MONTH_NAMES[idx]} ${year}`,
+        daysInMonth,
+        maxSeconds: monthMaxSec,
         totalSec,
       };
     });
@@ -18369,10 +19098,11 @@ window.addEventListener("DOMContentLoaded", () => {
     return defs.map((def, idx) => {
       let totalSec = 0;
       const activeDates = [];
+      const dayCount = Math.max(0, def.end - def.start + 1);
       for (let d = def.start; d <= def.end; d += 1) {
         const dt = new Date(year, month, d);
         const key = getLocalStudyDateKey(dt);
-        const sec = Math.max(0, Math.floor(Number(dailyMap?.[key]) || 0));
+        const sec = clampDailyStudySeconds(dailyMap?.[key]);
         if (sec > 0) {
           totalSec += sec;
           activeDates.push({
@@ -18382,6 +19112,7 @@ window.addEventListener("DOMContentLoaded", () => {
           });
         }
       }
+      const maxSeconds = Math.max(1, dayCount) * MAX_DAILY_STUDY_SECONDS;
       const startLabel = new Date(year, month, def.start).toLocaleDateString(undefined, {
         month: "short",
         day: "numeric",
@@ -18393,8 +19124,10 @@ window.addEventListener("DOMContentLoaded", () => {
       return {
         idx,
         label: def.label,
+        dayCount,
+        maxSeconds,
         rangeText: def.start === def.end ? startLabel : `${startLabel} – ${endLabel}`,
-        totalSec,
+        totalSec: Math.min(maxSeconds, totalSec),
         activeDates,
       };
     });
@@ -18481,6 +19214,7 @@ window.addEventListener("DOMContentLoaded", () => {
     hideReportsWeekTooltip();
     renderHubReportsUI();
     fetchHubStudyReports();
+    saveViewState();
   }
 
   function stepHubReportsMonth(deltaMonths) {
@@ -18678,9 +19412,9 @@ window.addEventListener("DOMContentLoaded", () => {
     memberById.forEach((m) => {
       let rangeSum = 0;
       Object.entries(m.dailyMap || {}).forEach(([k, v]) => {
-        if (k >= rangeStart && k <= rangeEnd) rangeSum += Math.max(0, Math.floor(Number(v) || 0));
+        if (k >= rangeStart && k <= rangeEnd) rangeSum += clampDailyStudySeconds(v);
       });
-      m.seconds = Math.max(m.seconds, rangeSum);
+      m.seconds = Math.max(clampDailyStudySeconds(m.seconds), rangeSum);
     });
 
     const isWeekMode = hubReportsMode === "week";
@@ -18697,14 +19431,12 @@ window.addEventListener("DOMContentLoaded", () => {
         hubReportsViewMonth.month,
         activeDailyMap
       );
-      const maxWeekSec = Math.max(0, ...hubReportsWeekBuckets.map((b) => Number(b.totalSec) || 0));
       if (hubReportsWeekBars) {
         hubReportsWeekBars.innerHTML = hubReportsWeekBuckets
           .map((b) => {
-            const pct =
-              maxWeekSec > 0 && b.totalSec > 0
-                ? Math.max(6, Math.min(100, Math.round((b.totalSec / maxWeekSec) * 100)))
-                : 0;
+            const bucketMaxSec = Math.max(1, b.dayCount || 7) * MAX_DAILY_STUDY_SECONDS;
+            const rawPct = b.totalSec > 0 ? Math.min(100, (b.totalSec / bucketMaxSec) * 100) : 0;
+            const pct = b.totalSec > 0 ? Math.max(2, Number(rawPct.toFixed(2))) : 0;
             const valText = b.totalSec > 0 ? formatShortStudyDuration(b.totalSec).replace("0h ", "") : "";
             return `
               <button type="button" class="hub-reports-week-col${b.totalSec > 0 ? " is-active" : ""}" data-week-idx="${b.idx}" aria-label="${escapeHtml(
@@ -18720,6 +19452,7 @@ window.addEventListener("DOMContentLoaded", () => {
           })
           .join("");
       }
+      ensureChartScaleHint(hubReportsWeekChartCard, "hub-reports-scale-hint", "Scale: Max 18h/day (126h per 7d week)");
     } else if (isMonthMode) {
       const serverYearMatches = Number(hubReportsServerData?.year) === hubReportsViewYear;
       hubReportsMonthBuckets = computeYearTwelveMonths(
@@ -18727,15 +19460,14 @@ window.addEventListener("DOMContentLoaded", () => {
         activeDailyMap,
         serverYearMatches ? selectedMember.monthlyTotals : null
       );
-      const maxMonthSec = Math.max(0, ...hubReportsMonthBuckets.map((b) => Number(b.totalSec) || 0));
       if (hubReportsMonthBars) {
         hubReportsMonthBars.innerHTML = hubReportsMonthBuckets
           .map((b) => {
-            const active = b.totalSec > 0 && maxMonthSec > 0;
-            const pct = active
-              ? Math.max(6, Math.min(100, Math.round((b.totalSec / maxMonthSec) * 100)))
-              : 0;
-            const heightStyle = active ? `height:${pct}%` : "";
+            const active = b.totalSec > 0;
+            const monthMaxSec = (b.daysInMonth || new Date(hubReportsViewYear, b.idx + 1, 0).getDate()) * MAX_DAILY_STUDY_SECONDS;
+            const rawPct = active ? Math.min(100, (b.totalSec / monthMaxSec) * 100) : 0;
+            const pct = active ? Math.max(2, Number(rawPct.toFixed(2))) : 0;
+            const heightStyle = active ? `height:${pct}%` : "height:0%";
             return `
               <button type="button" class="hub-reports-month-col${active ? " is-active" : ""}" data-month-idx="${b.idx}" aria-label="${escapeHtml(
                 `${b.fullLabel}: ${active ? formatShortStudyDuration(b.totalSec) : "No study recorded"}`
@@ -18749,6 +19481,7 @@ window.addEventListener("DOMContentLoaded", () => {
           })
           .join("");
       }
+      ensureChartScaleHint(hubReportsMonthChartCard, "hub-reports-scale-hint", "Scale: Max 18h/day (days × 18h/mo)");
     } else if (hubReportsCalGrid) {
       const firstOfMonth = new Date(hubReportsViewMonth.year, hubReportsViewMonth.month, 1);
       const firstDow = firstOfMonth.getDay();
@@ -18861,11 +19594,14 @@ window.addEventListener("DOMContentLoaded", () => {
     }, delayMs);
   }
 
-  function syncStudyLogToServer(totalDailySeconds, useRest = false) {
+  function syncStudyLogToServer(totalDailySeconds, useRest = false, dateKeyOverride = null) {
     if (!currentUser?.userId) return;
-    const safeSec = Math.max(0, Math.floor(Number(totalDailySeconds) || 0));
+    const safeSec = clampDailyStudySeconds(totalDailySeconds);
     if (safeSec <= 0) return;
-    const dateKey = getLocalStudyDateKey();
+    const dateKey =
+      typeof dateKeyOverride === "string" && /^\d{4}-\d{2}-\d{2}$/.test(dateKeyOverride)
+        ? dateKeyOverride
+        : getLocalStudyDateKey();
     const roomId = activeRoomCode || "";
     if (roomId) {
       socket.emit("study-log-sync", {
@@ -18891,42 +19627,78 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function setHubChatOpen(open) {
-    hubIsChatOpen = Boolean(open);
+  function setHubChatOpen(open, opts = {}) {
+    const next = Boolean(open);
+    if (next && isCompactHubViewport() && !opts.skipCloseOthers) {
+      if (hubIsStudyOpen) {
+        setHubStudyOpen(false, { preserveSession: true, skipCloseOthers: true, skipPersist: true });
+      }
+      if (hubActiveLeftDrawer) {
+        setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+      }
+    }
+    hubIsChatOpen = next;
     section2?.classList.toggle("hub-chat-open", hubIsChatOpen);
     hubDockChatBtn?.classList.toggle("is-active", hubIsChatOpen);
     hubDockChatBtn?.setAttribute("aria-pressed", String(hubIsChatOpen));
     if (hubIsChatOpen) {
+      hubLastFocusedPanel = "chat";
       hubChatUnreadCount = 0;
       roomChatHasUnread = false;
       updateHubChatBadge();
-      setTimeout(() => chatInput?.focus(), 80);
+      if (!isRestoringViewState) {
+        setTimeout(() => chatInput?.focus(), 80);
+      }
+    } else if (hubLastFocusedPanel === "chat") {
+      hubLastFocusedPanel = hubIsStudyOpen ? "study" : hubActiveLeftDrawer || null;
     }
+    updateHubCenterTasksVisibility();
+    if (!opts.skipPersist) saveViewState();
   }
 
-  function setHubStudyOpen(open) {
-    hubIsStudyOpen = Boolean(open);
+  function setHubStudyOpen(open, opts = {}) {
+    const next = Boolean(open) && !isCompactMovieOnlyViewport();
+    if (next && isCompactHubViewport() && !opts.skipCloseOthers) {
+      if (hubActiveLeftDrawer) {
+        setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+      }
+      if (hubIsChatOpen) {
+        setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+      }
+    }
+    hubIsStudyOpen = next;
     hubDockStudyBtn?.classList.toggle("is-active", hubIsStudyOpen);
     hubDockStudyBtn?.setAttribute("aria-pressed", String(hubIsStudyOpen));
-    if (hubCenterTasksEl) hubCenterTasksEl.hidden = hubIsStudyOpen || hubCenterTasksDismissed;
     if (roomHubStudyHook) {
       roomHubStudyHook.hidden = !hubIsStudyOpen;
       roomHubStudyHook.setAttribute("aria-hidden", hubIsStudyOpen ? "false" : "true");
     }
-    const isDesktop = window.innerWidth > 925;
     if (hubIsStudyOpen) {
-      if (isDesktop) {
-        setHubLeftDrawer("reports", true);
-        setHubChatOpen(true);
+      hubLastFocusedPanel = "study";
+      if (!isCompactHubViewport() && !opts.skipAutoOpen) {
+        setHubLeftDrawer("reports", true, { skipPersist: true });
+        setHubChatOpen(true, { skipPersist: true });
       }
-    } else if (hubActiveLeftDrawer === "reports") {
-      setHubLeftDrawer(null);
+    } else {
+      if (hubLastFocusedPanel === "study") {
+        hubLastFocusedPanel = hubIsChatOpen ? "chat" : hubActiveLeftDrawer || null;
+      }
+      if (!isCompactHubViewport() && !opts.skipCloseOthers && hubActiveLeftDrawer === "reports") {
+        setHubLeftDrawer(null, false, { skipPersist: true });
+      }
     }
+    updateHubCenterTasksVisibility();
     window.dispatchEvent(
       new CustomEvent("jamming:hub-study-toggle", {
-        detail: { open: hubIsStudyOpen, roomCode: activeRoomCode, hookEl: roomHubStudyHook },
+        detail: {
+          open: hubIsStudyOpen,
+          roomCode: activeRoomCode,
+          hookEl: roomHubStudyHook,
+          preserveSession: Boolean(opts.preserveSession),
+        },
       })
     );
+    if (!opts.skipPersist) saveViewState();
   }
 
   // --- Room Hub Background & Settings Sync ---
@@ -19539,9 +20311,14 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function enterRoomHubMode(room) {
-    const isDesktop = window.innerWidth > 925;
-    section2?.classList.add("hub-mode");
-    setHubStudyOpen(false);
+    const compact = isCompactHubViewport();
+    const isDesktop = window.innerWidth > 925 && !compact;
+    const snap =
+      restoredRoomSnapshot && restoredRoomSnapshot.roomCode === room?.roomCode
+        ? restoredRoomSnapshot
+        : null;
+    restoredRoomSnapshot = null;
+
     setHubSoundPopoverOpen(false);
     hideReportsWeekTooltip();
     closeHubTaskMenuPortal();
@@ -19551,22 +20328,87 @@ window.addEventListener("DOMContentLoaded", () => {
     const nowDt = new Date();
     hubReportsViewMonth = { year: nowDt.getFullYear(), month: nowDt.getMonth() };
     hubReportsViewYear = nowDt.getFullYear();
+    hubReportsMode =
+      snap?.hubOpenPanels?.reportsMode &&
+      ["day", "week", "month"].includes(snap.hubOpenPanels.reportsMode)
+        ? snap.hubOpenPanels.reportsMode
+        : "day";
     hubChatUnreadCount = 0;
-    hubCenterTasksDismissed = false;
+    hubCenterTasksDismissed = Boolean(snap?.hubOpenPanels?.centerTasksHidden);
+    hubLastFocusedPanel = null;
+    lastRestoredWatchQueueOpen = Boolean(snap?.roomMode === "watch" && snap?.watchQueueOpen);
     updateHubChatBadge();
     startHubClock();
     applyHubVolumeState();
     loadHubTasks();
     renderHubAudioList();
+
+    if (isCompactMovieOnlyViewport() || snap?.roomMode === "watch") {
+      section2?.classList.remove("hub-mode");
+      setHubStudyOpen(false, { skipCloseOthers: true, skipPersist: true });
+      setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+      setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+      syncRoomHubFromRoomState(room);
+      updateHubNowPlayingPill();
+      return;
+    }
+
+    section2?.classList.add("hub-mode");
     syncRoomHubFromRoomState(room);
     updateHubNowPlayingPill();
-    if (isDesktop) {
-      setHubLeftDrawer("tasks", true);
-      setHubChatOpen(true);
-    } else {
-      setHubLeftDrawer(null);
-      setHubChatOpen(false);
+
+    if (snap?.hubOpenPanels) {
+      const p = snap.hubOpenPanels;
+      if (compact) {
+        setHubStudyOpen(false, { skipCloseOthers: true, skipPersist: true });
+        setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+        setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+        const focusPanel = p.lastFocusedPanel || null;
+        if (focusPanel === "study") {
+          setHubStudyOpen(true, { skipAutoOpen: true, skipPersist: true });
+        } else if (focusPanel === "chat") {
+          setHubChatOpen(true, { skipPersist: true });
+        } else if (
+          focusPanel &&
+          ["reports", "tasks", "audio", "call", "settings"].includes(focusPanel)
+        ) {
+          setHubLeftDrawer(focusPanel, true, { skipPersist: true });
+        }
+      } else {
+        setHubLeftDrawer(p.leftDrawer || null, Boolean(p.leftDrawer), {
+          skipCloseOthers: true,
+          skipPersist: true,
+        });
+        setHubChatOpen(Boolean(p.chatOpen), { skipCloseOthers: true, skipPersist: true });
+        setHubStudyOpen(Boolean(p.studyOpen), {
+          skipAutoOpen: true,
+          skipCloseOthers: true,
+          skipPersist: true,
+        });
+      }
+      window.dispatchEvent(
+        new CustomEvent("jamming:hub-study-restore", {
+          detail: {
+            roomCode: room?.roomCode,
+            studyTab: p.studyTab,
+            studyView: p.studyView,
+            studySubjectId: p.studySubjectId,
+          },
+        })
+      );
+      updateHubCenterTasksVisibility();
+      return;
     }
+
+    setHubStudyOpen(false, { skipCloseOthers: true, skipPersist: true });
+    if (isDesktop) {
+      setHubLeftDrawer("tasks", true, { skipCloseOthers: true, skipPersist: true });
+      setHubChatOpen(true, { skipCloseOthers: true, skipPersist: true });
+    } else {
+      setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+      setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+    }
+    updateHubCenterTasksVisibility();
   }
 
   function resetRoomHubState() {
@@ -19585,13 +20427,14 @@ window.addEventListener("DOMContentLoaded", () => {
     closeHubTaskMenuPortal();
     stopAllHubAmbientSounds();
     stopHubScreenShareTracksOnly();
-    setHubLeftDrawer(null);
-    setHubChatOpen(false);
-    setHubStudyOpen(false);
+    setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+    setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+    setHubStudyOpen(false, { skipCloseOthers: true, skipPersist: true });
     setHubSoundPopoverOpen(false);
     setDynamicIslandExpanded(false);
     hubChatUnreadCount = 0;
     hubCenterTasksDismissed = false;
+    hubLastFocusedPanel = null;
     updateHubChatBadge();
     applyHubBackground("");
     section2?.classList.remove("hub-mode", "hub-chat-open");
@@ -19627,22 +20470,81 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   hubDockStudyBtn?.addEventListener("click", () => {
     setHubSoundPopoverOpen(false);
-    setHubStudyOpen(!hubIsStudyOpen);
+    setHubStudyOpen(!hubIsStudyOpen, { preserveSession: isCompactHubViewport() });
   });
   hubDockWatchBtn?.addEventListener("click", () => {
-    setHubLeftDrawer(null);
-    setHubChatOpen(false);
+    setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+    setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
     setHubSoundPopoverOpen(false);
     section2?.classList.remove("hub-mode");
     updateHubNowPlayingPill();
     syncChatTopOffset();
+    saveViewState({ roomMode: "watch" });
   });
   hubReturnBtn?.addEventListener("click", () => {
-    if (!activeRoomCode) return;
+    if (!activeRoomCode || isCompactMovieOnlyViewport()) return;
     section2?.classList.add("hub-mode");
     updateHubNowPlayingPill();
     if (hubActiveLeftDrawer === "call") syncHubCallDrawerUI();
+    saveViewState({ roomMode: "hub" });
   });
+
+  // Exit Room Hub cleanly into Movie section if viewport shrinks below 425px
+  const handleCompactMovieOnlyViewportChange = () => {
+    if (!isCompactMovieOnlyViewport() || !isHubModeActive()) return;
+    setHubStudyOpen(false, { preserveSession: true, skipCloseOthers: true, skipPersist: true });
+    setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+    setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+    setHubSoundPopoverOpen(false);
+    setDynamicIslandExpanded(false);
+    section2?.classList.remove("hub-mode");
+    updateHubNowPlayingPill();
+    syncChatTopOffset();
+  };
+  if (compactMovieOnlyMql?.addEventListener) {
+    compactMovieOnlyMql.addEventListener("change", handleCompactMovieOnlyViewportChange);
+  } else {
+    window.addEventListener("resize", handleCompactMovieOnlyViewportChange);
+  }
+
+  // Collapse extra open panels when resizing from >1024px down to <=1024px
+  const handleCompactHubViewportChange = () => {
+    const nowCompact = isCompactHubViewport();
+    const enteredCompact = nowCompact && !wasCompactHubViewport;
+    wasCompactHubViewport = nowCompact;
+    if (!isHubModeActive()) return;
+    if (enteredCompact) {
+      const openList = [];
+      if (hubIsStudyOpen) openList.push("study");
+      if (hubIsChatOpen) openList.push("chat");
+      if (hubActiveLeftDrawer) openList.push(hubActiveLeftDrawer);
+      if (openList.length > 1) {
+        const keep =
+          hubLastFocusedPanel && openList.includes(hubLastFocusedPanel)
+            ? hubLastFocusedPanel
+            : openList[0];
+        if (keep !== "study" && hubIsStudyOpen) {
+          setHubStudyOpen(false, { preserveSession: true, skipCloseOthers: true, skipPersist: true });
+        }
+        if (keep !== "chat" && hubIsChatOpen) {
+          setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+        }
+        if (keep !== hubActiveLeftDrawer && hubActiveLeftDrawer) {
+          setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+        }
+        hubLastFocusedPanel = keep;
+      }
+      updateHubCenterTasksVisibility();
+      saveViewState();
+    } else if (!nowCompact) {
+      updateHubCenterTasksVisibility();
+    }
+  };
+  if (compactHubMql?.addEventListener) {
+    compactHubMql.addEventListener("change", handleCompactHubViewportChange);
+  } else {
+    window.addEventListener("resize", handleCompactHubViewportChange);
+  }
   // Dynamic Island Interactions (single-shell spring morph, zero jitter, scrubber-safe)
   hubNowPlayingPill?.addEventListener("click", (e) => {
     e.stopPropagation();
@@ -19656,6 +20558,13 @@ window.addEventListener("DOMContentLoaded", () => {
     } else {
       setDynamicIslandExpanded(true, { pinned: true });
     }
+  });
+  document.getElementById("hub-di-expand-meta")?.addEventListener("click", (e) => {
+    if (!diIsExpanded) return;
+    e.stopPropagation();
+    setHubSoundPopoverOpen(false);
+    diSuppressHoverUntilLeave = true;
+    setDynamicIslandExpanded(false);
   });
   hubNowPlayingPill?.addEventListener("mouseenter", () => {
     clearTimeout(diHoverCloseTimer);
@@ -19757,8 +20666,16 @@ window.addEventListener("DOMContentLoaded", () => {
       dispatchDiMediaControl("seek", target, active);
       return;
     }
+    const nowMs = Date.now();
+    const anchor = diExternalAnchors.get(active.sourceId);
+    if (anchor) {
+      anchor.baseTime = target;
+      anchor.anchorAtMs = nowMs;
+      anchor.duration = active.duration;
+    }
     active.position = target;
-    diLastTickAt = Date.now();
+    diLastTickAt = nowMs;
+    diLastSeekVal = NaN;
     renderDiProgress(active);
     dispatchDiMediaControl("seek", target, active);
   });
@@ -19969,6 +20886,7 @@ window.addEventListener("DOMContentLoaded", () => {
   hubCenterTasksCloseBtn?.addEventListener("click", () => {
     hubCenterTasksDismissed = true;
     if (hubCenterTasksEl) hubCenterTasksEl.hidden = true;
+    saveViewState();
   });
   hubChatCloseBtn?.addEventListener("click", () => setHubChatOpen(false));
   hubCenterTasksList?.addEventListener("click", (e) => {
@@ -20222,24 +21140,59 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape" || !isHubModeActive()) return;
+  window.__jammingHandleHubStudyEscape = () => {
+    if (window.__jammingHandleStudyEscape?.()) return true;
+    if (!isHubModeActive()) return false;
     if (hubOpenTaskMenuId) {
       closeHubTaskMenuPortal();
-    } else if (hubTaskTagPopover && !hubTaskTagPopover.hidden) {
-      setHubTaskTagPopoverOpen(false);
-    } else if (hubReportsWeekTipAnchor) {
-      hideReportsWeekTooltip();
-    } else if (diIsExpanded) {
-      setDynamicIslandExpanded(false);
-    } else if (hubSoundPopover && !hubSoundPopover.hidden) {
-      setHubSoundPopoverOpen(false);
-    } else if (hubActiveLeftDrawer) {
-      setHubLeftDrawer(null);
-    } else if (hubIsChatOpen) {
-      setHubChatOpen(false);
+      return true;
     }
-  });
+    if (hubTaskTagPopover && !hubTaskTagPopover.hidden) {
+      setHubTaskTagPopoverOpen(false);
+      return true;
+    }
+    if (hubReportsWeekTipAnchor) {
+      hideReportsWeekTooltip();
+      return true;
+    }
+    if (diIsExpanded) {
+      setDynamicIslandExpanded(false);
+      return true;
+    }
+    if (hubSoundPopover && !hubSoundPopover.hidden) {
+      setHubSoundPopoverOpen(false);
+      return true;
+    }
+    if (hubActiveLeftDrawer) {
+      setHubLeftDrawer(null);
+      return true;
+    }
+    if (hubIsChatOpen) {
+      setHubChatOpen(false);
+      return true;
+    }
+    if (hubIsStudyOpen) {
+      setHubStudyOpen(false, { preserveSession: isCompactHubViewport() });
+      return true;
+    }
+    return false;
+  };
+
+  viewStateProvider = () => {
+    const studySnap = window.__jammingStudyPersistence?.getState?.() || {};
+    return {
+      roomMode: isHubModeActive() ? "hub" : "watch",
+      studyOpen: hubIsStudyOpen,
+      studyTab: studySnap.studyTab || "timer",
+      studyView: studySnap.studyView || "hub",
+      studySubjectId: studySnap.studySubjectId || null,
+      leftDrawer: hubActiveLeftDrawer || null,
+      reportsMode: hubReportsMode || "day",
+      chatOpen: hubIsChatOpen,
+      lastFocusedPanel: hubLastFocusedPanel || null,
+      centerTasksHidden: hubCenterTasksDismissed,
+    };
+  };
 
   // Clean public hook for Study Focus Interface
   window.__jammingRoomHub = {
@@ -20362,6 +21315,8 @@ window.addEventListener("DOMContentLoaded", () => {
     planner: [],
     sessions: [],
   };
+  let studyActiveDateKey = getLocalStudyDateKey();
+  let pendingStudyRolloverSync = null;
   let studyLoadedKey = "";
   let studyActiveTab = "timer";
   let studyOpenRowMenuId = null;
@@ -20420,45 +21375,136 @@ window.addEventListener("DOMContentLoaded", () => {
     return `${day}, ${dd}/${mm}`;
   }
 
-  function getStudyStorageKey() {
+  function getStudyStorageKey(dateKey = getLocalStudyDateKey()) {
     const uid = currentUser?.userId || "guest";
-    const now = new Date();
-    const yyyy = now.getFullYear();
-    const mm = String(now.getMonth() + 1).padStart(2, "0");
-    const dd = String(now.getDate()).padStart(2, "0");
-    return `jamming_study_v1:${uid}:${yyyy}-${mm}-${dd}`;
+    return `jamming_study_v1:${uid}:${dateKey}`;
+  }
+
+  function flushPendingStudyRolloverSync() {
+    if (!pendingStudyRolloverSync || !currentUser?.userId) return;
+    const { dateKey, seconds } = pendingStudyRolloverSync;
+    pendingStudyRolloverSync = null;
+    if (seconds > 0 && dateKey) {
+      syncStudyLogToServer(seconds, true, dateKey);
+    }
+  }
+
+  function findLatestPreviousStudyEntry(uid, todayKey) {
+    const prefix = `jamming_study_v1:${uid}:`;
+    let latestKey = "";
+    let latestDate = "";
+    try {
+      for (let i = 0; i < localStorage.length; i += 1) {
+        const k = localStorage.key(i);
+        if (!k || !k.startsWith(prefix)) continue;
+        const dKey = k.slice(prefix.length);
+        if (/^\d{4}-\d{2}-\d{2}$/.test(dKey) && dKey < todayKey && dKey > latestDate) {
+          latestDate = dKey;
+          latestKey = k;
+        }
+      }
+      if (!latestKey) return null;
+      const parsed = JSON.parse(localStorage.getItem(latestKey) || "null");
+      return parsed && typeof parsed === "object" ? { dateKey: latestDate, parsed } : null;
+    } catch (_) {
+      return null;
+    }
   }
 
   function loadStudyData() {
-    const key = getStudyStorageKey();
+    const todayKey = getLocalStudyDateKey();
+    const uid = currentUser?.userId || "guest";
+    const key = getStudyStorageKey(todayKey);
+    studyActiveDateKey = todayKey;
     studyLoadedKey = key;
     try {
       const raw = localStorage.getItem(key);
       if (raw) {
         const parsed = JSON.parse(raw);
-        studyData = {
-          subjects: Array.isArray(parsed?.subjects) && parsed.subjects.length > 0
+        const embeddedDate =
+          typeof parsed?.dateKey === "string" && /^\d{4}-\d{2}-\d{2}$/.test(parsed.dateKey)
+            ? parsed.dateKey
+            : todayKey;
+        const normalizedSubjects =
+          Array.isArray(parsed?.subjects) && parsed.subjects.length > 0
             ? parsed.subjects
                 .filter((s) => s && typeof s.name === "string")
                 .map((s) => ({
                   id: String(s.id || `sub_${Math.random().toString(36).slice(2, 8)}`),
                   name: s.name.slice(0, 48),
-                  seconds: Math.max(0, Math.floor(Number(s.seconds) || 0)),
+                  seconds: clampDailyStudySeconds(s.seconds),
                 }))
-            : STUDY_STARTER_SUBJECTS.map((s) => ({ ...s })),
+            : STUDY_STARTER_SUBJECTS.map((s) => ({ ...s }));
+
+        if (embeddedDate !== todayKey) {
+          const prevTotal = clampDailyStudySeconds(
+            normalizedSubjects.reduce((sum, s) => sum + s.seconds, 0)
+          );
+          if (prevTotal > 0) {
+            if (currentUser?.userId) syncStudyLogToServer(prevTotal, true, embeddedDate);
+            else pendingStudyRolloverSync = { dateKey: embeddedDate, seconds: prevTotal };
+          }
+          studyData = {
+            dateKey: todayKey,
+            subjects: normalizedSubjects.map((s) => ({ ...s, seconds: 0 })),
+            books: Array.isArray(parsed?.books) ? parsed.books : [],
+            planner: Array.isArray(parsed?.planner) ? parsed.planner : [],
+            sessions: [],
+          };
+          saveStudyData();
+          return;
+        }
+
+        studyData = {
+          dateKey: todayKey,
+          subjects: normalizedSubjects,
           books: Array.isArray(parsed?.books) ? parsed.books : [],
           planner: Array.isArray(parsed?.planner) ? parsed.planner : [],
           sessions: Array.isArray(parsed?.sessions) ? parsed.sessions : [],
         };
+        flushPendingStudyRolloverSync();
         return;
       }
     } catch (_) {}
+
+    const prevEntry = findLatestPreviousStudyEntry(uid, todayKey);
+    if (prevEntry?.parsed) {
+      const prevSubjects =
+        Array.isArray(prevEntry.parsed.subjects) && prevEntry.parsed.subjects.length > 0
+          ? prevEntry.parsed.subjects
+              .filter((s) => s && typeof s.name === "string")
+              .map((s) => ({
+                id: String(s.id || `sub_${Math.random().toString(36).slice(2, 8)}`),
+                name: s.name.slice(0, 48),
+                seconds: clampDailyStudySeconds(s.seconds),
+              }))
+          : STUDY_STARTER_SUBJECTS.map((s) => ({ ...s }));
+      const prevTotal = clampDailyStudySeconds(
+        prevSubjects.reduce((sum, s) => sum + s.seconds, 0)
+      );
+      if (prevTotal > 0) {
+        if (currentUser?.userId) syncStudyLogToServer(prevTotal, true, prevEntry.dateKey);
+        else pendingStudyRolloverSync = { dateKey: prevEntry.dateKey, seconds: prevTotal };
+      }
+      studyData = {
+        dateKey: todayKey,
+        subjects: prevSubjects.map((s) => ({ ...s, seconds: 0 })),
+        books: Array.isArray(prevEntry.parsed.books) ? prevEntry.parsed.books : [],
+        planner: Array.isArray(prevEntry.parsed.planner) ? prevEntry.parsed.planner : [],
+        sessions: [],
+      };
+      saveStudyData();
+      return;
+    }
+
     studyData = {
+      dateKey: todayKey,
       subjects: STUDY_STARTER_SUBJECTS.map((s) => ({ ...s })),
       books: [],
       planner: [],
       sessions: [],
     };
+    saveStudyData();
   }
 
   function loadStudyPrefs() {
@@ -20627,7 +21673,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function saveStudyData() {
     try {
-      localStorage.setItem(studyLoadedKey || getStudyStorageKey(), JSON.stringify(studyData));
+      studyData.dateKey = studyActiveDateKey || getLocalStudyDateKey();
+      localStorage.setItem(studyLoadedKey || getStudyStorageKey(studyData.dateKey), JSON.stringify(studyData));
     } catch (_) {}
   }
 
@@ -20641,21 +21688,101 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function getTotalDailyStudySeconds() {
-    const base = studyData.subjects.reduce((sum, s) => sum + (Math.max(0, Math.floor(Number(s.seconds) || 0))), 0);
-    return base + getCurrentUnflushedSec();
+    const base = studyData.subjects.reduce((sum, s) => sum + clampDailyStudySeconds(s.seconds), 0);
+    return clampDailyStudySeconds(base + getCurrentUnflushedSec());
   }
 
   function flushActiveStudyDeltaToSubject() {
     const subj = getActiveStudySubject();
     const delta = getCurrentUnflushedSec();
     if (subj && delta > 0) {
-      subj.seconds = Math.max(0, Math.floor(Number(subj.seconds) || 0)) + delta;
+      subj.seconds = clampDailyStudySeconds((Number(subj.seconds) || 0) + delta);
       studySessionSavedInActiveRun += delta;
       saveStudyData();
     }
     studySessionAccumulatedSec = 0;
     studySessionStartedAt = null;
     return delta;
+  }
+
+  function checkStudyMidnightRollover() {
+    const todayKey = getLocalStudyDateKey();
+    const prevKey = studyActiveDateKey || todayKey;
+    if (todayKey === prevKey) return false;
+
+    // Step A: Save yesterday's final pre-midnight total under the previous dateKey
+    const prevTotal = clampDailyStudySeconds(getTotalDailyStudySeconds());
+    if (prevTotal > 0) {
+      const subj = getActiveStudySubject();
+      const delta = getCurrentUnflushedSec();
+      if (subj && delta > 0) {
+        subj.seconds = clampDailyStudySeconds((Number(subj.seconds) || 0) + delta);
+      }
+      try {
+        localStorage.setItem(
+          getStudyStorageKey(prevKey),
+          JSON.stringify({ ...studyData, dateKey: prevKey })
+        );
+      } catch (_) {}
+      if (currentUser?.userId) {
+        syncStudyLogToServer(prevTotal, true, prevKey);
+      } else {
+        pendingStudyRolloverSync = { dateKey: prevKey, seconds: prevTotal };
+      }
+    }
+
+    // Step B: Reset Study Card & Study Focus Card cleanly for the new day (keep subjects list)
+    studyActiveDateKey = todayKey;
+    studyLoadedKey = getStudyStorageKey(todayKey);
+    studyData.dateKey = todayKey;
+    studyData.subjects = studyData.subjects.map((s) => ({ ...s, seconds: 0 }));
+    studyData.sessions = [];
+    studySessionAccumulatedSec = 0;
+    studySessionSavedInActiveRun = 0;
+    studyLastLogSyncAt = 0;
+
+    if (studyIsStudying && studyActiveSubjectId) {
+      studySessionStartedAt = Date.now();
+      studySessionWallStartedAt = studySessionStartedAt;
+    } else {
+      studySessionStartedAt = null;
+      studySessionWallStartedAt = null;
+    }
+
+    saveStudyData();
+
+    if (studyDateLabel) studyDateLabel.textContent = formatStudyDateLabel();
+    if (studyDailyTotalEl) studyDailyTotalEl.textContent = "00:00:00";
+    if (studyFocusSubjectTime) studyFocusSubjectTime.textContent = "00:00:00";
+    if (studyFocusSessionTime) {
+      studyFocusSessionTime.textContent = studyPrimaryTimer === "daily" ? "00:00:00" : "0:00:00";
+    }
+    if (studyFocusSelfDaily) studyFocusSelfDaily.textContent = "00:00:00";
+
+    if (hubReportsSelectedDate === prevKey) {
+      hubReportsSelectedDate = todayKey;
+      const now = new Date();
+      hubReportsViewMonth = { year: now.getFullYear(), month: now.getMonth() };
+    }
+
+    renderStudySubjects();
+    renderStudyInsights();
+    renderStudyTimeline();
+    if (studyFocusView && !studyFocusView.hidden) {
+      renderStudyGroupGrid();
+    }
+
+    emitStudyTimerEvent(studyIsStudying ? "study-timer-start" : "study-timer-pause", {
+      isStudying: studyIsStudying,
+      totalDailySeconds: 0,
+      dateKey: todayKey,
+    });
+
+    if (hubActiveLeftDrawer === "reports") {
+      fetchHubStudyReports();
+      renderHubReportsUI();
+    }
+    return true;
   }
 
   const STUDY_LAMP_SVG =
@@ -21233,10 +22360,13 @@ window.addEventListener("DOMContentLoaded", () => {
     socket.emit(eventName, {
       roomId,
       userId: currentUser.userId,
-      dateKey: getLocalStudyDateKey(),
+      dateKey: overrides.dateKey || studyActiveDateKey || getLocalStudyDateKey(),
       subject: overrides.subject !== undefined ? overrides.subject : subj?.name || "",
       isStudying: isStudyingNow,
-      totalDailySeconds: getTotalDailyStudySeconds(),
+      totalDailySeconds:
+        overrides.totalDailySeconds !== undefined
+          ? clampDailyStudySeconds(overrides.totalDailySeconds)
+          : getTotalDailyStudySeconds(),
       sessionStartedAt: isStudyingNow ? studySessionStartedAt || Date.now() : null,
       camOn: studyCamOn,
       micOn: studyMicOn,
@@ -21274,6 +22404,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (studyActiveTab === "insights") renderStudyInsights();
     if (studyActiveTab === "books") renderStudyBooks();
     if (studyActiveTab === "planner") renderStudyPlanner();
+    saveViewState();
   }
 
   function renderStudySubjects() {
@@ -21364,22 +22495,32 @@ window.addEventListener("DOMContentLoaded", () => {
       studyInsightTop.textContent = enriched[0]?.sec > 0 ? enriched[0].name : "—";
     }
     if (studyBreakdownList) {
-      studyBreakdownList.innerHTML = enriched
+      const scaleHtml = '<div class="study-scale-hint" aria-hidden="true"><span>0h</span><span>9h</span><span>18h/day max</span></div>';
+      const rowsHtml = enriched
         .map((row) => {
-          const pct = total > 0 ? Math.round((row.sec / total) * 100) : 0;
+          const clampedSec = clampDailyStudySeconds(row.sec);
+          const rawPct = clampedSec > 0 ? Math.min(100, (clampedSec / MAX_DAILY_STUDY_SECONDS) * 100) : 0;
+          const fillPct = clampedSec > 0 ? Math.max(2, Number(rawPct.toFixed(2))) : 0;
+          const pctLabel =
+            clampedSec > 0
+              ? rawPct < 1
+                ? rawPct.toFixed(1)
+                : String(Math.round(rawPct))
+              : "0";
           return `
             <div class="study-breakdown-row">
               <div class="study-breakdown-head">
                 <span class="study-breakdown-name">${escapeHtml(row.name)}</span>
-                <span class="study-breakdown-meta">${formatStudyHms(row.sec)} · ${pct}%</span>
+                <span class="study-breakdown-meta">${formatStudyHms(clampedSec)} · ${pctLabel}%</span>
               </div>
               <div class="study-progress-track">
-                <div class="study-progress-fill" style="width:${pct}%"></div>
+                <div class="study-progress-fill${clampedSec > 0 ? " is-nonzero" : ""}" style="width:${fillPct}%"></div>
               </div>
             </div>
           `;
         })
         .join("");
+      studyBreakdownList.innerHTML = `${scaleHtml}${rowsHtml}`;
     }
   }
 
@@ -21537,9 +22678,15 @@ window.addEventListener("DOMContentLoaded", () => {
 
   let studyLastLogSyncAt = 0;
   function updateStudyLiveTimers() {
+    if (checkStudyMidnightRollover()) return;
     const dailyTotal = getTotalDailyStudySeconds();
-    if (studyDailyTotalEl) studyDailyTotalEl.textContent = formatStudyHms(dailyTotal);
-    if (studyFocusSelfDaily) studyFocusSelfDaily.textContent = formatStudyHms(dailyTotal);
+    const dailyTotalText = formatStudyHms(dailyTotal);
+    if (studyDailyTotalEl && studyDailyTotalEl.textContent !== dailyTotalText) {
+      studyDailyTotalEl.textContent = dailyTotalText;
+    }
+    if (studyFocusSelfDaily && studyFocusSelfDaily.textContent !== dailyTotalText) {
+      studyFocusSelfDaily.textContent = dailyTotalText;
+    }
     if (studyIsStudying && dailyTotal > 0 && Date.now() - studyLastLogSyncAt >= 30000) {
       studyLastLogSyncAt = Date.now();
       syncStudyLogToServer(dailyTotal, false);
@@ -21564,31 +22711,48 @@ window.addEventListener("DOMContentLoaded", () => {
           ? Math.max(0, targetSec - sessionSec)
           : sessionSec;
       if (studyFocusLabel) {
-        studyFocusLabel.textContent =
+        const nextLabel =
           studyPrimaryTimer === "daily"
             ? "Total daily study time"
             : studyClockMode === "timer"
             ? "Focus countdown timer"
             : "Current focus time";
+        if (studyFocusLabel.textContent !== nextLabel) {
+          studyFocusLabel.textContent = nextLabel;
+        }
       }
       if (studyFocusSessionTime) {
-        studyFocusSessionTime.textContent = formatStudyHms(displaySec, studyPrimaryTimer !== "daily");
+        const nextSessionText = formatStudyHms(displaySec, studyPrimaryTimer !== "daily");
+        if (studyFocusSessionTime.textContent !== nextSessionText) {
+          studyFocusSessionTime.textContent = nextSessionText;
+        }
       }
       if (studyFocusSubjectTime && subj) {
-        studyFocusSubjectTime.textContent = formatStudyHms(subj.seconds + unflushedSec);
+        const nextSubjText = formatStudyHms(subj.seconds + unflushedSec);
+        if (studyFocusSubjectTime.textContent !== nextSubjText) {
+          studyFocusSubjectTime.textContent = nextSubjText;
+        }
       }
       studyGroupGrid?.querySelectorAll("[data-study-member-timer]").forEach((el) => {
-        el.textContent = formatStudyHms(getMemberLiveSeconds(el.dataset.studyMemberTimer || ""));
+        const nextMemberText = formatStudyHms(getMemberLiveSeconds(el.dataset.studyMemberTimer || ""));
+        if (el.textContent !== nextMemberText) {
+          el.textContent = nextMemberText;
+        }
       });
       if (studyTimelineVisible) renderStudyTimeline();
     } else if (studyActiveTab === "timer" && studyActiveSubjectId) {
       const subj = getActiveStudySubject();
       const rowTimer = studySubjectsList?.querySelector(`[data-study-subj-timer="${studyActiveSubjectId}"]`);
       if (rowTimer && subj) {
-        rowTimer.textContent = formatStudyHms(subj.seconds + getCurrentUnflushedSec());
+        const nextRowText = formatStudyHms(subj.seconds + getCurrentUnflushedSec());
+        if (rowTimer.textContent !== nextRowText) {
+          rowTimer.textContent = nextRowText;
+        }
       }
     } else if (studyActiveTab === "insights") {
-      if (studyInsightTotal) studyInsightTotal.textContent = formatStudyHms(dailyTotal);
+      if (studyInsightTotal && studyInsightTotal.textContent !== dailyTotalText) {
+        studyInsightTotal.textContent = dailyTotalText;
+      }
     }
   }
 
@@ -21625,6 +22789,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (roomId) socket.emit("study-timer-request-sync", { roomId });
     renderStudyGroupGrid();
     startStudyTickLoop();
+    saveViewState();
   }
 
   function commitActiveStudySessionToSubject() {
@@ -21671,6 +22836,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderStudyInsights();
     renderStudyGroupGrid();
     updateStudyLiveTimers();
+    saveViewState();
   }
 
   function pauseStudyForTabSwitch() {
@@ -21724,7 +22890,14 @@ window.addEventListener("DOMContentLoaded", () => {
     document.addEventListener("visibilitychange", () => {
       if (document.visibilityState === "hidden") {
         if (!studyAllowTabSwitch) pauseStudyForTabSwitch();
-      } else if (document.visibilityState === "visible" && studyIsStudying) {
+      } else if (document.visibilityState === "visible") {
+        if (!checkStudyMidnightRollover() && studyIsStudying) {
+          updateStudyLiveTimers();
+        }
+      }
+    });
+    window.addEventListener("focus", () => {
+      if (!checkStudyMidnightRollover() && studyIsStudying) {
         updateStudyLiveTimers();
       }
     });
@@ -21760,11 +22933,49 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   // Event Listeners
+  window.__jammingStudyPersistence = {
+    getState: () => ({
+      studyTab: studyActiveTab || "timer",
+      studyView: studyFocusView && !studyFocusView.hidden ? "focus" : "hub",
+      studySubjectId: studyActiveSubjectId || null,
+    }),
+  };
+
+  window.addEventListener("jamming:hub-study-restore", (e) => {
+    const { studyTab, studyView, studySubjectId } = e.detail || {};
+    if (studyTab && ["timer", "books", "insights", "planner"].includes(studyTab)) {
+      switchStudyTab(studyTab);
+    }
+    if (studyView === "focus") {
+      const targetSubj =
+        (studySubjectId && studyData.subjects.find((s) => s.id === studySubjectId)) ||
+        (studyActiveSubjectId && studyData.subjects.find((s) => s.id === studyActiveSubjectId)) ||
+        studyData.subjects[0] ||
+        null;
+      if (targetSubj) {
+        studyActiveSubjectId = targetSubj.id;
+        if (studyFocusSubjectName) studyFocusSubjectName.textContent = targetSubj.name;
+        if (studyFocusSelfAvatar) {
+          studyFocusSelfAvatar.src = resolveAssetSrc(currentUser?.profilePic, "img/dev.jpg");
+        }
+        if (studyHubView) studyHubView.hidden = true;
+        if (studyFocusView) studyFocusView.hidden = false;
+        renderStudyGroupGrid();
+        updateStudyLiveTimers();
+      }
+    } else {
+      if (studyFocusView) studyFocusView.hidden = true;
+      if (studyHubView) studyHubView.hidden = false;
+    }
+  });
+
   window.addEventListener("jamming:hub-study-toggle", (e) => {
-    const { open, roomCode } = e.detail || {};
+    const { open, roomCode, preserveSession } = e.detail || {};
     if (open) {
+      flushPendingStudyRolloverSync();
       if (studyDateLabel) studyDateLabel.textContent = formatStudyDateLabel();
-      if (studyLoadedKey !== getStudyStorageKey()) loadStudyData();
+      if (studyLoadedKey !== getStudyStorageKey(getLocalStudyDateKey())) loadStudyData();
+      checkStudyMidnightRollover();
       renderStudySubjects();
       renderStudyBooks();
       renderStudyInsights();
@@ -21780,13 +22991,21 @@ window.addEventListener("DOMContentLoaded", () => {
           });
         }
       }
-      if (studyIsStudying) startStudyTickLoop();
+      if (studyIsStudying) {
+        if (studyHubView) studyHubView.hidden = true;
+        if (studyFocusView) studyFocusView.hidden = false;
+        startStudyTickLoop();
+      }
       if (studyFocusView && !studyFocusView.hidden) renderStudyGroupGrid();
     } else {
       closeStudyRowMenuPortal();
       setStudyFeaturesOpen(false);
       setStudyMoreMenuOpen(false);
       hideStudyActivityTooltip();
+      if (preserveSession) {
+        // Keep active study timer & media running in background on <= 1024px panel switch
+        return;
+      }
       stopStudyMedia({ stopCam: true, stopMic: true, emitStop: true });
       if (studyActiveSubjectId || studyIsStudying || studySessionSavedInActiveRun > 0 || studySessionAccumulatedSec > 0) {
         stopStudyFocusSession();
@@ -21935,18 +23154,25 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  document.addEventListener("keydown", (e) => {
-    if (e.key !== "Escape") return;
+  window.__jammingHandleStudyEscape = () => {
     if (studyActivityTooltipAnchor) {
       hideStudyActivityTooltip();
-    } else if (studyOpenRowMenuId) {
-      closeStudyRowMenuPortal();
-    } else if (studyMoreMenuOpen) {
-      setStudyMoreMenuOpen(false);
-    } else if (studyFeaturesOpen) {
-      setStudyFeaturesOpen(false);
+      return true;
     }
-  });
+    if (studyOpenRowMenuId) {
+      closeStudyRowMenuPortal();
+      return true;
+    }
+    if (studyMoreMenuOpen) {
+      setStudyMoreMenuOpen(false);
+      return true;
+    }
+    if (studyFeaturesOpen) {
+      setStudyFeaturesOpen(false);
+      return true;
+    }
+    return false;
+  };
 
   // + Subject / + To-do Inline Forms
   studyOpenAddSubjectBtn?.addEventListener("click", () => {
@@ -22288,6 +23514,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderStudySubjects();
     renderStudyInsights();
     updateStudyLiveTimers();
+    saveViewState();
   });
   studyFocusGridToggleBtn?.addEventListener("click", (e) => {
     e.stopPropagation();

@@ -2988,9 +2988,13 @@
             <div class="settings-row settings-row-action">
               <div class="settings-row-info">
                 <span class="settings-row-title">Wallpaper Control</span>
-                <p class="settings-row-desc">Cycle immediately to a fresh dark abstract background wallpaper.</p>
+                <p class="settings-row-desc">Cycle to a dark abstract wallpaper or upload your own custom background image.</p>
               </div>
-              <button type="button" id="settings-change-bg-btn" class="settings-action-pill-btn">Change Background Now</button>
+              <div class="settings-wallpaper-actions">
+                <button type="button" id="settings-upload-bg-btn" class="settings-action-pill-btn">Upload</button>
+                <button type="button" id="settings-change-bg-btn" class="settings-action-pill-btn">Change Background Now</button>
+                <input type="file" id="settings-bg-file-input" accept="image/*" hidden />
+              </div>
             </div>
 
             <div class="settings-row settings-row-stack">

@@ -84,39 +84,94 @@
   let syncInterval = null;
   let hasEverPlayedHere = false;
 
+  function isAdVideoElement(el) {
+    if (!el || typeof el.closest !== "function") return false;
+    const player = el.closest(".html5-video-player");
+    if (player && (player.classList.contains("ad-showing") || player.classList.contains("ad-interrupting"))) {
+      return true;
+    }
+    return false;
+  }
+
+  function isVisibleMediaElement(el) {
+    if (!el || el.tagName === "AUDIO") return true;
+    try {
+      const style = window.getComputedStyle(el);
+      if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
+        return false;
+      }
+      const rect = el.getBoundingClientRect();
+      return rect.width >= 80 && rect.height >= 50;
+    } catch (_) {
+      return true;
+    }
+  }
+
+  function getMediaArea(el) {
+    if (!el || el.tagName === "AUDIO") return 0;
+    try {
+      const rect = el.getBoundingClientRect();
+      return Math.max(0, rect.width) * Math.max(0, rect.height);
+    } catch (_) {
+      return 0;
+    }
+  }
+
   function pickBestMediaElement() {
     const all = collectMediaElements(document);
     if (!all.length) return null;
 
     const playing = all.filter(
-      (el) => !el.paused && !el.ended && el.readyState >= 2 && (!el.muted || el.tagName === "AUDIO")
+      (el) =>
+        !el.paused &&
+        !el.ended &&
+        el.readyState >= 2 &&
+        (!el.muted || el.tagName === "AUDIO") &&
+        !isAdVideoElement(el) &&
+        isVisibleMediaElement(el)
     );
     if (playing.length) {
       playing.sort((a, b) => {
+        if (a.tagName !== b.tagName) {
+          if (a.tagName === "AUDIO") return -1;
+          if (b.tagName === "AUDIO") return 1;
+        }
+        const areaDiff = getMediaArea(b) - getMediaArea(a);
+        if (Math.abs(areaDiff) > 400) return areaDiff;
         const durA = Number.isFinite(a.duration) ? a.duration : 0;
         const durB = Number.isFinite(b.duration) ? b.duration : 0;
-        if (durB !== durA) return durB - durA;
-        return a.tagName === "AUDIO" ? -1 : 1;
+        return durB - durA;
       });
       return playing[0];
     }
 
-    if (lastActiveElement && lastActiveElement.isConnected && !lastActiveElement.ended) {
+    if (
+      lastActiveElement &&
+      lastActiveElement.isConnected &&
+      !lastActiveElement.ended &&
+      !isAdVideoElement(lastActiveElement)
+    ) {
       return lastActiveElement;
     }
 
     const withDuration = all.filter(
       (el) =>
+        !isAdVideoElement(el) &&
+        isVisibleMediaElement(el) &&
         (el.readyState >= 1 || el.currentSrc || el.src) &&
         Number.isFinite(el.duration) &&
         el.duration > 10
     );
     if (withDuration.length) {
-      withDuration.sort((a, b) => (b.duration || 0) - (a.duration || 0));
+      withDuration.sort((a, b) => {
+        const areaDiff = getMediaArea(b) - getMediaArea(a);
+        if (Math.abs(areaDiff) > 400) return areaDiff;
+        return (b.duration || 0) - (a.duration || 0);
+      });
       return withDuration[0];
     }
 
-    return all.find((el) => el.currentSrc || el.src) || null;
+    return all.find((el) => !isAdVideoElement(el) && (el.currentSrc || el.src)) || null;
   }
 
   function pickLargestArtwork(artworks) {
@@ -322,7 +377,7 @@
     };
   }
 
-  function emitUpdate(force = false) {
+  function emitUpdate(force = false, opts = {}) {
     if (isJammingPage()) return;
     const payload = readCurrentMediaPayload();
     if (!payload) return;
@@ -332,15 +387,23 @@
     }
 
     const sig = `${payload.title}|${payload.artist}|${payload.album}|${payload.cover}|${payload.isPlaying}`;
-    const now = Date.now();
-    if (!force && sig === lastTrackSignature) {
-      if (payload.isPlaying && now - lastSentAt < 1900) return;
-      if (!payload.isPlaying && now - lastSentAt < 5000) return;
+    const wallNow = Date.now();
+    const isUserSeek = Boolean(opts && opts.userSeek);
+    if (!isUserSeek && sig === lastTrackSignature) {
+      if (!force && payload.isPlaying && wallNow - lastSentAt < 2000) return;
+      if (!force && !payload.isPlaying && wallNow - lastSentAt < 5000) return;
+      if (force && wallNow - lastSentAt < 600) return;
+    }
+
+    const sentAt = wallNow > lastSentAt ? wallNow : lastSentAt + 1;
+    payload.sentAt = sentAt;
+    if (isUserSeek) {
+      payload.userSeek = true;
     }
 
     lastTrackSignature = sig;
     lastIsPlaying = payload.isPlaying;
-    lastSentAt = now;
+    lastSentAt = sentAt;
 
     try {
       chrome.runtime.sendMessage({ type: "EXT_MEDIA_UPDATE", payload }).catch(() => {});
@@ -369,21 +432,27 @@
     hookedElements.add(el);
 
     el.addEventListener("play", () => {
+      if (isAdVideoElement(el) || !isVisibleMediaElement(el)) return;
+      if (el.tagName === "VIDEO" && el.muted) return;
       lastActiveElement = el;
       hasEverPlayedHere = true;
       emitUpdate(true);
     });
     el.addEventListener("playing", () => {
+      if (isAdVideoElement(el) || !isVisibleMediaElement(el)) return;
+      if (el.tagName === "VIDEO" && el.muted) return;
       lastActiveElement = el;
       hasEverPlayedHere = true;
       emitUpdate(true);
     });
     el.addEventListener("pause", () => {
-      if (el.seeking) return;
+      if (el.seeking || el !== lastActiveElement) return;
       emitUpdate(true);
     });
     el.addEventListener("seeked", () => {
-      if (lastActiveElement === el || !el.paused) emitUpdate(true);
+      if (isAdVideoElement(el) || !isVisibleMediaElement(el)) return;
+      if (el.tagName === "VIDEO" && el.muted) return;
+      if (lastActiveElement === el || !el.paused) emitUpdate(true, { userSeek: true });
     });
     el.addEventListener("ended", () => {
       emitUpdate(true);
@@ -526,7 +595,7 @@
       if (mediaEl && Number.isFinite(mediaEl.duration) && mediaEl.duration > 0) {
         try {
           mediaEl.currentTime = Math.min(mediaEl.duration, Math.max(0, target));
-          setTimeout(() => emitUpdate(true), 160);
+          setTimeout(() => emitUpdate(true, { userSeek: true }), 160);
           return;
         } catch (_) {}
       }
@@ -539,7 +608,7 @@
           const clientX = rect.left + rect.width * ratio;
           const clientY = rect.top + rect.height / 2;
           bar.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, clientX, clientY }));
-          setTimeout(() => emitUpdate(true), 200);
+          setTimeout(() => emitUpdate(true, { userSeek: true }), 200);
         }
       }
     }

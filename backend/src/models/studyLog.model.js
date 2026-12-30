@@ -16,7 +16,7 @@ const studyLogSchema = new mongoose.Schema(
       type: Number,
       default: 0,
       min: 0,
-      max: 86400,
+      max: 64800,
     },
     updatedAt: {
       type: Date,

@@ -346,6 +346,11 @@ async function selectActiveMediaEntry() {
   candidates.sort((a, b) => {
     if (a.isPlaying !== b.isPlaying) return a.isPlaying ? -1 : 1;
     if (a.isPlaying && a.isAudible !== b.isAudible) return a.isAudible ? -1 : 1;
+    if (a.isPlaying && b.isPlaying) {
+      if (a.tabId === activeMediaTabId) return -1;
+      if (b.tabId === activeMediaTabId) return 1;
+      return a.tabId - b.tabId;
+    }
     return b.entry.lastUpdated - a.entry.lastUpdated;
   });
 
@@ -421,6 +426,10 @@ async function broadcastBestMediaState(force = false, targetJammingTabId = null)
   const p = {
     ...winner.entry.payload,
     sourceId: `ext-tab-${winner.tabId}`,
+    tabId: winner.tabId,
+    sourceTabId: winner.tabId,
+    sentAt: Number(winner.entry.payload?.sentAt) || Date.now(),
+    ...(winner.entry.payload?.userSeek ? { userSeek: true } : {}),
   };
   const key = JSON.stringify([
     p.sourceId,
@@ -434,8 +443,11 @@ async function broadcastBestMediaState(force = false, targetJammingTabId = null)
     Math.floor(Number(p.position) || 0),
     Math.floor(Number(p.duration) || 0),
   ]);
-  if (force || targetJammingTabId || key !== lastRelayedPayloadKey) {
+  if (force || targetJammingTabId || p.userSeek || key !== lastRelayedPayloadKey) {
     lastRelayedPayloadKey = key;
+    if (winner.entry.payload?.userSeek) {
+      winner.entry.payload.userSeek = false;
+    }
     await relayNowPlayingToJammingTabs(p, targetJammingTabId);
   }
 
@@ -625,10 +637,28 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!title) return;
 
     enqueueSyncTask(async () => {
+      const existing = mediaTabs.get(senderTabId);
+      const rawSentAt = Number(raw.sentAt);
+      const sentAt = Number.isFinite(rawSentAt) && rawSentAt > 0 ? rawSentAt : Date.now();
+      const userSeek = Boolean(raw.userSeek);
+      if (
+        existing?.payload &&
+        !userSeek &&
+        existing.payload.title === title &&
+        Number.isFinite(Number(existing.payload.sentAt)) &&
+        sentAt < Number(existing.payload.sentAt)
+      ) {
+        return;
+      }
+
       const cover = isSafeHttpUrl(raw.cover) ? raw.cover.trim() : "";
       const cachedArt = cover ? artworkCache.get(cover) : null;
       const payload = {
         sourceId: `ext-tab-${senderTabId}`,
+        tabId: senderTabId,
+        sourceTabId: senderTabId,
+        sentAt,
+        ...(userSeek ? { userSeek: true } : {}),
         title,
         artist: String(raw.artist || "").trim(),
         album: String(raw.album || "").trim(),

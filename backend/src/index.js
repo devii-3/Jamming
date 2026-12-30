@@ -3175,6 +3175,7 @@
 
             ownedRoomCodes.forEach((roomCode) => {
             clearPendingRoomJoinRequestsForRoom(roomCode);
+            roomStudyStates.delete(roomCode);
             io.to(roomCode).emit("room-closed", { roomCode });
             });
 
@@ -3853,6 +3854,20 @@
         // Shared live Study Focus states across all sockets (in-memory, never leaks room codes)
         const roomStudyStates = new Map();
 
+        function removeUserFromRoomStudyStates(roomCode, userId) {
+        if (!roomCode || !userId) return;
+        const stateMap = roomStudyStates.get(roomCode);
+        if (!stateMap || !stateMap.has(userId)) return;
+        stateMap.delete(userId);
+        if (stateMap.size === 0) {
+            roomStudyStates.delete(roomCode);
+        }
+        io.to(roomCode).emit("study-timer-state", {
+            roomId: roomCode,
+            states: serializeRoomStudyStates(roomCode),
+        });
+        }
+
         function serializeRoomStudyStates(roomCode) {
             const stateMap = roomStudyStates.get(roomCode);
             if (!stateMap) return [];
@@ -4097,6 +4112,7 @@
             await Room.deleteOne({ roomCode });
             await Message.deleteMany({ roomCode });
             clearPendingRoomJoinRequestsForRoom(roomCode);
+            roomStudyStates.delete(roomCode);
             io.to(roomCode).emit("room-closed", { roomCode });
             res.json({ deleted: true });
         } catch (err) {
@@ -4300,18 +4316,22 @@
         return streak;
         }
 
+        const MAX_DAILY_STUDY_SECONDS = 18 * 3600;
+
         async function upsertUserStudyLog(userId, rawDateKey, rawSeconds) {
         if (!userId) return null;
         const dateKey = sanitizeStudyDateKey(rawDateKey);
         const num = Number(rawSeconds);
-        const safeSeconds = Number.isFinite(num) ? Math.max(0, Math.min(86400, Math.floor(num))) : 0;
+        const safeSeconds = Number.isFinite(num)
+            ? Math.max(0, Math.min(MAX_DAILY_STUDY_SECONDS, Math.floor(num)))
+            : 0;
         const doc = await StudyLog.findOneAndUpdate(
             { userId, dateKey },
             {
                 $max: { seconds: safeSeconds },
                 $set: { updatedAt: new Date() },
             },
-            { upsert: true, new: true, setDefaultsOnInsert: true }
+            { upsert: true, returnDocument: "after", setDefaultsOnInsert: true }
         ).lean();
         return doc;
         }
@@ -4328,7 +4348,9 @@
             }).lean();
             const dailyMap = {};
             myLogs.forEach((l) => {
-                if (l?.dateKey) dailyMap[l.dateKey] = Math.max(0, Math.floor(Number(l.seconds) || 0));
+                if (l?.dateKey) {
+                    dailyMap[l.dateKey] = Math.max(0, Math.min(MAX_DAILY_STUDY_SECONDS, Math.floor(Number(l.seconds) || 0)));
+                }
             });
             const streak = computeStudyStreak(dailyMap, dateKey);
 
@@ -5673,7 +5695,7 @@
                     const meta = {
                         title: cleanedInner,
                         poster: fallback.poster,
-                        mediaType: fallback.metaType || "video",
+                        mediaType: fallback.mediaType || "video",
                         source: fallback.source === "Movie" ? "Movie" : "Stream",
                     };
                     setRoomMediaMetaCache(cacheKey, meta);
@@ -5743,7 +5765,7 @@
         // 2. Public oEmbed endpoints (YouTube / Spotify / SoundCloud / Vimeo)
         let oembedUrl = "";
         let oembedSource = fallback.source;
-        let oembedMediaType = fallback.metaType;
+        let oembedMediaType = fallback.mediaType;
         try {
             const parsed = new URL(targetUrl);
             const host = parsed.hostname.toLowerCase();
@@ -5851,7 +5873,7 @@
                     const meta = {
                         title: validTitle,
                         poster,
-                        mediaType: fallback.metaType,
+                        mediaType: fallback.mediaType,
                         source: fallback.source,
                     };
                     setRoomMediaMetaCache(cacheKey, meta);
@@ -6062,10 +6084,12 @@
             await Room.deleteOne({ roomCode });
             await Message.deleteMany({ roomCode });
             clearPendingRoomJoinRequestsForRoom(roomCode);
+            roomStudyStates.delete(roomCode);
             } else {
             if (room.ownerId !== user.userId) {
                 revokeRoomAuthorization(roomCode, user.userId);
             }
+            removeUserFromRoomStudyStates(roomCode, user.userId);
             io.to(roomCode).emit("room-updated", room);
             }
         }
@@ -6986,7 +7010,7 @@
                 : "";
             const rawTotal = Number(payload?.totalDailySeconds);
             const totalDailySeconds = Number.isFinite(rawTotal)
-                ? Math.max(0, Math.min(86400 * 2, Math.floor(rawTotal)))
+                ? Math.max(0, Math.min(MAX_DAILY_STUDY_SECONDS, Math.floor(rawTotal)))
                 : 0;
             const now = Date.now();
             const isStudying = mode === "start";
@@ -7176,13 +7200,14 @@
                 if (!authUserId) return;
                 const rawTotal = Number(payload?.totalDailySeconds);
                 if (!Number.isFinite(rawTotal) || rawTotal <= 0) return;
+                const clampedTotal = Math.min(MAX_DAILY_STUDY_SECONDS, Math.floor(rawTotal));
                 const dateKey = sanitizeStudyDateKey(payload?.dateKey);
-                const doc = await upsertUserStudyLog(authUserId, dateKey, rawTotal);
+                const doc = await upsertUserStudyLog(authUserId, dateKey, clampedTotal);
                 io.to(rawRoomId).emit("study-reports-updated", {
                     roomCode: rawRoomId,
                     userId: authUserId,
                     dateKey,
-                    seconds: doc?.seconds || Math.floor(rawTotal),
+                    seconds: doc?.seconds || clampedTotal,
                 });
             } catch (err) {
                 console.error("study-log-sync error:", err.message);

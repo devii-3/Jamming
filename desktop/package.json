@@ -28,6 +28,10 @@
       {
         "from": "../Extension/video-hook.js",
         "to": "Extension/video-hook.js"
+      },
+      {
+        "from": "../frontend/img/icon-512.png",
+        "to": "assets/icon-512.png"
       }
     ],
     "win": {

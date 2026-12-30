@@ -634,6 +634,10 @@ function registerIpcHandlers() {
   if (ipcHandlersRegistered) return;
   ipcHandlersRegistered = true;
 
+  ipcMain.on("jamming:is-allowed-origin", (event) => {
+    event.returnValue = isMainFrameOriginAllowed(event);
+  });
+
   ipcMain.on("jamming:open-external", (event, rawUrl) => {
     if (!isMainFrameOriginAllowed(event)) return;
     openExternalSafely(rawUrl);
