@@ -137,7 +137,8 @@ class MainActivity : AppCompatActivity() {
             insets
         }
 
-        WebView.setWebContentsDebuggingEnabled(true)
+        val isDebuggable = (applicationInfo.flags and android.content.pm.ApplicationInfo.FLAG_DEBUGGABLE) != 0
+        WebView.setWebContentsDebuggingEnabled(isDebuggable)
         AdBlocker.init(this)
 
         configureWebView()

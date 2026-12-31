@@ -1724,21 +1724,50 @@ window.addEventListener("DOMContentLoaded", () => {
     "https://images.unsplash.com/photo-1568607689150-17e625c1586e?auto=format&fit=crop&w=1920&q=80",
   ];
 
+  const DEFAULT_WALLPAPER_URL = "/img/image_0aee1e.jpg";
   const CUSTOM_BG_STORAGE_KEY = "jamming_custom_bg_data_url";
   let activeBgLoadSeq = 0;
+
+  function syncLightDefaultBgState() {
+    // Keep default wallpaper dark-tinted with zero white flash; never re-enable light-default class
+    document.body.classList.remove("is-light-default-bg");
+  }
+
+  function applyDefaultAppWallpaper() {
+    document.documentElement.style.setProperty("--app-bg-image", `url("${DEFAULT_WALLPAPER_URL}")`);
+    document.body.style.setProperty("--app-bg-image", `url("${DEFAULT_WALLPAPER_URL}")`);
+    document.documentElement.classList.remove("has-custom-wallpaper");
+    document.body.classList.remove("has-custom-wallpaper");
+    syncLightDefaultBgState();
+  }
 
   function applyCustomBackgroundDataUrl(dataUrl, { persist = false } = {}) {
     const safe = typeof dataUrl === "string" ? dataUrl.trim() : "";
     if (!/^data:image\/[a-z0-9.+-]+;base64,/i.test(safe)) return false;
     const loadSeq = ++activeBgLoadSeq;
+    if (!persist) {
+      document.documentElement.style.setProperty("--app-bg-image", `url("${safe}")`);
+      document.body.style.setProperty("--app-bg-image", `url("${safe}")`);
+      document.documentElement.classList.add("has-custom-wallpaper");
+      document.body.classList.add("has-custom-wallpaper");
+      syncLightDefaultBgState();
+    }
     const img = new Image();
     img.onload = () => {
       if (loadSeq !== activeBgLoadSeq) return;
+      document.documentElement.style.setProperty("--app-bg-image", `url("${safe}")`);
       document.body.style.setProperty("--app-bg-image", `url("${safe}")`);
+      document.documentElement.classList.add("has-custom-wallpaper");
+      document.body.classList.add("has-custom-wallpaper");
+      syncLightDefaultBgState();
     };
     img.onerror = () => {
       if (loadSeq !== activeBgLoadSeq) return;
-      showGlobalToast("Could not load that image file.");
+      if (!persist) {
+        applyDefaultAppWallpaper();
+      } else {
+        showGlobalToast("Could not load that image file.");
+      }
     };
     img.src = safe;
     if (persist) {
@@ -1794,13 +1823,32 @@ window.addEventListener("DOMContentLoaded", () => {
           return;
         }
       } catch (_) {}
+      // Clear any invalid/removed legacy preset index and fall back to /img/image_0aee1e.jpg
+      try {
+        const rawSavedIdx = localStorage.getItem("jamming_bg_index");
+        if (rawSavedIdx !== null) {
+          const parsedSavedIdx = Number.parseInt(rawSavedIdx, 10);
+          if (
+            !Number.isInteger(parsedSavedIdx) ||
+            parsedSavedIdx < 0 ||
+            parsedSavedIdx >= BG_WALLPAPERS.length
+          ) {
+            localStorage.removeItem("jamming_bg_index");
+          }
+        }
+      } catch (_) {}
+      applyDefaultAppWallpaper();
+      return;
     } else {
       try {
         localStorage.removeItem(CUSTOM_BG_STORAGE_KEY);
       } catch (_) {}
     }
 
-    if (!BG_WALLPAPERS.length) return;
+    if (!BG_WALLPAPERS.length) {
+      applyDefaultAppWallpaper();
+      return;
+    }
     const rawLast = localStorage.getItem("jamming_bg_index");
     const parsedLast = rawLast !== null ? Number.parseInt(rawLast, 10) : -1;
     const hasValidLast =
@@ -1823,11 +1871,15 @@ window.addEventListener("DOMContentLoaded", () => {
     const img = new Image();
     img.onload = () => {
       if (loadSeq !== activeBgLoadSeq) return;
+      document.documentElement.style.setProperty("--app-bg-image", `url("${selectedUrl}")`);
       document.body.style.setProperty("--app-bg-image", `url("${selectedUrl}")`);
+      document.documentElement.classList.add("has-custom-wallpaper");
+      document.body.classList.add("has-custom-wallpaper");
+      syncLightDefaultBgState();
     };
     img.onerror = () => {
       if (loadSeq !== activeBgLoadSeq) return;
-      document.body.style.removeProperty("--app-bg-image");
+      applyDefaultAppWallpaper();
     };
     img.src = selectedUrl;
   }
@@ -2297,6 +2349,13 @@ window.addEventListener("DOMContentLoaded", () => {
             ? { ...currentUser, ...serverUser }
             : serverUser;
         persistCurrentUserLocally(currentUser);
+        if (
+          currentUser?.spotifyConnected &&
+          !spotifyPollTimer &&
+          !window.JammingNativeBridge?.isDesktopApp
+        ) {
+          startSpotifyPolling();
+        }
         updateProfileUI();
         renderNotificationsPopup();
         if (!prevUserId || prevUserId !== serverUser.userId) {
@@ -4292,7 +4351,14 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function applyLivePreferences() {
     const isRetro = appSettings.theme === "retro";
+    document.documentElement.classList.toggle("theme-retro", isRetro);
     document.body.classList.toggle("theme-retro", isRetro);
+    document.body.classList.remove("is-light-default-bg");
+    if (isRetro) {
+      document.body.classList.remove("has-custom-room-theme");
+    } else if (isSection7Initialized && typeof applyStudyThemeAndBadges === "function") {
+      applyStudyThemeAndBadges();
+    }
     const themeColorMeta = document.querySelector('meta[name="theme-color"]');
     if (themeColorMeta) {
       themeColorMeta.setAttribute("content", isRetro ? "#008081" : "#10162f");
@@ -5659,8 +5725,81 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   async function fetchSpotifyNowPlaying() {
-    // Polling disabled after removing Spotify from Connections modal UI.
-    stopSpotifyPolling();
+    if (window.JammingNativeBridge?.isDesktopApp) {
+      stopSpotifyPolling();
+      return;
+    }
+    if (!currentUser?.userId || !currentUser?.spotifyConnected) {
+      stopSpotifyPolling();
+      if (currentSpotifyTrack) {
+        currentSpotifyTrack = null;
+        renderSpotifyPresenceIndicators();
+        emitSpotifyStatusToRoom();
+      }
+      window.updateExternalNowPlaying?.({
+        sourceId: "spotify-api",
+        source: "spotify-api",
+        clear: true,
+      });
+      return;
+    }
+    if (document.visibilityState !== "visible") return;
+    if (
+      typeof window.__jammingIsHigherDiSourcePlaying === "function" &&
+      window.__jammingIsHigherDiSourcePlaying()
+    ) {
+      return;
+    }
+    try {
+      const res = await fetch("/api/spotify/now-playing", {
+        credentials: "include",
+        cache: "no-store",
+      });
+      if (!res.ok) return;
+      const data = await res.json().catch(() => null);
+      if (!data) return;
+      if (data.connected === false) {
+        currentUser.spotifyConnected = false;
+        currentSpotifyTrack = null;
+        stopSpotifyPolling();
+        window.updateExternalNowPlaying?.({
+          sourceId: "spotify-api",
+          source: "spotify-api",
+          clear: true,
+        });
+        renderSpotifyPresenceIndicators();
+        emitSpotifyStatusToRoom();
+        return;
+      }
+      if (data.isPlaying && data.title) {
+        currentSpotifyTrack = {
+          isPlaying: true,
+          title: String(data.title || ""),
+          artist: String(data.artist || ""),
+          albumArt: String(data.albumArt || ""),
+          songUrl: String(data.songUrl || ""),
+        };
+        window.updateExternalNowPlaying?.({
+          sourceId: "spotify-api",
+          source: "spotify-api",
+          title: currentSpotifyTrack.title,
+          artist: currentSpotifyTrack.artist,
+          cover: currentSpotifyTrack.albumArt,
+          app: "Spotify",
+          isPlaying: true,
+          sentAt: Date.now(),
+        });
+      } else {
+        currentSpotifyTrack = null;
+        window.updateExternalNowPlaying?.({
+          sourceId: "spotify-api",
+          source: "spotify-api",
+          clear: true,
+        });
+      }
+      renderSpotifyPresenceIndicators();
+      emitSpotifyStatusToRoom();
+    } catch (_) {}
   }
 
   function stopSpotifyPolling() {
@@ -5670,7 +5809,24 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function startSpotifyPolling() {
     stopSpotifyPolling();
+    if (window.JammingNativeBridge?.isDesktopApp) return;
+    if (!currentUser?.userId || !currentUser?.spotifyConnected) return;
+    fetchSpotifyNowPlaying();
+    spotifyPollTimer = setInterval(() => {
+      if (document.visibilityState !== "visible") return;
+      if (!currentUser?.spotifyConnected || window.JammingNativeBridge?.isDesktopApp) {
+        stopSpotifyPolling();
+        return;
+      }
+      fetchSpotifyNowPlaying();
+    }, 6000);
   }
+
+  document.addEventListener("visibilitychange", () => {
+    if (document.visibilityState === "visible" && currentUser?.spotifyConnected && !window.JammingNativeBridge?.isDesktopApp) {
+      fetchSpotifyNowPlaying();
+    }
+  });
 
   (function cleanupSpotifyCallbackQuery() {
     const url = new URL(window.location.href);
@@ -10631,11 +10787,16 @@ window.addEventListener("DOMContentLoaded", () => {
     syncedTabStatusBadge.hidden = !(activeRoomCode && extensionExternalTabOpen);
   }
 
+  let pendingOpenTabListener = null;
   function openUrlInSyncedTab(targetUrl) {
     const safeTarget = sanitizeMediaHttpUrl(targetUrl);
     if (!safeTarget) return;
 
     clearTimeout(pendingOpenTabTimer);
+    if (pendingOpenTabListener) {
+      window.removeEventListener("message", pendingOpenTabListener);
+      pendingOpenTabListener = null;
+    }
     let extensionResponded = false;
     const onExtReply = (evt) => {
       if (evt.origin !== window.location.origin || evt.data?.source !== "JAMMING_SYNC_EXT") return;
@@ -10649,8 +10810,10 @@ window.addEventListener("DOMContentLoaded", () => {
         extensionResponded = true;
         clearTimeout(pendingOpenTabTimer);
         window.removeEventListener("message", onExtReply);
+        if (pendingOpenTabListener === onExtReply) pendingOpenTabListener = null;
       }
     };
+    pendingOpenTabListener = onExtReply;
     window.addEventListener("message", onExtReply);
 
     window.postMessage(
@@ -10663,6 +10826,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
     pendingOpenTabTimer = setTimeout(() => {
       window.removeEventListener("message", onExtReply);
+      if (pendingOpenTabListener === onExtReply) pendingOpenTabListener = null;
       if (!extensionResponded) {
         window.open(safeTarget, "_blank", "noopener");
       }
@@ -11218,6 +11382,100 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  // --- Dynamic Video Aspect Ratio + Room-Wide Call Ring Banner ---
+  const roomCallRingBanner = document.getElementById("room-call-ring-banner");
+  const roomCallRingAvatar = document.getElementById("room-call-ring-avatar");
+  const roomCallRingTitle = document.getElementById("room-call-ring-title");
+  const roomCallRingText = document.getElementById("room-call-ring-text");
+  const roomCallRingJoinBtn = document.getElementById("room-call-ring-join-btn");
+  const roomCallRingDismissBtn = document.getElementById("room-call-ring-dismiss-btn");
+  let activeRoomCallRing = null;
+  let lastIncomingCallChimeAt = 0;
+
+  function applyVideoNaturalAspectRatio(videoEl, containerEl, fallback = "4 / 3") {
+    if (!videoEl || !containerEl) return;
+    const vw = Number(videoEl.videoWidth) || 0;
+    const vh = Number(videoEl.videoHeight) || 0;
+    if (vw > 0 && vh > 0) {
+      const ratio = vw / vh;
+      const clamped = Math.max(0.5, Math.min(2.4, ratio));
+      const nextAspect = clamped === ratio ? `${vw} / ${vh}` : `${clamped.toFixed(3)} / 1`;
+      containerEl.style.setProperty("--call-aspect", nextAspect);
+    } else if (fallback) {
+      containerEl.style.setProperty("--call-aspect", fallback);
+    }
+  }
+
+  function bindVideoAspectRatio(videoEl, containerEl, fallback = "4 / 3") {
+    if (!videoEl || !containerEl) return;
+    const update = () => applyVideoNaturalAspectRatio(videoEl, containerEl, fallback);
+    if (!videoEl.dataset.aspectBound) {
+      videoEl.dataset.aspectBound = "1";
+      videoEl.addEventListener("loadedmetadata", update);
+      videoEl.addEventListener("resize", update);
+    }
+    update();
+  }
+
+  // Bind natural aspect ratio updates to Watch Together / Cinema call tiles too
+  bindVideoAspectRatio(localVideo, localCallTile?.querySelector(".call-avatar-wrap"), "4 / 3");
+  bindVideoAspectRatio(remoteVideo, remoteCallTile?.querySelector(".call-avatar-wrap"), "4 / 3");
+  bindVideoAspectRatio(cinemaLocalVideo, cinemaLocalBubble, "4 / 3");
+  bindVideoAspectRatio(cinemaRemoteVideo, cinemaCallBubble, "4 / 3");
+
+  function playIncomingRingChimeOnce() {
+    const now = Date.now();
+    if (now - lastIncomingCallChimeAt < 1500) return;
+    lastIncomingCallChimeAt = now;
+    if (!isDndActive() && !appSettings.muteAllSounds && appSettings.incomingCallSound !== false) {
+      try {
+        playNotificationSound("call");
+      } catch (_) {}
+    }
+  }
+
+  function hideRoomCallRingBanner() {
+    activeRoomCallRing = null;
+    if (roomCallRingBanner) roomCallRingBanner.hidden = true;
+  }
+
+  function showRoomCallRingBanner({ roomId, callerId, callerName, callerAvatar, callType } = {}) {
+    if (!roomCallRingBanner || !activeRoomCode) return;
+    if (roomId && roomId !== activeRoomCode) return;
+    if (callerId && currentUser?.userId && callerId === currentUser.userId) return;
+    if (typeof hasLocalCallActive === "function" && hasLocalCallActive()) return;
+
+    const safeName = String(callerName || "Someone").trim() || "Someone";
+    const safeType = callType === "video" ? "video" : "voice";
+    activeRoomCallRing = { roomId: roomId || activeRoomCode, callerId, callerName: safeName, callType: safeType };
+    if (roomCallRingAvatar) roomCallRingAvatar.src = resolveAssetSrc(callerAvatar, "img/dev.jpg");
+    if (roomCallRingTitle) roomCallRingTitle.textContent = `${safeName} is calling`;
+    if (roomCallRingText) {
+      roomCallRingText.textContent = `${safeName} is ringing a ${safeType} call in the room`;
+    }
+    roomCallRingBanner.hidden = false;
+    playIncomingRingChimeOnce();
+  }
+
+  roomCallRingDismissBtn?.addEventListener("click", () => {
+    hideRoomCallRingBanner();
+  });
+
+  roomCallRingJoinBtn?.addEventListener("click", async () => {
+    const ringInfo = activeRoomCallRing;
+    hideRoomCallRingBanner();
+    if (typeof isHubModeActive === "function" && isHubModeActive()) {
+      window.__jammingRoomHub?.openDrawer?.("call", true);
+    }
+    const wantVideo = ringInfo?.callType === "video";
+    if (!isMicOn) {
+      await toggleLocalMedia("audio");
+    }
+    if (wantVideo && !isVideoOn) {
+      await toggleLocalMedia("video");
+    }
+  });
+
   function syncAllRoomPeerMedia() {
     const pinnedEntry = partnerUserId ? roomPeerConnections.get(partnerUserId) : null;
     const nextPinnedStream = pinnedEntry?.stream || null;
@@ -11309,6 +11567,9 @@ window.addEventListener("DOMContentLoaded", () => {
     roomParticipants?.classList.toggle("has-any-video", anyHasVideo);
     localCallTile?.classList.toggle("has-video", localHasVideo);
     localCallTile?.classList.toggle("mic-muted", !isMicOn);
+    const localShowingScreen = Boolean(typeof hubIsScreenSharing !== "undefined" && hubIsScreenSharing);
+    localVideo?.classList.toggle("is-screen-share", localShowingScreen);
+    cinemaLocalVideo?.classList.toggle("is-screen-share", localShowingScreen);
 
     if (!localHasVideo) hideCinemaLocalBubble = false;
     if (!remoteHasVideo) hideCinemaRemoteBubble = false;
@@ -11802,10 +12063,12 @@ window.addEventListener("DOMContentLoaded", () => {
       }
 
       if (!wasLocalActive) {
+        hideRoomCallRingBanner();
         socket.emit("webrtc-call-start", {
           roomCode: activeRoomCode,
           from: currentUser.userId,
           fromSocketId: socket.id,
+          callType: isVideo ? "video" : "voice",
         });
       }
 
@@ -11873,6 +12136,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function endCall(emitEnd = true, statusMsg = "", forceEmit = false) {
+    hideRoomCallRingBanner();
     if (emitEnd && activeRoomCode && currentUser && (hasLocalCallActive() || forceEmit)) {
       socket.emit("webrtc-call-end", {
         roomCode: activeRoomCode,
@@ -12084,8 +12348,8 @@ window.addEventListener("DOMContentLoaded", () => {
       socketId: fromSocketId || roomActiveCallers.get(from)?.socketId || "",
       user: user || null,
     });
-    if (!alreadyKnown && wasEmpty && !isDndActive() && appSettings.incomingCallSound && !appSettings.muteAllSounds) {
-      playNotificationSound("call");
+    if (!alreadyKnown && wasEmpty) {
+      playIncomingRingChimeOnce();
     }
     if (from === partnerUserId) {
       if (fromSocketId) partnerSocketId = fromSocketId;
@@ -12241,8 +12505,25 @@ window.addEventListener("DOMContentLoaded", () => {
     renderSpotifyPresenceIndicators();
   });
 
+  socket.on("room-call-ring", (payload = {}) => {
+    showRoomCallRingBanner(payload);
+  });
+
+  socket.on("room-call-ring-cancel", ({ roomId, callerId } = {}) => {
+    if (roomId && activeRoomCode && roomId !== activeRoomCode) return;
+    if (!callerId || !activeRoomCallRing?.callerId || activeRoomCallRing.callerId === callerId) {
+      hideRoomCallRingBanner();
+    }
+  });
+
+  socket.on("room-call-ended", ({ roomId } = {}) => {
+    if (roomId && activeRoomCode && roomId !== activeRoomCode) return;
+    hideRoomCallRingBanner();
+  });
+
   socket.on("room-closed", ({ roomCode } = {}) => {
     if (!activeRoomCode || (roomCode && roomCode !== activeRoomCode)) return;
+    hideRoomCallRingBanner();
     partnerSpotifyTrack = null;
     renderSpotifyPresenceIndicators();
     resetRoomView(false, true);
@@ -15271,6 +15552,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (dmRemoteAudio) dmRemoteAudio.srcObject = null;
     if (dmLocalVideo) dmLocalVideo.srcObject = null;
+    dmLocalVideo?.classList.remove("is-local-webcam");
     if (dmRemoteVideo) dmRemoteVideo.srcObject = null;
     dmCallPeerId = null;
     dmCallPeerName = "";
@@ -15361,6 +15643,11 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function syncDmLocalVideoMirror() {
+    if (!dmLocalVideo) return;
+    dmLocalVideo.classList.toggle("is-local-webcam", Boolean(dmCallCamEnabled && !dmScreenStream));
+  }
+
   async function stopDmScreenShare() {
     if (!dmScreenStream) return;
     dmScreenStream.getTracks().forEach((t) => {
@@ -15371,6 +15658,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (dmLocalVideo) {
       dmLocalVideo.srcObject = camTrack ? dmLocalAudioStream : null;
     }
+    syncDmLocalVideoMirror();
     dmCallWithVideo = Boolean(camTrack || dmCallRemoteHasVideo);
     await replaceOrAddDmVideoTrack(camTrack, dmLocalAudioStream).catch(() => {});
     updateDmCallBanner();
@@ -15386,6 +15674,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (dmLocalVideo) {
           dmLocalVideo.srcObject = dmCallCamEnabled ? dmLocalAudioStream : null;
         }
+        syncDmLocalVideoMirror();
         await replaceOrAddDmVideoTrack(dmCallCamEnabled ? existingCam : null, dmLocalAudioStream).catch(() => {});
       }
       dmCallWithVideo = Boolean(dmCallCamEnabled || dmScreenStream || dmCallRemoteHasVideo);
@@ -15408,6 +15697,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!dmScreenStream && dmLocalVideo) {
         dmLocalVideo.srcObject = dmLocalAudioStream || camStream;
         dmLocalVideo.play?.().catch(() => {});
+        syncDmLocalVideoMirror();
         await replaceOrAddDmVideoTrack(camTrack, dmLocalAudioStream || camStream);
       }
       updateDmCallBanner();
@@ -15439,6 +15729,7 @@ window.addEventListener("DOMContentLoaded", () => {
         dmLocalVideo.srcObject = screen;
         dmLocalVideo.play?.().catch(() => {});
       }
+      syncDmLocalVideoMirror();
       await replaceOrAddDmVideoTrack(screenTrack, screen);
       updateDmCallBanner();
     } catch (_) {
@@ -15477,6 +15768,7 @@ window.addEventListener("DOMContentLoaded", () => {
         dmLocalVideo.srcObject = stream;
         dmLocalVideo.play?.().catch(() => {});
       }
+      syncDmLocalVideoMirror();
 
       stopDmCallTimer();
       const pc = createDmPeerConnection(stream, dmCallWithVideo);
@@ -16494,6 +16786,7 @@ window.addEventListener("DOMContentLoaded", () => {
         dmLocalVideo.srcObject = stream;
         dmLocalVideo.play?.().catch(() => {});
       }
+      syncDmLocalVideoMirror();
 
       const pc = createDmPeerConnection(stream, withVideo);
 
@@ -17448,6 +17741,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const diMeasureCtx = diMeasureCanvas.getContext ? diMeasureCanvas.getContext("2d") : null;
 
   let diActiveSourceId = null;
+  let diManualSourceId = null;
   let diIsExpanded = false;
   let diPinnedOpen = false;
   let diSuppressHoverUntilLeave = false;
@@ -17890,25 +18184,94 @@ window.addEventListener("DOMContentLoaded", () => {
     };
   }
 
+  const DI_SLOT_PRIORITY = {
+    desktopGsmtc: 0,
+    extensionTab: 1,
+    spotifyApi: 2,
+    studyNoise: 3,
+    room: 4,
+  };
+
+  function classifyDiExternalSlot(payload, sourceId = "") {
+    const srcTag = String(payload?.source || payload?.sourceType || "").trim().toLowerCase();
+    const sid = String(sourceId || payload?.sourceId || "").trim().toLowerCase();
+    if (srcTag === "desktop-gsmtc" || srcTag === "desktopgsmtc" || sid === "desktop-gsmtc") {
+      return "desktopGsmtc";
+    }
+    if (srcTag === "spotify-api" || srcTag === "spotifyapi" || sid === "spotify-api") {
+      return "spotifyApi";
+    }
+    return "extensionTab";
+  }
+
+  function isDiHigherExternalPlaying() {
+    for (const src of diExternalSources.values()) {
+      if (src && src.isPlaying && (src.slot === "desktopGsmtc" || src.slot === "extensionTab")) {
+        return true;
+      }
+    }
+    return false;
+  }
+  window.__jammingIsHigherDiSourcePlaying = isDiHigherExternalPlaying;
+
+  function getDiSourceRank(src) {
+    if (!src) return 99;
+    if (src.slot && Object.prototype.hasOwnProperty.call(DI_SLOT_PRIORITY, src.slot)) {
+      return DI_SLOT_PRIORITY[src.slot];
+    }
+    if (src.kind === "ambient") return DI_SLOT_PRIORITY.studyNoise;
+    if (src.kind === "room") return DI_SLOT_PRIORITY.room;
+    return DI_SLOT_PRIORITY.extensionTab;
+  }
+
   function getDiSources() {
     const list = [];
     diExternalSources.forEach((src) => {
       if (src && src.title) list.push(src);
     });
     const ambient = readDiAmbientState();
-    if (ambient) list.push(ambient);
+    if (ambient) {
+      ambient.slot = "studyNoise";
+      ambient.lastActiveAt = ambient.lastActiveAt || 0;
+      list.push(ambient);
+    }
     const roomMedia = readDiRoomMediaState();
-    if (roomMedia) list.push(roomMedia);
+    if (roomMedia) {
+      roomMedia.slot = "room";
+      roomMedia.lastActiveAt = roomMedia.lastActiveAt || 0;
+      list.push(roomMedia);
+    }
+    list.sort((a, b) => {
+      if (Boolean(a.isPlaying) !== Boolean(b.isPlaying)) {
+        return a.isPlaying ? -1 : 1;
+      }
+      if (a.isPlaying && b.isPlaying) {
+        return getDiSourceRank(a) - getDiSourceRank(b);
+      }
+      const timeDiff = (Number(b.lastActiveAt) || 0) - (Number(a.lastActiveAt) || 0);
+      if (timeDiff !== 0) return timeDiff;
+      return getDiSourceRank(a) - getDiSourceRank(b);
+    });
     return list;
   }
 
   function getDiActiveSource(sources = getDiSources()) {
     if (!sources.length) {
       diActiveSourceId = null;
+      diManualSourceId = null;
       return null;
     }
-    const found = sources.find((s) => s.sourceId === diActiveSourceId);
-    if (found) return found;
+    // Respect manual dot click only while that source is still playing (or nothing is playing)
+    if (diManualSourceId) {
+      const manual = sources.find((s) => s.sourceId === diManualSourceId);
+      const anyPlaying = sources.some((s) => s.isPlaying);
+      if (manual && (manual.isPlaying || !anyPlaying)) {
+        diActiveSourceId = manual.sourceId;
+        return manual;
+      }
+      diManualSourceId = null;
+    }
+    // Always pick highest-priority playing source, else most recently active paused source
     diActiveSourceId = sources[0].sourceId;
     return sources[0];
   }
@@ -18304,10 +18667,19 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function dispatchDiMediaControl(action, value, source) {
+    const sourceTag =
+      source?.slot === "desktopGsmtc"
+        ? "desktop-gsmtc"
+        : source?.slot === "spotifyApi"
+        ? "spotify-api"
+        : source?.slot === "extensionTab"
+        ? "extension-tab"
+        : source?.kind || null;
     const detail = {
       action,
       value: value === undefined ? null : value,
       sourceId: source?.sourceId || null,
+      source: sourceTag,
       app: source?.app || null,
       internal: Boolean(source?.isInternal),
     };
@@ -18317,12 +18689,27 @@ window.addEventListener("DOMContentLoaded", () => {
         action: detail.action,
         value: detail.value,
         sourceId: detail.sourceId,
+        source: detail.source,
         app: detail.app,
         internal: detail.internal,
       },
       "*"
     );
     window.dispatchEvent(new CustomEvent("jamming-media-control", { detail }));
+  }
+
+  function clearDiExternalSlot(slotName) {
+    const idsToDelete = [];
+    diExternalSources.forEach((src, id) => {
+      if (src && src.slot === slotName) idsToDelete.push(id);
+    });
+    idsToDelete.forEach((id) => {
+      clearDiExternalIdleTimer(id);
+      diExternalSources.delete(id);
+      diExternalAnchors.delete(id);
+      if (diActiveSourceId === id) diActiveSourceId = null;
+      if (diManualSourceId === id) diManualSourceId = null;
+    });
   }
 
   function clearDiExternalIdleTimer(sourceId) {
@@ -18347,36 +18734,52 @@ window.addEventListener("DOMContentLoaded", () => {
     diExternalIdleTimers.set(sourceId, timer);
   }
 
-  function updateExternalNowPlaying(payload) {
-    if (!payload) {
-      diExternalIdleTimers.forEach((timer) => clearTimeout(timer));
-      diExternalIdleTimers.clear();
-      if (diActiveSourceId && diExternalSources.has(diActiveSourceId)) {
+  function updateExternalNowPlaying(payload, originSourceTag = "") {
+    const taggedPayload =
+      payload && typeof payload === "object"
+        ? originSourceTag && !payload.source
+          ? { ...payload, source: originSourceTag }
+          : payload
+        : null;
+    const incomingSlot = originSourceTag
+      ? classifyDiExternalSlot({ source: originSourceTag })
+      : taggedPayload
+      ? classifyDiExternalSlot(taggedPayload)
+      : "";
+
+    if (!taggedPayload) {
+      if (incomingSlot) {
+        // Clear ONLY the slot that reported null so other sources (extension/desktop/Spotify) survive
+        clearDiExternalSlot(incomingSlot);
+      } else {
+        diExternalIdleTimers.forEach((timer) => clearTimeout(timer));
+        diExternalIdleTimers.clear();
         diActiveSourceId = null;
+        diManualSourceId = null;
+        diExternalSources.clear();
+        diExternalAnchors.clear();
       }
-      diExternalSources.clear();
-      diExternalAnchors.clear();
       updateHubNowPlayingPill();
       return;
     }
-    if (typeof payload !== "object") return;
 
-    const rawApp = String(payload.app || "").trim();
-    const rawSourceId = String(payload.sourceId || "").trim();
+    const rawApp = String(taggedPayload.app || "").trim();
+    const rawSourceId = String(taggedPayload.sourceId || "").trim();
     const fallbackSlug = rawApp
       .toLowerCase()
       .replace(/[^a-z0-9]+/g, "-")
       .replace(/^-|-$/g, "");
-    const sourceId = rawSourceId || fallbackSlug || "external";
+    const sourceId =
+      incomingSlot === "desktopGsmtc"
+        ? rawSourceId || "desktop-gsmtc"
+        : incomingSlot === "spotifyApi"
+        ? rawSourceId || "spotify-api"
+        : rawSourceId || fallbackSlug || "external";
+    const resolvedSlot = classifyDiExternalSlot(taggedPayload, sourceId);
+    payload = taggedPayload;
 
     if (payload.clear === true && !rawSourceId && !rawApp) {
-      diExternalIdleTimers.forEach((timer) => clearTimeout(timer));
-      diExternalIdleTimers.clear();
-      if (diActiveSourceId && diExternalSources.has(diActiveSourceId)) {
-        diActiveSourceId = null;
-      }
-      diExternalSources.clear();
-      diExternalAnchors.clear();
+      clearDiExternalSlot(resolvedSlot);
       updateHubNowPlayingPill();
       return;
     }
@@ -18384,6 +18787,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!rawSourceId && !rawApp && !String(payload.title || "").trim() && payload.isPlaying === false) {
       const nowMs = Date.now();
       diExternalSources.forEach((src, id) => {
+        if (src?.slot !== resolvedSlot) return;
         const anchor = diExternalAnchors.get(id);
         if (anchor) {
           anchor.baseTime = getDiProjectedPosition(anchor, nowMs);
@@ -18403,6 +18807,7 @@ window.addEventListener("DOMContentLoaded", () => {
       diExternalSources.delete(sourceId);
       diExternalAnchors.delete(sourceId);
       if (diActiveSourceId === sourceId) diActiveSourceId = null;
+      if (diManualSourceId === sourceId) diManualSourceId = null;
       updateHubNowPlayingPill();
       return;
     }
@@ -18585,6 +18990,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
     const nextSource = {
       sourceId,
+      slot: resolvedSlot,
+      lastActiveAt: isPlaying ? nowMs : existing?.lastActiveAt || nowMs,
       trackKey,
       tabId: nextAnchor.tabId,
       sourceTabId: nextAnchor.tabId,
@@ -18605,9 +19012,14 @@ window.addEventListener("DOMContentLoaded", () => {
     };
 
     const wasAlreadyKnown = diExternalSources.has(sourceId);
+    const wasPlaying = Boolean(existing?.isPlaying);
     diExternalSources.set(sourceId, nextSource);
-    if (!diActiveSourceId || (!wasAlreadyKnown && isPlaying)) {
-      diActiveSourceId = sourceId;
+    if (!diActiveSourceId || (!wasPlaying && isPlaying)) {
+      // Newly playing source yields to strict priority selector instead of staying stuck on a paused source
+      diManualSourceId = null;
+      diActiveSourceId = null;
+    } else if (!wasAlreadyKnown && isPlaying) {
+      diManualSourceId = null;
     }
 
     if (isPlaying) {
@@ -18774,8 +19186,17 @@ window.addEventListener("DOMContentLoaded", () => {
     };
   }
 
+  window.addEventListener("beforeunload", () => {
+    if (activeObjectUrl) {
+      try {
+        URL.revokeObjectURL(activeObjectUrl);
+      } catch (_) {}
+      activeObjectUrl = null;
+    }
+  });
+
   window.addEventListener("message", (event) => {
-    if (event.source !== window) return;
+    if (event.source !== window || event.origin !== window.location.origin) return;
     const data = event.data;
     if (!data || typeof data !== "object") return;
     if (data.type === "JAMMING_ACTIVITY_UPDATE") {
@@ -18788,8 +19209,14 @@ window.addEventListener("DOMContentLoaded", () => {
       return;
     }
     if (data.type === "JAMMING_NOW_PLAYING") {
+      const originTag =
+        data.source === "desktop-gsmtc" || data.payload?.source === "desktop-gsmtc"
+          ? "desktop-gsmtc"
+          : data.source === "spotify-api" || data.payload?.source === "spotify-api"
+          ? "spotify-api"
+          : "extension-tab";
       const payload = data.payload ?? null;
-      updateExternalNowPlaying(payload);
+      updateExternalNowPlaying(payload, originTag);
       if (!diExtActivityDirectReceived) {
         window.dispatchEvent(
           new CustomEvent("jamming:study-activity", {
@@ -18799,6 +19226,14 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
   });
+
+  if (window.JammingNativeBridge?.isDesktopApp) {
+    try {
+      window.postMessage({ type: "JAMMING_REQUEST_NOW_PLAYING" }, window.location.origin);
+    } catch (_) {}
+  } else if (currentUser?.spotifyConnected) {
+    startSpotifyPolling();
+  }
 
   function applyHubVolumeState() {
     if (hubMasterGain && hubAudioCtx) {
@@ -19705,23 +20140,34 @@ window.addEventListener("DOMContentLoaded", () => {
   function applyHubBackground(bgValue) {
     if (!roomHubBgEl) return;
     const raw = typeof bgValue === "string" ? bgValue.trim() : "";
-    hubSelectedBg = raw;
-    if (!raw) {
+    const isDefault =
+      !raw || raw === "/img/image_0aee1e.jpg" || raw === "img/image_0aee1e.jpg";
+    if (isDefault) {
+      hubSelectedBg = "";
       roomHubBgEl.style.background = "";
       roomHubBgEl.style.backgroundImage = "";
       roomHubBgEl.classList.remove("has-custom-bg");
     } else if (HUB_BG_PRESETS[raw]) {
+      hubSelectedBg = raw;
       roomHubBgEl.style.backgroundImage = "";
       roomHubBgEl.style.background = HUB_BG_PRESETS[raw];
       roomHubBgEl.classList.add("has-custom-bg");
     } else if (/^(?:https?:\/\/|data:image\/)/i.test(raw)) {
+      hubSelectedBg = raw;
       roomHubBgEl.style.background = "";
       roomHubBgEl.style.backgroundImage = `linear-gradient(rgba(6, 6, 14, 0.42), rgba(6, 6, 14, 0.54)), url("${raw.replace(/"/g, '\\"')}")`;
       roomHubBgEl.classList.add("has-custom-bg");
+    } else {
+      // Unknown/removed legacy preset falls back cleanly to default /img/image_0aee1e.jpg
+      hubSelectedBg = "";
+      roomHubBgEl.style.background = "";
+      roomHubBgEl.style.backgroundImage = "";
+      roomHubBgEl.classList.remove("has-custom-bg");
     }
     hubBgPresetsEl?.querySelectorAll(".hub-bg-swatch").forEach((sw) => {
-      sw.classList.toggle("is-selected", sw.dataset.hubBg === raw);
+      sw.classList.toggle("is-selected", sw.dataset.hubBg === hubSelectedBg);
     });
+    if (typeof syncLightDefaultBgState === "function") syncLightDefaultBgState();
   }
 
   function showHubSettingsFeedback(msg, isError = false) {
@@ -20185,10 +20631,12 @@ window.addEventListener("DOMContentLoaded", () => {
         if (hubIsScreenSharing) toggleHubScreenShare();
       };
       if (!wasLocalActive) {
+        hideRoomCallRingBanner();
         socket.emit("webrtc-call-start", {
           roomCode: activeRoomCode,
           from: currentUser.userId,
           fromSocketId: socket.id,
+          callType: "video",
         });
       }
       syncAllRoomPeerOffers();
@@ -20255,7 +20703,7 @@ window.addEventListener("DOMContentLoaded", () => {
       const inCall = isSelf ? hasLocalCallActive() : Boolean(roomActiveCallers.has(uid) || hasVideo);
 
       const tile = document.createElement("div");
-      tile.className = `hub-call-tile${hasVideo ? " has-video" : ""}${inCall ? " is-in-call" : ""}`;
+      tile.className = `hub-call-tile${hasVideo ? " has-video" : ""}${inCall ? " is-in-call" : ""}${isSelf ? " is-self" : ""}`;
 
       const avatar = document.createElement("img");
       avatar.className = "hub-call-tile-avatar";
@@ -20263,13 +20711,16 @@ window.addEventListener("DOMContentLoaded", () => {
       avatar.alt = p?.fullName || "Member";
 
       const vid = document.createElement("video");
-      vid.className = "hub-call-tile-video";
+      const isLocalWebcam = Boolean(isSelf && !hubIsScreenSharing);
+      const isLocalScreen = Boolean(isSelf && hubIsScreenSharing);
+      vid.className = `hub-call-tile-video${isLocalWebcam ? " is-local-webcam" : ""}${isLocalScreen ? " is-screen-share" : ""}`;
       vid.autoplay = true;
       vid.playsInline = true;
       vid.muted = isSelf;
       if (hasVideo && stream) {
         vid.srcObject = stream;
         vid.play?.().catch(() => {});
+        bindVideoAspectRatio(vid, tile, isLocalScreen ? "16 / 9" : "4 / 3");
       }
 
       const namePill = document.createElement("div");
@@ -20305,6 +20756,9 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     populateHubSettingsForm();
     updateHubNowPlayingPill();
+    if (Array.isArray(room.events)) {
+      window.__jammingStudyEvents?.syncFromRoom?.(room.roomCode, room.events);
+    }
     if (hubActiveLeftDrawer === "call") {
       syncHubCallDrawerUI();
     }
@@ -20611,10 +21065,12 @@ window.addEventListener("DOMContentLoaded", () => {
     const dot = e.target.closest("[data-di-source-id]");
     if (dot?.dataset?.diSourceId) {
       diActiveSourceId = dot.dataset.diSourceId;
+      diManualSourceId = diActiveSourceId;
     } else {
       const idx = sources.findIndex((s) => s.sourceId === diActiveSourceId);
       const next = sources[(idx + 1) % sources.length];
       diActiveSourceId = next?.sourceId || sources[0].sourceId;
+      diManualSourceId = diActiveSourceId;
     }
     updateHubNowPlayingPill();
   });
@@ -21227,7 +21683,7 @@ window.addEventListener("DOMContentLoaded", () => {
     timer: document.getElementById("study-panel-timer"),
     books: document.getElementById("study-panel-books"),
     insights: document.getElementById("study-panel-insights"),
-    planner: document.getElementById("study-panel-planner"),
+    events: document.getElementById("study-panel-events"),
   };
 
   const studySubjectsList = document.getElementById("study-subjects-list");
@@ -21241,23 +21697,55 @@ window.addEventListener("DOMContentLoaded", () => {
   const studyAddTodoCancel = document.getElementById("study-add-todo-cancel");
   const studyOpenAddTodoBtn = document.getElementById("study-open-add-todo-btn");
 
-  const studyBookAddForm = document.getElementById("study-book-add-form");
-  const studyBookTitleInput = document.getElementById("study-book-title-input");
-  const studyBookTotalInput = document.getElementById("study-book-total-input");
-  const studyBookUnitSelect = document.getElementById("study-book-unit-select");
-  const studyBooksList = document.getElementById("study-books-list");
-  const studyBooksEmpty = document.getElementById("study-books-empty");
+  // Local PDF-only reader elements
+  const studyPdfDropzone = document.getElementById("study-pdf-dropzone");
+  const studyPdfFileInput = document.getElementById("study-pdf-file-input");
+  const studyPdfUploadBtn = document.getElementById("study-pdf-upload-btn");
+  const studyPdfFeedback = document.getElementById("study-pdf-feedback");
+  const studyPdfList = document.getElementById("study-pdf-list");
+  const studyPdfEmpty = document.getElementById("study-pdf-empty");
+  const studyPdfViewerShell = document.getElementById("study-pdf-viewer-shell");
+  const studyPdfModalBackdrop = document.getElementById("study-pdf-modal-backdrop");
+  const studyPdfActiveName = document.getElementById("study-pdf-active-name");
+  const studyPdfPrevPageBtn = document.getElementById("study-pdf-prev-page");
+  const studyPdfNextPageBtn = document.getElementById("study-pdf-next-page");
+  const studyPdfPageInput = document.getElementById("study-pdf-page-input");
+  const studyPdfZoomOutBtn = document.getElementById("study-pdf-zoom-out");
+  const studyPdfZoomInBtn = document.getElementById("study-pdf-zoom-in");
+  const studyPdfZoomLabel = document.getElementById("study-pdf-zoom-label");
+  const studyPdfExpandBtn = document.getElementById("study-pdf-expand-btn");
+  let studyPdfIframe = document.getElementById("study-pdf-iframe");
+  let studyPdfEmbed = document.getElementById("study-pdf-embed");
+  const studyPdfCanvasWrap = document.getElementById("study-pdf-canvas-wrap");
+  const studyPdfCanvas = document.getElementById("study-pdf-canvas");
+  const studyPdfFallback = document.getElementById("study-pdf-fallback");
+  const studyPdfOpenTabLink = document.getElementById("study-pdf-open-tab-link");
 
   const studyInsightTotal = document.getElementById("study-insight-total");
   const studyInsightTop = document.getElementById("study-insight-top");
   const studyBreakdownList = document.getElementById("study-breakdown-list");
 
-  const studyPlannerAddForm = document.getElementById("study-planner-add-form");
-  const studyPlannerTimeInput = document.getElementById("study-planner-time-input");
-  const studyPlannerTitleInput = document.getElementById("study-planner-title-input");
-  const studyPlannerDurationInput = document.getElementById("study-planner-duration-input");
-  const studyPlannerList = document.getElementById("study-planner-list");
-  const studyPlannerEmpty = document.getElementById("study-planner-empty");
+  // Room Events elements (Interactive Calendar + Holidays + Room Events)
+  const studyEventsCalLabel = document.getElementById("study-events-cal-label");
+  const studyEventsPrevMonthBtn = document.getElementById("study-events-prev-month");
+  const studyEventsNextMonthBtn = document.getElementById("study-events-next-month");
+  const studyEventsCalGrid = document.getElementById("study-events-cal-grid");
+  const studyEventsSelectedLabel = document.getElementById("study-events-selected-label");
+  const studyEventsSelectedCount = document.getElementById("study-events-selected-count");
+  const studyEventsSelectedHolidays = document.getElementById("study-events-selected-holidays");
+  const studyEventsSelectedList = document.getElementById("study-events-selected-list");
+  const studyEventsSelectedEmpty = document.getElementById("study-events-selected-empty");
+  const studyEventsAddForm = document.getElementById("study-events-add-form");
+  const studyEventTitleInput = document.getElementById("study-event-title-input");
+  const studyEventDateInput = document.getElementById("study-event-date-input");
+  const studyEventTimeInput = document.getElementById("study-event-time-input");
+  const studyEventsFeedback = document.getElementById("study-events-feedback");
+  const studyEventsUpcomingCount = document.getElementById("study-events-upcoming-count");
+  const studyEventsUpcomingList = document.getElementById("study-events-upcoming-list");
+  const studyEventsEmpty = document.getElementById("study-events-empty");
+  const studyEventsPastSection = document.getElementById("study-events-past-section");
+  const studyEventsPastCount = document.getElementById("study-events-past-count");
+  const studyEventsPastList = document.getElementById("study-events-past-list");
 
   const studyFocusSubjectName = document.getElementById("study-focus-subject-name");
   const studyFocusSubjectTime = document.getElementById("study-focus-subject-time");
@@ -21294,11 +21782,66 @@ window.addEventListener("DOMContentLoaded", () => {
   const studyCalcKeys = document.getElementById("study-calc-keys");
 
   const STUDY_THEMES = [
-    { key: "indigo", label: "Indigo" },
-    { key: "slate", label: "Slate" },
-    { key: "ocean", label: "Ocean" },
-    { key: "emerald", label: "Emerald" },
-    { key: "amber", label: "Amber" },
+    {
+      key: "indigo",
+      label: "Indigo",
+      accent: "#7c6cf0",
+      accentRgb: "124, 108, 240",
+      accentBright: "#a498ff",
+      accentBrightRgb: "164, 152, 255",
+      accentDeepRgb: "84, 68, 200",
+      accentSoft: "#eae6ff",
+      accentTint: "rgba(124, 108, 240, 0.16)",
+      surfaceTintRgb: "16, 22, 47",
+    },
+    {
+      key: "slate",
+      label: "Slate",
+      accent: "#64748b",
+      accentRgb: "100, 116, 139",
+      accentBright: "#94a3b8",
+      accentBrightRgb: "148, 163, 184",
+      accentDeepRgb: "71, 85, 105",
+      accentSoft: "#e2e8f0",
+      accentTint: "rgba(100, 116, 139, 0.18)",
+      surfaceTintRgb: "20, 26, 36",
+    },
+    {
+      key: "ocean",
+      label: "Ocean",
+      accent: "#3898ce",
+      accentRgb: "56, 152, 206",
+      accentBright: "#67c3f3",
+      accentBrightRgb: "103, 195, 243",
+      accentDeepRgb: "30, 111, 163",
+      accentSoft: "#e0f2fe",
+      accentTint: "rgba(56, 152, 206, 0.17)",
+      surfaceTintRgb: "11, 28, 44",
+    },
+    {
+      key: "emerald",
+      label: "Emerald",
+      accent: "#34b48c",
+      accentRgb: "52, 180, 140",
+      accentBright: "#6ee7b7",
+      accentBrightRgb: "110, 231, 183",
+      accentDeepRgb: "30, 135, 104",
+      accentSoft: "#d1fae5",
+      accentTint: "rgba(52, 180, 140, 0.16)",
+      surfaceTintRgb: "10, 32, 28",
+    },
+    {
+      key: "amber",
+      label: "Amber",
+      accent: "#d99b3e",
+      accentRgb: "217, 155, 62",
+      accentBright: "#f4be6b",
+      accentBrightRgb: "244, 190, 107",
+      accentDeepRgb: "169, 114, 34",
+      accentSoft: "#fef3c7",
+      accentTint: "rgba(217, 155, 62, 0.16)",
+      surfaceTintRgb: "36, 26, 14",
+    },
   ];
   const STUDY_PREFS_KEY = "jamming_study_prefs_v1";
 
@@ -21321,7 +21864,6 @@ window.addEventListener("DOMContentLoaded", () => {
   let studyActiveTab = "timer";
   let studyOpenRowMenuId = null;
   let studyEditingSubjectId = null;
-  let studyEditingPlanId = null;
   let studyActiveSubjectId = null;
   let studySessionAccumulatedSec = 0;
   let studySessionSavedInActiveRun = 0;
@@ -21331,6 +21873,108 @@ window.addEventListener("DOMContentLoaded", () => {
   let studyAllowTabSwitch = false;
   let studyVisibilityListenersBound = false;
   let studyTickInterval = null;
+  let studyRemoteTickInterval = null;
+  let studyRoomEvents = [];
+  let studyRoomEventsRoomKey = "";
+  let studyEventsFeedbackTimer = null;
+  let studyThemeUserSelected = false;
+  const _initEvtNow = new Date();
+  let studyEventsViewYear = _initEvtNow.getFullYear();
+  let studyEventsViewMonth = _initEvtNow.getMonth();
+  let studyEventsSelectedDate = getLocalStudyDateKey();
+
+  // Built-in Indian National/Festival Holidays + Global Occasions Dataset
+  const STUDY_HOLIDAYS_FIXED = {
+    "01-01": [{ name: "New Year's Day", kind: "occasion" }],
+    "01-14": [{ name: "Makar Sankranti / Pongal", kind: "holiday" }],
+    "01-26": [{ name: "Republic Day", kind: "holiday" }],
+    "02-14": [{ name: "Valentine's Day", kind: "occasion" }],
+    "03-08": [{ name: "International Women's Day", kind: "occasion" }],
+    "04-22": [{ name: "Earth Day", kind: "occasion" }],
+    "05-01": [{ name: "Labour Day", kind: "occasion" }],
+    "08-15": [{ name: "Independence Day", kind: "holiday" }],
+    "09-05": [{ name: "Teachers' Day", kind: "occasion" }],
+    "10-02": [{ name: "Gandhi Jayanti", kind: "holiday" }],
+    "10-31": [{ name: "Halloween", kind: "occasion" }],
+    "11-14": [{ name: "Children's Day", kind: "occasion" }],
+    "12-25": [{ name: "Christmas Day", kind: "holiday" }],
+    "12-31": [{ name: "New Year's Eve", kind: "occasion" }],
+  };
+
+  const STUDY_HOLIDAYS_BY_YEAR = {
+    2025: {
+      "02-26": [{ name: "Maha Shivratri", kind: "holiday" }],
+      "03-14": [{ name: "Holi", kind: "holiday" }],
+      "03-31": [{ name: "Eid al-Fitr", kind: "holiday" }],
+      "04-06": [{ name: "Ram Navami", kind: "holiday" }],
+      "06-07": [{ name: "Eid al-Adha", kind: "holiday" }],
+      "08-09": [{ name: "Raksha Bandhan", kind: "holiday" }],
+      "08-16": [{ name: "Janmashtami", kind: "holiday" }],
+      "08-27": [{ name: "Ganesh Chaturthi", kind: "holiday" }],
+      "10-02": [{ name: "Dussehra", kind: "holiday" }],
+      "10-20": [{ name: "Diwali", kind: "holiday" }],
+      "11-05": [{ name: "Guru Nanak Jayanti", kind: "holiday" }],
+    },
+    2026: {
+      "02-15": [{ name: "Maha Shivratri", kind: "holiday" }],
+      "03-04": [{ name: "Holi", kind: "holiday" }],
+      "03-21": [{ name: "Eid al-Fitr", kind: "holiday" }],
+      "03-26": [{ name: "Ram Navami", kind: "holiday" }],
+      "05-27": [{ name: "Eid al-Adha", kind: "holiday" }],
+      "08-28": [{ name: "Raksha Bandhan", kind: "holiday" }],
+      "09-04": [{ name: "Janmashtami", kind: "holiday" }],
+      "09-14": [{ name: "Ganesh Chaturthi", kind: "holiday" }],
+      "10-20": [{ name: "Dussehra", kind: "holiday" }],
+      "11-08": [{ name: "Diwali", kind: "holiday" }],
+      "11-24": [{ name: "Guru Nanak Jayanti", kind: "holiday" }],
+    },
+    2027: {
+      "03-06": [{ name: "Maha Shivratri", kind: "holiday" }],
+      "03-22": [{ name: "Holi", kind: "holiday" }],
+      "03-10": [{ name: "Eid al-Fitr", kind: "holiday" }],
+      "04-15": [{ name: "Ram Navami", kind: "holiday" }],
+      "05-17": [{ name: "Eid al-Adha", kind: "holiday" }],
+      "08-17": [{ name: "Raksha Bandhan", kind: "holiday" }],
+      "08-25": [{ name: "Janmashtami", kind: "holiday" }],
+      "09-04": [{ name: "Ganesh Chaturthi", kind: "holiday" }],
+      "10-09": [{ name: "Dussehra", kind: "holiday" }],
+      "10-29": [{ name: "Diwali", kind: "holiday" }],
+      "11-14": [{ name: "Guru Nanak Jayanti", kind: "holiday" }],
+    },
+    2028: {
+      "02-23": [{ name: "Maha Shivratri", kind: "holiday" }],
+      "03-11": [{ name: "Holi", kind: "holiday" }],
+      "02-27": [{ name: "Eid al-Fitr", kind: "holiday" }],
+      "04-03": [{ name: "Ram Navami", kind: "holiday" }],
+      "05-05": [{ name: "Eid al-Adha", kind: "holiday" }],
+      "08-05": [{ name: "Raksha Bandhan", kind: "holiday" }],
+      "08-13": [{ name: "Janmashtami", kind: "holiday" }],
+      "08-23": [{ name: "Ganesh Chaturthi", kind: "holiday" }],
+      "09-27": [{ name: "Dussehra", kind: "holiday" }],
+      "10-17": [{ name: "Diwali", kind: "holiday" }],
+      "11-02": [{ name: "Guru Nanak Jayanti", kind: "holiday" }],
+    },
+  };
+
+  function getStudyHolidaysForDate(dateKey) {
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(dateKey || "")) return [];
+    const yr = dateKey.slice(0, 4);
+    const md = dateKey.slice(5);
+    const out = [];
+    const fixed = STUDY_HOLIDAYS_FIXED[md];
+    if (Array.isArray(fixed)) out.push(...fixed);
+    const yrList = STUDY_HOLIDAYS_BY_YEAR[yr]?.[md];
+    if (Array.isArray(yrList)) out.push(...yrList);
+    return out;
+  }
+  let studyPdfItems = [];
+  let studyActivePdfId = null;
+  let studyPdfExpanded = false;
+  let studyPdfHomeParent = null;
+  let studyPdfHomeNextSibling = null;
+  let studyPdfFeedbackTimer = null;
+  let studyPdfUseEmbedFallback = false;
+  let studyPdfJsRenderTask = null;
   let studyGroupVisible = true;
   let studyFeaturesOpen = false;
   let studyMoreMenuOpen = false;
@@ -21513,6 +22157,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (!raw) return;
       const p = JSON.parse(raw);
       if (STUDY_THEMES.some((t) => t.key === p?.theme)) studyTheme = p.theme;
+      studyThemeUserSelected = Boolean(p?.themeUserSelected);
       if (Number.isFinite(Number(p?.pomodoroMinutes))) {
         studyPomodoroMinutes = Math.max(1, Math.min(240, Math.floor(Number(p.pomodoroMinutes))));
       }
@@ -21528,6 +22173,7 @@ window.addEventListener("DOMContentLoaded", () => {
         STUDY_PREFS_KEY,
         JSON.stringify({
           theme: studyTheme,
+          themeUserSelected: studyThemeUserSelected,
           pomodoroMinutes: studyPomodoroMinutes,
           primaryTimer: studyPrimaryTimer,
           hideOthers: studyHideOthers,
@@ -21538,8 +22184,41 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function applyStudyThemeAndBadges() {
-    if (studyCardEl) studyCardEl.setAttribute("data-study-theme", studyTheme);
     const themeEntry = STUDY_THEMES.find((t) => t.key === studyTheme) || STUDY_THEMES[0];
+    const rootEl = document.documentElement;
+    if (rootEl) {
+      rootEl.setAttribute("data-room-theme", themeEntry.key);
+      rootEl.style.setProperty("--room-accent", themeEntry.accent);
+      rootEl.style.setProperty("--room-accent-rgb", themeEntry.accentRgb);
+      rootEl.style.setProperty("--room-accent-bright", themeEntry.accentBright);
+      rootEl.style.setProperty("--room-accent-bright-rgb", themeEntry.accentBrightRgb);
+      rootEl.style.setProperty("--room-accent-deep-rgb", themeEntry.accentDeepRgb);
+      rootEl.style.setProperty("--room-accent-soft", themeEntry.accentSoft);
+      rootEl.style.setProperty("--room-accent-tint", themeEntry.accentTint);
+      rootEl.style.setProperty("--room-surface-tint-rgb", themeEntry.surfaceTintRgb);
+    }
+    if (section2) section2.setAttribute("data-room-theme", themeEntry.key);
+    const roomHubContainer = document.getElementById("room-hub");
+    if (roomHubContainer) roomHubContainer.setAttribute("data-room-theme", themeEntry.key);
+    if (studyCardEl) studyCardEl.setAttribute("data-study-theme", themeEntry.key);
+    const isRetroActive = document.body.classList.contains("theme-retro");
+    document.body.classList.toggle(
+      "has-custom-room-theme",
+      !isRetroActive && Boolean(studyThemeUserSelected)
+    );
+    document.body.classList.remove("is-light-default-bg");
+    if (typeof syncLightDefaultBgState === "function") syncLightDefaultBgState();
+
+    // Sync Dynamic Island fallback palette to the active room theme
+    if (typeof DI_DEFAULT_PALETTE === "object" && DI_DEFAULT_PALETTE) {
+      DI_DEFAULT_PALETTE.accent = themeEntry.accentBright;
+      DI_DEFAULT_PALETTE.accentRgb = themeEntry.accentBrightRgb;
+      DI_DEFAULT_PALETTE.tintRgb = themeEntry.surfaceTintRgb;
+      if (!diCurrentCoverKey && typeof applyDiPalette === "function") {
+        applyDiPalette(DI_DEFAULT_PALETTE);
+      }
+    }
+
     if (studyFeatThemeLabel) studyFeatThemeLabel.textContent = themeEntry.label;
     if (studyFeatHideOthersLabel) studyFeatHideOthersLabel.textContent = studyHideOthers ? "On" : "Off";
     if (studyFeatPrimaryLabel) studyFeatPrimaryLabel.textContent = studyPrimaryTimer === "daily" ? "Daily" : "Session";
@@ -21637,38 +22316,405 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function parseStudyBookInput(rawInput) {
-    const raw = String(rawInput || "").trim();
-    if (!raw) return null;
-    const looksLikeUrl = /^https?:\/\/\S+$/i.test(raw);
-    if (!looksLikeUrl) {
-      return { title: raw.slice(0, 100), url: "" };
+  function showStudyPdfFeedback(msg, durationMs = 3400) {
+    if (!studyPdfFeedback) return;
+    clearTimeout(studyPdfFeedbackTimer);
+    if (!msg) {
+      studyPdfFeedback.textContent = "";
+      studyPdfFeedback.hidden = true;
+      return;
     }
+    studyPdfFeedback.textContent = msg;
+    studyPdfFeedback.hidden = false;
+    if (durationMs > 0) {
+      studyPdfFeedbackTimer = setTimeout(() => {
+        if (studyPdfFeedback.textContent === msg) {
+          studyPdfFeedback.textContent = "";
+          studyPdfFeedback.hidden = true;
+        }
+      }, durationMs);
+    }
+  }
+
+  function showStudyEventsFeedback(msg, durationMs = 3400) {
+    if (!studyEventsFeedback) return;
+    clearTimeout(studyEventsFeedbackTimer);
+    if (!msg) {
+      studyEventsFeedback.textContent = "";
+      studyEventsFeedback.hidden = true;
+      return;
+    }
+    studyEventsFeedback.textContent = msg;
+    studyEventsFeedback.hidden = false;
+    if (durationMs > 0) {
+      studyEventsFeedbackTimer = setTimeout(() => {
+        if (studyEventsFeedback.textContent === msg) {
+          studyEventsFeedback.textContent = "";
+          studyEventsFeedback.hidden = true;
+        }
+      }, durationMs);
+    }
+  }
+
+  function formatStudyPdfBytes(bytes) {
+    const n = Math.max(0, Number(bytes) || 0);
+    if (n < 1024) return `${n} B`;
+    if (n < 1024 * 1024) return `${(n / 1024).toFixed(0)} KB`;
+    return `${(n / (1024 * 1024)).toFixed(1)} MB`;
+  }
+
+  function revokeStudyPdfEntry(entry) {
+    if (!entry?.url) return;
     try {
-      const parsed = new URL(raw);
-      if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
-        return { title: raw.slice(0, 100), url: "" };
-      }
-      const segments = parsed.pathname.split("/").filter(Boolean);
-      const lastSeg = segments[segments.length - 1] || "";
-      let label = "";
-      if (lastSeg) {
-        try {
-          label = decodeURIComponent(lastSeg).replace(/[-_]+/g, " ").trim();
-        } catch (_) {
-          label = lastSeg;
+      URL.revokeObjectURL(entry.url);
+    } catch (_) {}
+    entry.url = "";
+  }
+
+  function revokeAllStudyPdfUrls() {
+    studyPdfItems.forEach((entry) => revokeStudyPdfEntry(entry));
+    studyPdfItems = [];
+    studyActivePdfId = null;
+  }
+
+  function getActiveStudyPdf() {
+    return studyPdfItems.find((item) => item.id === studyActivePdfId) || null;
+  }
+
+  function setStudyPdfExpanded(expanded) {
+    if (!studyPdfViewerShell) return;
+    const next = Boolean(expanded && getActiveStudyPdf());
+    if (next === studyPdfExpanded) return;
+    studyPdfExpanded = next;
+    const roomHubContainer = document.getElementById("room-hub");
+    if (studyPdfExpanded) {
+      studyPdfHomeParent = studyPdfViewerShell.parentNode;
+      studyPdfHomeNextSibling = studyPdfViewerShell.nextSibling;
+      if (studyPdfModalBackdrop) studyPdfModalBackdrop.hidden = false;
+      if (roomHubContainer) roomHubContainer.appendChild(studyPdfViewerShell);
+      studyPdfViewerShell.classList.add("is-expanded");
+      if (studyPdfExpandBtn) studyPdfExpandBtn.textContent = "Close";
+    } else {
+      studyPdfViewerShell.classList.remove("is-expanded");
+      if (studyPdfModalBackdrop) studyPdfModalBackdrop.hidden = true;
+      if (studyPdfHomeParent) {
+        if (studyPdfHomeNextSibling && studyPdfHomeNextSibling.parentNode === studyPdfHomeParent) {
+          studyPdfHomeParent.insertBefore(studyPdfViewerShell, studyPdfHomeNextSibling);
+        } else {
+          studyPdfHomeParent.appendChild(studyPdfViewerShell);
         }
       }
-      const host = parsed.hostname.replace(/^www\./i, "");
-      const derived = label && label.length >= 2 && label.toLowerCase() !== "edit" && label.toLowerCase() !== "view"
-        ? label
-        : segments.length > 0
-        ? `${host} / ${label || segments[0]}`
-        : host;
-      return { title: derived.slice(0, 100), url: parsed.toString() };
-    } catch (_) {
-      return { title: raw.slice(0, 100), url: "" };
+      if (studyPdfExpandBtn) studyPdfExpandBtn.textContent = "Expand";
     }
+  }
+
+  function renderStudyPdfWithPdfJs(entry) {
+    if (!window.pdfjsLib || !studyPdfCanvas || !studyPdfCanvasWrap) return false;
+    try {
+      if (studyPdfJsRenderTask?.cancel) studyPdfJsRenderTask.cancel();
+      studyPdfCanvasWrap.hidden = false;
+      if (studyPdfIframe) studyPdfIframe.hidden = true;
+      if (studyPdfEmbed) studyPdfEmbed.hidden = true;
+      if (studyPdfFallback) studyPdfFallback.hidden = true;
+      const loadingTask = window.pdfjsLib.getDocument(entry.url);
+      loadingTask.promise
+        .then((pdf) => {
+          entry.page = Math.max(1, Math.min(pdf.numPages, Number(entry.page) || 1));
+          if (studyPdfPageInput) {
+            studyPdfPageInput.value = String(entry.page);
+            studyPdfPageInput.max = String(pdf.numPages);
+          }
+          return pdf.getPage(entry.page);
+        })
+        .then((page) => {
+          const scale = Math.max(0.5, Math.min(2.5, (Number(entry.zoom) || 100) / 100));
+          const viewport = page.getViewport({ scale });
+          const ctx = studyPdfCanvas.getContext("2d");
+          studyPdfCanvas.width = Math.floor(viewport.width);
+          studyPdfCanvas.height = Math.floor(viewport.height);
+          studyPdfJsRenderTask = page.render({ canvasContext: ctx, viewport });
+        })
+        .catch(() => {
+          if (studyPdfCanvasWrap) studyPdfCanvasWrap.hidden = true;
+          if (studyPdfFallback) studyPdfFallback.hidden = false;
+        });
+      return true;
+    } catch (_) {
+      return false;
+    }
+  }
+
+  function attachStudyPdfFrameErrorHandlers(el, isIframe) {
+    if (!el) return;
+    el.addEventListener("error", () => {
+      const active = getActiveStudyPdf();
+      if (!active) return;
+      if (isIframe) {
+        if (!renderStudyPdfWithPdfJs(active)) {
+          studyPdfUseEmbedFallback = true;
+          updateStudyPdfViewerFrame(true);
+        }
+      } else {
+        if (studyPdfIframe) studyPdfIframe.hidden = true;
+        if (studyPdfEmbed) studyPdfEmbed.hidden = true;
+        if (studyPdfFallback) studyPdfFallback.hidden = false;
+      }
+    });
+  }
+
+  function replaceStudyPdfFrameNode(el, viewerSrc, isIframe) {
+    if (!el || !el.parentNode) return el;
+    const next = el.cloneNode(false);
+    next.setAttribute("src", viewerSrc);
+    next.hidden = false;
+    attachStudyPdfFrameErrorHandlers(next, isIframe);
+    el.replaceWith(next);
+    return next;
+  }
+
+  function updateStudyPdfViewerFrame(forceReload = false) {
+    const active = getActiveStudyPdf();
+    if (!studyPdfViewerShell) return;
+    if (!active) {
+      if (studyPdfExpanded) setStudyPdfExpanded(false);
+      studyPdfViewerShell.hidden = true;
+      if (studyPdfIframe) studyPdfIframe.removeAttribute("src");
+      if (studyPdfEmbed) studyPdfEmbed.removeAttribute("src");
+      if (studyPdfOpenTabLink) studyPdfOpenTabLink.removeAttribute("href");
+      return;
+    }
+    studyPdfViewerShell.hidden = false;
+    if (studyPdfActiveName) {
+      studyPdfActiveName.textContent = active.name;
+      studyPdfActiveName.title = active.name;
+    }
+    if (studyPdfPageInput) {
+      studyPdfPageInput.value = String(active.page);
+      studyPdfPageInput.removeAttribute("max");
+    }
+    if (studyPdfZoomLabel) studyPdfZoomLabel.textContent = `${active.zoom}%`;
+    if (studyPdfOpenTabLink) studyPdfOpenTabLink.href = active.url;
+
+    const viewerSrc = `${active.url}#navpanes=0&page=${active.page}&zoom=${active.zoom}`;
+    const pdfDisabled = navigator.pdfViewerEnabled === false;
+
+    if (pdfDisabled) {
+      if (renderStudyPdfWithPdfJs(active)) return;
+      if (studyPdfIframe) studyPdfIframe.hidden = true;
+      if (studyPdfEmbed) studyPdfEmbed.hidden = true;
+      if (studyPdfCanvasWrap) studyPdfCanvasWrap.hidden = true;
+      if (studyPdfFallback) studyPdfFallback.hidden = false;
+      return;
+    }
+
+    if (studyPdfFallback) studyPdfFallback.hidden = true;
+    if (studyPdfCanvasWrap) studyPdfCanvasWrap.hidden = true;
+
+    if (studyPdfUseEmbedFallback) {
+      if (studyPdfIframe) {
+        studyPdfIframe.hidden = true;
+        studyPdfIframe.removeAttribute("src");
+      }
+      if (studyPdfEmbed) {
+        const prevSrc = studyPdfEmbed.getAttribute("src") || "";
+        if (forceReload && prevSrc !== viewerSrc) {
+          studyPdfEmbed = replaceStudyPdfFrameNode(studyPdfEmbed, viewerSrc, false);
+        } else {
+          studyPdfEmbed.hidden = false;
+          if (prevSrc !== viewerSrc) studyPdfEmbed.setAttribute("src", viewerSrc);
+        }
+      }
+    } else {
+      if (studyPdfEmbed) {
+        studyPdfEmbed.hidden = true;
+        studyPdfEmbed.removeAttribute("src");
+      }
+      if (studyPdfIframe) {
+        const prevSrc = studyPdfIframe.getAttribute("src") || "";
+        if (forceReload && prevSrc !== viewerSrc) {
+          studyPdfIframe = replaceStudyPdfFrameNode(studyPdfIframe, viewerSrc, true);
+        } else {
+          studyPdfIframe.hidden = false;
+          if (prevSrc !== viewerSrc) studyPdfIframe.setAttribute("src", viewerSrc);
+        }
+      }
+    }
+  }
+
+  function renderStudyPdfLibrary(forceReloadFrame = false) {
+    if (!studyPdfList || !studyPdfEmpty) return;
+    const hasItems = studyPdfItems.length > 0;
+    studyPdfList.hidden = !hasItems;
+    studyPdfEmpty.hidden = hasItems;
+    studyPdfList.innerHTML = studyPdfItems
+      .map((item) => {
+        const isActive = item.id === studyActivePdfId;
+        return `
+          <li class="study-pdf-list-item${isActive ? " is-active" : ""}" data-study-pdf-id="${escapeHtml(item.id)}">
+            <button type="button" class="study-pdf-select-btn" data-study-pdf-action="select" title="${escapeHtml(item.name)}">
+              <span class="study-pdf-dot" aria-hidden="true"></span>
+              <span class="study-pdf-file-name">${escapeHtml(item.name)}</span>
+              <span class="study-pdf-file-size">${escapeHtml(formatStudyPdfBytes(item.size))}</span>
+            </button>
+            <button type="button" class="study-pdf-remove-btn" data-study-pdf-action="remove" aria-label="Remove ${escapeHtml(item.name)}" title="Remove">&times;</button>
+          </li>
+        `;
+      })
+      .join("");
+    updateStudyPdfViewerFrame(forceReloadFrame);
+  }
+
+  function handleStudyPdfFiles(fileList) {
+    const files = Array.from(fileList || []);
+    if (files.length === 0) return;
+    let addedCount = 0;
+    let rejectedCount = 0;
+    files.forEach((file) => {
+      const isPdf = file.type === "application/pdf" || /\.pdf$/i.test(String(file.name || ""));
+      if (!isPdf) {
+        rejectedCount += 1;
+        return;
+      }
+      const url = URL.createObjectURL(file);
+      const id = `pdf_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`;
+      studyPdfItems.unshift({
+        id,
+        name: String(file.name || "document.pdf"),
+        size: Number(file.size) || 0,
+        url,
+        page: 1,
+        zoom: 100,
+      });
+      studyActivePdfId = id;
+      studyPdfUseEmbedFallback = false;
+      addedCount += 1;
+    });
+    if (rejectedCount > 0 && addedCount === 0) {
+      showStudyPdfFeedback("Please upload a valid .pdf file.");
+      return;
+    }
+    if (rejectedCount > 0) {
+      showStudyPdfFeedback(`Added ${addedCount} PDF${addedCount === 1 ? "" : "s"} (skipped ${rejectedCount} non-PDF file${rejectedCount === 1 ? "" : "s"}).`);
+    } else {
+      showStudyPdfFeedback("");
+    }
+    renderStudyPdfLibrary(true);
+  }
+
+  window.addEventListener("beforeunload", revokeAllStudyPdfUrls);
+
+  function getStudyEventsStorageKey(roomCode = getStudyActiveRoomCode()) {
+    return `jamming_room_events_v1:${roomCode || "local"}`;
+  }
+
+  function sortStudyEventsList(list) {
+    return [...(Array.isArray(list) ? list : [])]
+      .filter((ev) => ev && typeof ev.id === "string" && typeof ev.title === "string" && /^\d{4}-\d{2}-\d{2}$/.test(ev.date || ""))
+      .map((ev) => ({
+        id: String(ev.id),
+        title: String(ev.title).trim().slice(0, 100),
+        date: String(ev.date),
+        time: /^([01]\d|2[0-3]):[0-5]\d$/.test(String(ev.time || "")) ? String(ev.time) : "",
+        createdBy: String(ev.createdBy || ""),
+        createdByName: String(ev.createdByName || "Jammer"),
+        createdAt: Number(ev.createdAt) || Date.now(),
+      }))
+      .sort((a, b) => {
+        const ka = `${a.date}T${a.time || "23:59"}`;
+        const kb = `${b.date}T${b.time || "23:59"}`;
+        return ka.localeCompare(kb) || (a.createdAt - b.createdAt);
+      });
+  }
+
+  function saveStudyRoomEventsLocal(roomCode = getStudyActiveRoomCode()) {
+    try {
+      localStorage.setItem(getStudyEventsStorageKey(roomCode), JSON.stringify(studyRoomEvents));
+    } catch (_) {}
+  }
+
+  function loadStudyRoomEventsLocal(roomCode = getStudyActiveRoomCode()) {
+    const key = getStudyEventsStorageKey(roomCode);
+    studyRoomEventsRoomKey = key;
+    try {
+      const raw = localStorage.getItem(key);
+      if (raw) {
+        const parsed = JSON.parse(raw);
+        if (Array.isArray(parsed)) {
+          studyRoomEvents = sortStudyEventsList(parsed);
+          return;
+        }
+      }
+    } catch (_) {}
+    studyRoomEvents = [];
+  }
+
+  async function fetchStudyRoomEventsFromServer(roomCode = getStudyActiveRoomCode()) {
+    if (!roomCode) return;
+    try {
+      const res = await fetch(`/api/rooms/${encodeURIComponent(roomCode)}/events`, {
+        credentials: "same-origin",
+      });
+      if (!res.ok) return;
+      const data = await res.json();
+      if (data?.ok && Array.isArray(data.events) && getStudyActiveRoomCode() === roomCode) {
+        studyRoomEvents = sortStudyEventsList(data.events);
+        saveStudyRoomEventsLocal(roomCode);
+        renderStudyEvents();
+      }
+    } catch (_) {}
+  }
+
+  window.__jammingStudyEvents = {
+    syncFromRoom: (roomCode, events) => {
+      if (!roomCode) return;
+      studyRoomEventsRoomKey = getStudyEventsStorageKey(roomCode);
+      studyRoomEvents = sortStudyEventsList(events);
+      saveStudyRoomEventsLocal(roomCode);
+      renderStudyEvents();
+    },
+  };
+
+  function getStudyEventRelativeMeta(dateStr, timeStr) {
+    const parts = String(dateStr || "").split("-").map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) {
+      return { isPast: false, label: "", cls: "" };
+    }
+    const now = new Date();
+    const todayMidnight = new Date(now.getFullYear(), now.getMonth(), now.getDate()).getTime();
+    const eventMidnight = new Date(parts[0], parts[1] - 1, parts[2]).getTime();
+    const diffDays = Math.round((eventMidnight - todayMidnight) / 86400000);
+    let isPast = diffDays < 0;
+    if (diffDays === 0 && timeStr) {
+      const [hh, mm] = timeStr.split(":").map(Number);
+      const evtTime = new Date(parts[0], parts[1] - 1, parts[2], hh, mm).getTime();
+      if (evtTime < now.getTime()) isPast = true;
+    }
+    if (diffDays === 0) return { isPast, label: "Today", cls: isPast ? "is-past" : "is-today" };
+    if (diffDays === 1) return { isPast: false, label: "Tomorrow", cls: "is-tomorrow" };
+    if (diffDays > 1) return { isPast: false, label: `In ${diffDays} days`, cls: "" };
+    if (diffDays === -1) return { isPast: true, label: "Yesterday", cls: "is-past" };
+    return { isPast: true, label: `${Math.abs(diffDays)} days ago`, cls: "is-past" };
+  }
+
+  function formatStudyEventDateTime(dateStr, timeStr) {
+    const parts = String(dateStr || "").split("-").map(Number);
+    if (parts.length !== 3 || parts.some((n) => !Number.isFinite(n))) return dateStr;
+    const d = new Date(parts[0], parts[1] - 1, parts[2]);
+    const dateLabel = d.toLocaleDateString(undefined, {
+      weekday: "short",
+      day: "numeric",
+      month: "short",
+      year: d.getFullYear() !== new Date().getFullYear() ? "numeric" : undefined,
+    });
+    if (!timeStr) return dateLabel;
+    const [hh, mm] = timeStr.split(":").map(Number);
+    const dt = new Date(parts[0], parts[1] - 1, parts[2], hh, mm);
+    const timeLabel = dt.toLocaleTimeString(undefined, {
+      hour: "numeric",
+      minute: "2-digit",
+      hour12: !appSettings?.use24hClock,
+    });
+    return `${dateLabel} · ${timeLabel}`;
   }
 
   function saveStudyData() {
@@ -22300,6 +23346,7 @@ window.addEventListener("DOMContentLoaded", () => {
           v.muted = true;
           cached.video = v;
         }
+        cached.video.classList.toggle("is-local-webcam", isSelf);
         if (isSelf) {
           if (cached.video.srcObject !== studyLocalCamStream) {
             cached.video.srcObject = studyLocalCamStream;
@@ -22374,10 +23421,80 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   }
 
+  function normalizeRemoteStudyState(entry) {
+    if (!entry || !entry.userId) return null;
+    const isStudying = Boolean(entry.isStudying);
+    const rawStarted = Number(entry.sessionStartedAt);
+    return {
+      ...entry,
+      isStudying,
+      totalDailySeconds: Math.max(0, Math.floor(Number(entry.totalDailySeconds) || 0)),
+      sessionStartedAt: isStudying
+        ? Number.isFinite(rawStarted) && rawStarted > 0
+          ? rawStarted
+          : Date.now()
+        : null,
+    };
+  }
+
+  function hasAnyStudyingRemoteMember() {
+    const myId = currentUser?.userId || "";
+    for (const [uid, state] of studyRemoteStates.entries()) {
+      if (uid && uid !== myId && state?.isStudying) return true;
+    }
+    return false;
+  }
+
+  function isStudyViewVisible() {
+    return Boolean(
+      (typeof hubIsStudyOpen !== "undefined" && hubIsStudyOpen) ||
+        (studyFocusView && !studyFocusView.hidden)
+    );
+  }
+
+  function updateStudyRemoteLiveTimers() {
+    if (!studyGroupGrid) return;
+    const myId = currentUser?.userId || "";
+    studyGroupGrid.querySelectorAll("[data-study-member-timer]").forEach((el) => {
+      const uid = el.dataset.studyMemberTimer || "";
+      if (!uid || (myId && uid === myId)) return;
+      const nextMemberText = formatStudyHms(getMemberLiveSeconds(uid));
+      if (el.textContent !== nextMemberText) {
+        el.textContent = nextMemberText;
+      }
+    });
+  }
+
+  function syncStudyRemoteTickLoop() {
+    const shouldRun = isStudyViewVisible() && hasAnyStudyingRemoteMember();
+    if (shouldRun) {
+      updateStudyRemoteLiveTimers();
+      if (!studyRemoteTickInterval) {
+        studyRemoteTickInterval = setInterval(() => {
+          if (!isStudyViewVisible() || !hasAnyStudyingRemoteMember()) {
+            stopStudyRemoteTickLoop();
+            return;
+          }
+          updateStudyRemoteLiveTimers();
+        }, 1000);
+      }
+    } else {
+      stopStudyRemoteTickLoop();
+    }
+  }
+
+  function stopStudyRemoteTickLoop() {
+    if (studyRemoteTickInterval) {
+      clearInterval(studyRemoteTickInterval);
+      studyRemoteTickInterval = null;
+    }
+  }
+
   function startStudyTickLoop() {
     stopStudyTickLoop();
     updateStudyLiveTimers();
     studyTickInterval = setInterval(updateStudyLiveTimers, 1000);
+    syncStudyRemoteTickLoop();
   }
 
   function stopStudyTickLoop() {
@@ -22386,8 +23503,9 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function switchStudyTab(tabName) {
-    const order = ["timer", "books", "insights", "planner"];
-    const idx = Math.max(0, order.indexOf(tabName));
+    const order = ["timer", "books", "insights", "events"];
+    const normalized = tabName === "planner" ? "events" : tabName;
+    const idx = Math.max(0, order.indexOf(normalized));
     studyActiveTab = order[idx];
     studyTabsTrack?.style.setProperty("--study-tab-idx", String(idx));
     studyTabBtns.forEach((btn) => {
@@ -22402,8 +23520,8 @@ window.addEventListener("DOMContentLoaded", () => {
       panel.classList.toggle("is-active", active);
     });
     if (studyActiveTab === "insights") renderStudyInsights();
-    if (studyActiveTab === "books") renderStudyBooks();
-    if (studyActiveTab === "planner") renderStudyPlanner();
+    if (studyActiveTab === "books") renderStudyPdfLibrary();
+    if (studyActiveTab === "events") renderStudyEvents();
     saveViewState();
   }
 
@@ -22440,41 +23558,6 @@ window.addEventListener("DOMContentLoaded", () => {
                   <circle cx="12" cy="18.5" r="1.8"></circle>
                 </svg>
               </button>
-            </div>
-          </li>
-        `;
-      })
-      .join("");
-  }
-
-  function renderStudyBooks() {
-    if (!studyBooksList || !studyBooksEmpty) return;
-    studyBooksEmpty.hidden = studyData.books.length > 0;
-    const extLinkSvg =
-      '<svg viewBox="0 0 24 24" width="13" height="13" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M18 13v6a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h6"></path><polyline points="15 3 21 3 21 9"></polyline><line x1="10" y1="14" x2="21" y2="3"></line></svg>';
-    studyBooksList.innerHTML = studyData.books
-      .map((book) => {
-        const total = Math.max(1, Number(book.total) || 1);
-        const done = Math.max(0, Math.min(total, Number(book.done) || 0));
-        const pct = Math.round((done / total) * 100);
-        const unit = book.unit === "pg" ? "pg" : book.unit === "vid" ? "vid" : "ch";
-        const safeUrl = typeof book.url === "string" && /^https?:\/\//i.test(book.url) ? book.url : "";
-        const titleHtml = safeUrl
-          ? `<a class="study-book-link" href="${escapeHtml(safeUrl)}" target="_blank" rel="noopener noreferrer" title="${escapeHtml(safeUrl)}"><span class="study-book-link-text">${escapeHtml(book.title)}</span>${extLinkSvg}</a>`
-          : `<span class="study-book-title" title="${escapeHtml(book.title)}">${escapeHtml(book.title)}</span>`;
-        return `
-          <li class="study-book-item" data-study-book-id="${escapeHtml(book.id)}">
-            <div class="study-book-top">
-              ${titleHtml}
-              <span class="study-book-meta">${done}/${total} ${unit} (${pct}%)</span>
-            </div>
-            <div class="study-progress-track" aria-hidden="true">
-              <div class="study-progress-fill" style="width:${pct}%"></div>
-            </div>
-            <div class="study-book-actions">
-              <button type="button" class="study-mini-btn" data-study-book-action="dec" aria-label="Decrease progress">−1</button>
-              <button type="button" class="study-mini-btn" data-study-book-action="inc" aria-label="Increase progress">+1</button>
-              <button type="button" class="study-mini-btn is-danger" data-study-book-action="del" aria-label="Remove book">Remove</button>
             </div>
           </li>
         `;
@@ -22524,40 +23607,160 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function renderStudyPlanner() {
-    if (!studyPlannerList || !studyPlannerEmpty) return;
-    studyPlannerEmpty.hidden = studyData.planner.length > 0;
-    const checkSvg = '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"><polyline points="20 6 9 17 4 12"></polyline></svg>';
-    studyPlannerList.innerHTML = studyData.planner
-      .map((item) => {
-        if (studyEditingPlanId === item.id) {
-          return `
-            <li class="study-planner-item" data-study-plan-id="${escapeHtml(item.id)}">
-              <div class="study-inline-form">
-                <input type="time" class="study-input study-time-input" data-study-plan-edit-time value="${escapeHtml(item.time || "09:00")}" aria-label="Edit time" />
-                <input type="text" class="study-input" data-study-plan-edit-title maxlength="80" value="${escapeHtml(item.title)}" aria-label="Edit block title" />
-              </div>
-              <div class="study-form-row">
-                <input type="text" class="study-input" data-study-plan-edit-dur maxlength="20" value="${escapeHtml(item.duration || "")}" placeholder="Duration" aria-label="Edit duration" />
-                <button type="button" class="study-pill-btn is-accent" data-study-plan-action="save-edit">Save</button>
-                <button type="button" class="study-pill-btn is-subtle" data-study-plan-action="cancel-edit">&times;</button>
-              </div>
-            </li>
-          `;
-        }
-        return `
-        <li class="study-planner-item${item.done ? " is-done" : ""}" data-study-plan-id="${escapeHtml(item.id)}">
-          <div class="study-planner-top">
-            <button type="button" class="study-planner-check" data-study-plan-action="toggle" aria-label="Toggle block complete">${item.done ? checkSvg : ""}</button>
-            <span class="study-planner-time">${escapeHtml(item.time || "09:00")}</span>
-            <span class="study-planner-title" title="${escapeHtml(item.title)}">${escapeHtml(item.title)}</span>
-            ${item.duration ? `<span class="study-planner-dur">${escapeHtml(item.duration)}</span>` : ""}
-            <button type="button" class="study-mini-btn" data-study-plan-action="edit" aria-label="Edit block">&#9998;</button>
-            <button type="button" class="study-mini-btn is-danger" data-study-plan-action="del" aria-label="Delete block">&times;</button>
-          </div>
-        </li>`;
-      })
-      .join("");
+  function buildStudyEventItemHtml({ ev, meta }) {
+    return `
+      <li class="study-event-item${meta.isPast ? " is-past" : ""}" data-study-event-id="${escapeHtml(ev.id)}">
+        <div class="study-event-body">
+          <span class="study-event-title" title="${escapeHtml(ev.title)}">${escapeHtml(ev.title)}</span>
+          <span class="study-event-datetime">${escapeHtml(formatStudyEventDateTime(ev.date, ev.time))}</span>
+        </div>
+        ${meta.label ? `<span class="study-event-badge${meta.cls ? ` ${meta.cls}` : ""}">${escapeHtml(meta.label)}</span>` : ""}
+        <button type="button" class="study-event-del-btn" data-study-event-action="del" aria-label="Delete ${escapeHtml(ev.title)}" title="Delete event">&times;</button>
+      </li>
+    `;
+  }
+
+  function renderStudyEventsCalendar(sortedEvents) {
+    if (!studyEventsCalGrid || !studyEventsCalLabel) return;
+    const year = studyEventsViewYear;
+    const month = studyEventsViewMonth;
+    const monthStart = new Date(year, month, 1);
+    studyEventsCalLabel.textContent = monthStart.toLocaleDateString(undefined, {
+      month: "long",
+      year: "numeric",
+    });
+
+    const todayKey = getLocalStudyDateKey();
+    const eventsByDate = new Map();
+    (sortedEvents || []).forEach((ev) => {
+      const list = eventsByDate.get(ev.date) || [];
+      list.push(ev);
+      eventsByDate.set(ev.date, list);
+    });
+
+    const firstWeekday = monthStart.getDay(); // 0 = Sun
+    const gridStart = new Date(year, month, 1 - firstWeekday);
+    const cells = [];
+
+    for (let i = 0; i < 42; i += 1) {
+      const d = new Date(gridStart.getFullYear(), gridStart.getMonth(), gridStart.getDate() + i);
+      const y = d.getFullYear();
+      const m = String(d.getMonth() + 1).padStart(2, "0");
+      const dayNum = String(d.getDate()).padStart(2, "0");
+      const dateKey = `${y}-${m}-${dayNum}`;
+      const isOutside = d.getMonth() !== month;
+      const isToday = dateKey === todayKey;
+      const isSelected = dateKey === studyEventsSelectedDate;
+      const holidays = getStudyHolidaysForDate(dateKey);
+      const dayEvents = eventsByDate.get(dateKey) || [];
+      const hasHoliday = holidays.some((h) => h.kind === "holiday");
+      const hasOccasion = holidays.some((h) => h.kind === "occasion");
+      const hasEvent = dayEvents.length > 0;
+
+      const tipParts = [];
+      holidays.forEach((h) => tipParts.push(h.name));
+      if (dayEvents.length > 0) {
+        tipParts.push(`${dayEvents.length} event${dayEvents.length === 1 ? "" : "s"}`);
+      }
+      const titleAttr = tipParts.length > 0 ? ` title="${escapeHtml(tipParts.join(" · "))}"` : "";
+
+      const dots = [];
+      if (hasHoliday) dots.push('<i class="study-cal-dot is-holiday"></i>');
+      if (hasOccasion) dots.push('<i class="study-cal-dot is-occasion"></i>');
+      if (hasEvent) dots.push('<i class="study-cal-dot is-event"></i>');
+      const dotsHtml = dots.length > 0 ? `<span class="study-cal-dots" aria-hidden="true">${dots.join("")}</span>` : "";
+
+      cells.push(`
+        <button
+          type="button"
+          class="study-events-cal-cell${isOutside ? " is-outside" : ""}${isToday ? " is-today" : ""}${isSelected ? " is-selected" : ""}"
+          data-study-cal-date="${dateKey}"
+          role="gridcell"
+          aria-selected="${String(isSelected)}"
+          aria-label="${escapeHtml(`${d.toLocaleDateString(undefined, { weekday: "long", month: "long", day: "numeric", year: "numeric" })}${tipParts.length ? ` — ${tipParts.join(", ")}` : ""}`)}"${titleAttr}
+        >
+          <span>${d.getDate()}</span>
+          ${dotsHtml}
+        </button>
+      `);
+    }
+
+    studyEventsCalGrid.innerHTML = cells.join("");
+  }
+
+  function renderStudyEventsSelectedDate(sortedEvents) {
+    if (!studyEventsSelectedLabel || !studyEventsSelectedList || !studyEventsSelectedEmpty) return;
+    const dateKey = studyEventsSelectedDate || getLocalStudyDateKey();
+    const parts = dateKey.split("-").map(Number);
+    if (parts.length === 3 && parts.every(Number.isFinite)) {
+      const dt = new Date(parts[0], parts[1] - 1, parts[2]);
+      studyEventsSelectedLabel.textContent = dt.toLocaleDateString(undefined, {
+        weekday: "short",
+        day: "numeric",
+        month: "short",
+        year: "numeric",
+      });
+    } else {
+      studyEventsSelectedLabel.textContent = dateKey;
+    }
+
+    const holidays = getStudyHolidaysForDate(dateKey);
+    const dayEvents = (sortedEvents || [])
+      .filter((ev) => ev.date === dateKey)
+      .map((ev) => ({ ev, meta: getStudyEventRelativeMeta(ev.date, ev.time) }));
+
+    if (studyEventsSelectedHolidays) {
+      studyEventsSelectedHolidays.hidden = holidays.length === 0;
+      studyEventsSelectedHolidays.innerHTML = holidays
+        .map(
+          (h) => `
+            <div class="study-holiday-pill${h.kind === "occasion" ? " is-occasion" : ""}">
+              <span class="study-cal-dot ${h.kind === "occasion" ? "is-occasion" : "is-holiday"}" aria-hidden="true"></span>
+              <span>${escapeHtml(h.name)}</span>
+              <span class="study-holiday-tag">${h.kind === "occasion" ? "Occasion" : "Holiday"}</span>
+            </div>
+          `
+        )
+        .join("");
+    }
+
+    studyEventsSelectedList.innerHTML = dayEvents.map(buildStudyEventItemHtml).join("");
+    studyEventsSelectedEmpty.hidden = holidays.length > 0 || dayEvents.length > 0;
+    if (studyEventsSelectedCount) {
+      studyEventsSelectedCount.textContent = String(holidays.length + dayEvents.length);
+    }
+  }
+
+  function renderStudyEvents() {
+    if (!studyEventsUpcomingList || !studyEventsEmpty) return;
+    const roomCode = getStudyActiveRoomCode();
+    const expectedKey = getStudyEventsStorageKey(roomCode);
+    if (studyRoomEventsRoomKey !== expectedKey) {
+      loadStudyRoomEventsLocal(roomCode);
+    }
+    const sorted = sortStudyEventsList(studyRoomEvents);
+    const upcoming = [];
+    const past = [];
+    sorted.forEach((ev) => {
+      const meta = getStudyEventRelativeMeta(ev.date, ev.time);
+      if (meta.isPast) past.push({ ev, meta });
+      else upcoming.push({ ev, meta });
+    });
+    // Show most recent past events first
+    past.reverse();
+
+    renderStudyEventsCalendar(sorted);
+    renderStudyEventsSelectedDate(sorted);
+
+    studyEventsUpcomingList.innerHTML = upcoming.map(buildStudyEventItemHtml).join("");
+    studyEventsEmpty.hidden = upcoming.length > 0;
+    if (studyEventsUpcomingCount) studyEventsUpcomingCount.textContent = String(upcoming.length);
+
+    if (studyEventsPastSection && studyEventsPastList && studyEventsPastCount) {
+      studyEventsPastSection.hidden = past.length === 0;
+      studyEventsPastCount.textContent = String(past.length);
+      studyEventsPastList.innerHTML = past.map(buildStudyEventItemHtml).join("");
+    }
   }
 
   function getMemberLiveSeconds(uid) {
@@ -22639,6 +23842,7 @@ window.addEventListener("DOMContentLoaded", () => {
       .join("");
 
     syncStudyTileMediaElements();
+    syncStudyRemoteTickLoop();
 
     if (studyGroupCount) {
       studyGroupCount.textContent = `${studyingCount} ${studyingCount === 1 ? "member" : "members"} Studying`;
@@ -22836,6 +24040,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderStudyInsights();
     renderStudyGroupGrid();
     updateStudyLiveTimers();
+    syncStudyRemoteTickLoop();
     saveViewState();
   }
 
@@ -22855,6 +24060,7 @@ window.addEventListener("DOMContentLoaded", () => {
     renderStudyInsights();
     renderStudyGroupGrid();
     updateStudyLiveTimers();
+    syncStudyRemoteTickLoop();
     return true;
   }
 
@@ -22883,6 +24089,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     renderStudyGroupGrid();
     updateStudyLiveTimers();
+    syncStudyRemoteTickLoop();
   }
 
   if (!studyVisibilityListenersBound) {
@@ -22943,8 +24150,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
   window.addEventListener("jamming:hub-study-restore", (e) => {
     const { studyTab, studyView, studySubjectId } = e.detail || {};
-    if (studyTab && ["timer", "books", "insights", "planner"].includes(studyTab)) {
-      switchStudyTab(studyTab);
+    if (studyTab && ["timer", "books", "insights", "events", "planner"].includes(studyTab)) {
+      switchStudyTab(studyTab === "planner" ? "events" : studyTab);
     }
     if (studyView === "focus") {
       const targetSubj =
@@ -22962,6 +24169,7 @@ window.addEventListener("DOMContentLoaded", () => {
         if (studyFocusView) studyFocusView.hidden = false;
         renderStudyGroupGrid();
         updateStudyLiveTimers();
+        syncStudyRemoteTickLoop();
       }
     } else {
       if (studyFocusView) studyFocusView.hidden = true;
@@ -22976,14 +24184,18 @@ window.addEventListener("DOMContentLoaded", () => {
       if (studyDateLabel) studyDateLabel.textContent = formatStudyDateLabel();
       if (studyLoadedKey !== getStudyStorageKey(getLocalStudyDateKey())) loadStudyData();
       checkStudyMidnightRollover();
+      if (studyEventDateInput && !studyEventDateInput.value) {
+        studyEventDateInput.value = getLocalStudyDateKey();
+      }
       renderStudySubjects();
-      renderStudyBooks();
+      renderStudyPdfLibrary();
       renderStudyInsights();
-      renderStudyPlanner();
+      renderStudyEvents();
       updateStudySelfActivityBadge();
       updateStudyLiveTimers();
       if (roomCode) {
         socket.emit("study-timer-request-sync", { roomId: roomCode });
+        fetchStudyRoomEventsFromServer(roomCode);
         if (studyLocalActivity && currentUser?.userId) {
           socket.emit("study-activity-update", {
             roomId: roomCode,
@@ -22997,15 +24209,18 @@ window.addEventListener("DOMContentLoaded", () => {
         startStudyTickLoop();
       }
       if (studyFocusView && !studyFocusView.hidden) renderStudyGroupGrid();
+      syncStudyRemoteTickLoop();
     } else {
       closeStudyRowMenuPortal();
       setStudyFeaturesOpen(false);
       setStudyMoreMenuOpen(false);
       hideStudyActivityTooltip();
+      if (studyPdfExpanded) setStudyPdfExpanded(false);
       if (preserveSession) {
         // Keep active study timer & media running in background on <= 1024px panel switch
         return;
       }
+      stopStudyRemoteTickLoop();
       stopStudyMedia({ stopCam: true, stopMic: true, emitStop: true });
       if (studyActiveSubjectId || studyIsStudying || studySessionSavedInActiveRun > 0 || studySessionAccumulatedSec > 0) {
         stopStudyFocusSession();
@@ -23155,6 +24370,10 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   window.__jammingHandleStudyEscape = () => {
+    if (studyPdfExpanded) {
+      setStudyPdfExpanded(false);
+      return true;
+    }
     if (studyActivityTooltipAnchor) {
       hideStudyActivityTooltip();
       return true;
@@ -23219,102 +24438,225 @@ window.addEventListener("DOMContentLoaded", () => {
     showGlobalToast("Added to Today's Tasks.", 2200);
   });
 
-  // Tab 2: Books (supports pasted URLs + Chapters/Pages/Videos)
-  studyBookAddForm?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const parsed = parseStudyBookInput(studyBookTitleInput?.value || "");
-    if (!parsed) return;
-    const rawTotal = String(studyBookTotalInput?.value || "").trim();
-    const total = rawTotal ? Math.max(1, Math.min(5000, Number(rawTotal) || 10)) : 10;
-    const rawUnit = studyBookUnitSelect?.value;
-    const unit = rawUnit === "pg" ? "pg" : rawUnit === "vid" ? "vid" : "ch";
-    studyData.books.unshift({
-      id: `bk_${Date.now().toString(36)}`,
-      title: parsed.title,
-      url: parsed.url,
-      total,
-      done: 0,
-      unit,
-    });
-    saveStudyData();
-    if (studyBookTitleInput) studyBookTitleInput.value = "";
-    if (studyBookTotalInput) studyBookTotalInput.value = "";
-    renderStudyBooks();
+  // Tab 2: Local Upload PDF Only Reader
+  studyPdfUploadBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    studyPdfFileInput?.click();
   });
-  studyBooksList?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-study-book-action]");
-    if (!btn) return;
-    const id = btn.closest("[data-study-book-id]")?.dataset?.studyBookId || "";
-    const idx = studyData.books.findIndex((b) => b.id === id);
-    if (idx === -1) return;
-    const action = btn.dataset.studyBookAction;
-    if (action === "inc") {
-      studyData.books[idx].done = Math.min(studyData.books[idx].total, (Number(studyData.books[idx].done) || 0) + 1);
-    } else if (action === "dec") {
-      studyData.books[idx].done = Math.max(0, (Number(studyData.books[idx].done) || 0) - 1);
-    } else if (action === "del") {
-      studyData.books.splice(idx, 1);
+  studyPdfDropzone?.addEventListener("click", (e) => {
+    if (e.target.closest("#study-pdf-upload-btn")) return;
+    studyPdfFileInput?.click();
+  });
+  studyPdfDropzone?.addEventListener("keydown", (e) => {
+    if (e.key === "Enter" || e.key === " ") {
+      e.preventDefault();
+      studyPdfFileInput?.click();
     }
-    saveStudyData();
-    renderStudyBooks();
+  });
+  studyPdfFileInput?.addEventListener("change", () => {
+    handleStudyPdfFiles(studyPdfFileInput.files);
+    studyPdfFileInput.value = "";
+  });
+  studyPdfDropzone?.addEventListener("dragover", (e) => {
+    e.preventDefault();
+    if (e.dataTransfer) e.dataTransfer.dropEffect = "copy";
+    studyPdfDropzone.classList.add("is-dragover");
+  });
+  studyPdfDropzone?.addEventListener("dragleave", (e) => {
+    if (!studyPdfDropzone.contains(e.relatedTarget)) {
+      studyPdfDropzone.classList.remove("is-dragover");
+    }
+  });
+  studyPdfDropzone?.addEventListener("drop", (e) => {
+    e.preventDefault();
+    studyPdfDropzone.classList.remove("is-dragover");
+    handleStudyPdfFiles(e.dataTransfer?.files);
+  });
+  studyPdfList?.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-study-pdf-action]");
+    if (!btn) return;
+    const id = btn.closest("[data-study-pdf-id]")?.dataset?.studyPdfId || "";
+    const idx = studyPdfItems.findIndex((item) => item.id === id);
+    if (idx === -1) return;
+    const action = btn.dataset.studyPdfAction;
+    if (action === "select") {
+      studyActivePdfId = id;
+      studyPdfUseEmbedFallback = false;
+      renderStudyPdfLibrary(true);
+    } else if (action === "remove") {
+      const [removed] = studyPdfItems.splice(idx, 1);
+      revokeStudyPdfEntry(removed);
+      if (studyActivePdfId === id) {
+        studyActivePdfId = studyPdfItems[0]?.id || null;
+        studyPdfUseEmbedFallback = false;
+      }
+      renderStudyPdfLibrary(true);
+    }
+  });
+  studyPdfPrevPageBtn?.addEventListener("click", () => {
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    active.page = Math.max(1, (Number(active.page) || 1) - 1);
+    updateStudyPdfViewerFrame(true);
+  });
+  studyPdfNextPageBtn?.addEventListener("click", () => {
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    active.page = Math.max(1, (Number(active.page) || 1) + 1);
+    updateStudyPdfViewerFrame(true);
+  });
+  studyPdfPageInput?.addEventListener("change", () => {
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    const nextPage = Math.max(1, Math.floor(Number(studyPdfPageInput.value) || 1));
+    active.page = nextPage;
+    updateStudyPdfViewerFrame(true);
+  });
+  studyPdfZoomOutBtn?.addEventListener("click", () => {
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    active.zoom = Math.max(50, (Number(active.zoom) || 100) - 25);
+    updateStudyPdfViewerFrame(true);
+  });
+  studyPdfZoomInBtn?.addEventListener("click", () => {
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    active.zoom = Math.min(250, (Number(active.zoom) || 100) + 25);
+    updateStudyPdfViewerFrame(true);
+  });
+  studyPdfExpandBtn?.addEventListener("click", () => {
+    setStudyPdfExpanded(!studyPdfExpanded);
+  });
+  studyPdfModalBackdrop?.addEventListener("click", () => {
+    setStudyPdfExpanded(false);
+  });
+  attachStudyPdfFrameErrorHandlers(studyPdfIframe, true);
+  attachStudyPdfFrameErrorHandlers(studyPdfEmbed, false);
+
+  // Tab 4: Room Events Calendar & Event Form Listeners
+  if (studyEventDateInput && !studyEventDateInput.value) {
+    studyEventDateInput.value = studyEventsSelectedDate || getLocalStudyDateKey();
+  }
+  studyEventsPrevMonthBtn?.addEventListener("click", () => {
+    studyEventsViewMonth -= 1;
+    if (studyEventsViewMonth < 0) {
+      studyEventsViewMonth = 11;
+      studyEventsViewYear -= 1;
+    }
+    renderStudyEvents();
+  });
+  studyEventsNextMonthBtn?.addEventListener("click", () => {
+    studyEventsViewMonth += 1;
+    if (studyEventsViewMonth > 11) {
+      studyEventsViewMonth = 0;
+      studyEventsViewYear += 1;
+    }
+    renderStudyEvents();
+  });
+  studyEventsCalGrid?.addEventListener("click", (e) => {
+    const cell = e.target.closest("[data-study-cal-date]");
+    if (!cell) return;
+    const picked = cell.dataset.studyCalDate || "";
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(picked)) return;
+    studyEventsSelectedDate = picked;
+    const parts = picked.split("-").map(Number);
+    if (parts[0] !== studyEventsViewYear || parts[1] - 1 !== studyEventsViewMonth) {
+      studyEventsViewYear = parts[0];
+      studyEventsViewMonth = parts[1] - 1;
+    }
+    if (studyEventDateInput) {
+      studyEventDateInput.value = picked;
+    }
+    renderStudyEvents();
+  });
+  studyEventsAddForm?.addEventListener("submit", (e) => {
+    e.preventDefault();
+    const title = String(studyEventTitleInput?.value || "").trim().slice(0, 100);
+    const date = String(studyEventDateInput?.value || "").trim();
+    const time = String(studyEventTimeInput?.value || "").trim();
+    if (!title) {
+      showStudyEventsFeedback("Please enter an event title.");
+      return;
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(date)) {
+      showStudyEventsFeedback("Please choose a valid date.");
+      return;
+    }
+    showStudyEventsFeedback("");
+    const roomCode = getStudyActiveRoomCode();
+    const newEvent = {
+      id: `evt_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 6)}`,
+      title,
+      date,
+      time: /^([01]\d|2[0-3]):[0-5]\d$/.test(time) ? time : "",
+      createdBy: currentUser?.userId || "",
+      createdByName: currentUser?.fullName || "You",
+      createdAt: Date.now(),
+    };
+    studyRoomEvents = sortStudyEventsList([...studyRoomEvents, newEvent]);
+    studyEventsSelectedDate = date;
+    const dParts = date.split("-").map(Number);
+    if (dParts.length === 3 && dParts.every(Number.isFinite)) {
+      studyEventsViewYear = dParts[0];
+      studyEventsViewMonth = dParts[1] - 1;
+    }
+    saveStudyRoomEventsLocal(roomCode);
+    renderStudyEvents();
+
+    if (studyEventTitleInput) studyEventTitleInput.value = "";
+    if (studyEventTimeInput) studyEventTimeInput.value = "";
+
+    if (roomCode && socket?.connected) {
+      socket.emit("room-event-add", { roomCode, ...newEvent }, (ack) => {
+        if (ack?.ok && Array.isArray(ack.events) && getStudyActiveRoomCode() === roomCode) {
+          studyRoomEvents = sortStudyEventsList(ack.events);
+          saveStudyRoomEventsLocal(roomCode);
+          renderStudyEvents();
+        } else if (ack && !ack.ok) {
+          showStudyEventsFeedback(ack.error || "Saved locally on this device.");
+        }
+      });
+    }
   });
 
-  // Tab 4: Planner
-  studyPlannerAddForm?.addEventListener("submit", (e) => {
-    e.preventDefault();
-    const title = String(studyPlannerTitleInput?.value || "").trim().slice(0, 80);
-    if (!title) return;
-    studyData.planner.push({
-      id: `pln_${Date.now().toString(36)}`,
-      time: String(studyPlannerTimeInput?.value || "09:00").slice(0, 8),
-      title,
-      duration: String(studyPlannerDurationInput?.value || "").trim().slice(0, 20),
-      done: false,
-    });
-    saveStudyData();
-    if (studyPlannerTitleInput) studyPlannerTitleInput.value = "";
-    if (studyPlannerDurationInput) studyPlannerDurationInput.value = "";
-    renderStudyPlanner();
-  });
-  studyPlannerList?.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-study-plan-action]");
+  const handleStudyEventDeleteClick = (e) => {
+    const btn = e.target.closest('[data-study-event-action="del"]');
     if (!btn) return;
-    const row = btn.closest("[data-study-plan-id]");
-    const id = row?.dataset?.studyPlanId || "";
-    const idx = studyData.planner.findIndex((p) => p.id === id);
-    if (idx === -1) return;
-    const action = btn.dataset.studyPlanAction;
-    if (action === "toggle") {
-      studyData.planner[idx].done = !studyData.planner[idx].done;
-    } else if (action === "edit") {
-      studyEditingPlanId = id;
-      renderStudyPlanner();
-      studyPlannerList.querySelector("[data-study-plan-edit-title]")?.focus();
-      return;
-    } else if (action === "cancel-edit") {
-      studyEditingPlanId = null;
-      renderStudyPlanner();
-      return;
-    } else if (action === "save-edit") {
-      const nextTitle = String(row.querySelector("[data-study-plan-edit-title]")?.value || "").trim().slice(0, 80);
-      const nextTime = String(row.querySelector("[data-study-plan-edit-time]")?.value || "09:00").slice(0, 8);
-      const nextDur = String(row.querySelector("[data-study-plan-edit-dur]")?.value || "").trim().slice(0, 20);
-      if (nextTitle) studyData.planner[idx].title = nextTitle;
-      studyData.planner[idx].time = nextTime;
-      studyData.planner[idx].duration = nextDur;
-      studyEditingPlanId = null;
-    } else if (action === "del") {
-      if (studyEditingPlanId === id) studyEditingPlanId = null;
-      studyData.planner.splice(idx, 1);
+    const id = btn.closest("[data-study-event-id]")?.dataset?.studyEventId || "";
+    if (!id) return;
+    const roomCode = getStudyActiveRoomCode();
+    studyRoomEvents = studyRoomEvents.filter((ev) => ev.id !== id);
+    saveStudyRoomEventsLocal(roomCode);
+    renderStudyEvents();
+    if (roomCode && socket?.connected) {
+      socket.emit("room-event-delete", { roomCode, eventId: id }, (ack) => {
+        if (ack?.ok && Array.isArray(ack.events) && getStudyActiveRoomCode() === roomCode) {
+          studyRoomEvents = sortStudyEventsList(ack.events);
+          saveStudyRoomEventsLocal(roomCode);
+          renderStudyEvents();
+        }
+      });
     }
-    saveStudyData();
-    renderStudyPlanner();
+  };
+  studyEventsSelectedList?.addEventListener("click", handleStudyEventDeleteClick);
+  studyEventsUpcomingList?.addEventListener("click", handleStudyEventDeleteClick);
+  studyEventsPastList?.addEventListener("click", handleStudyEventDeleteClick);
+
+  socket.on("room-events-updated", ({ roomCode, events } = {}) => {
+    const curRoom = getStudyActiveRoomCode();
+    if (!curRoom || (roomCode && roomCode !== curRoom)) return;
+    if (!Array.isArray(events)) return;
+    studyRoomEventsRoomKey = getStudyEventsStorageKey(curRoom);
+    studyRoomEvents = sortStudyEventsList(events);
+    saveStudyRoomEventsLocal(curRoom);
+    renderStudyEvents();
   });
 
   socket.on("room-updated", () => {
     if (studyFocusView && !studyFocusView.hidden) {
       renderStudyGroupGrid();
     }
+    syncStudyRemoteTickLoop();
   });
 
   // Wake Lock helper
@@ -23615,11 +24957,11 @@ window.addEventListener("DOMContentLoaded", () => {
       if (studyFocusView) studyFocusView.hidden = true;
       if (studyHubView) studyHubView.hidden = false;
       switchStudyTab("books");
-    } else if (feat === "timetable") {
+    } else if (feat === "events") {
       setStudyFeaturesOpen(false);
       if (studyFocusView) studyFocusView.hidden = true;
       if (studyHubView) studyHubView.hidden = false;
-      switchStudyTab("planner");
+      switchStudyTab("events");
     } else if (feat === "music") {
       setStudyFeaturesOpen(false);
       window.__jammingRoomHub?.openDrawer?.("audio", false);
@@ -23629,6 +24971,7 @@ window.addEventListener("DOMContentLoaded", () => {
     } else if (feat === "theme") {
       const idx = STUDY_THEMES.findIndex((t) => t.key === studyTheme);
       studyTheme = STUDY_THEMES[(idx + 1) % STUDY_THEMES.length].key;
+      studyThemeUserSelected = true;
       saveStudyPrefs();
     } else if (feat === "wakelock") {
       toggleStudyWakeLock();
@@ -23651,7 +24994,8 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!curRoom || (roomId && roomId !== curRoom)) return;
     studyRemoteStates.clear();
     if (Array.isArray(states)) {
-      states.forEach((entry) => {
+      states.forEach((raw) => {
+        const entry = normalizeRemoteStudyState(raw);
         if (entry?.userId && entry.userId !== currentUser?.userId) {
           studyRemoteStates.set(entry.userId, entry);
         }
@@ -23660,16 +25004,19 @@ window.addEventListener("DOMContentLoaded", () => {
     if (studyFocusView && !studyFocusView.hidden) {
       renderStudyGroupGrid();
     }
+    syncStudyRemoteTickLoop();
   });
 
-  socket.on("study-timer-update", (entry = {}) => {
+  socket.on("study-timer-update", (raw = {}) => {
     const curRoom = getStudyActiveRoomCode();
-    if (!curRoom || (entry.roomId && entry.roomId !== curRoom)) return;
-    if (entry.userId && entry.userId !== currentUser?.userId) {
+    if (!curRoom || (raw.roomId && raw.roomId !== curRoom)) return;
+    const entry = normalizeRemoteStudyState(raw);
+    if (entry?.userId && entry.userId !== currentUser?.userId) {
       studyRemoteStates.set(entry.userId, entry);
       if (studyFocusView && !studyFocusView.hidden) {
         renderStudyGroupGrid();
       }
+      syncStudyRemoteTickLoop();
     }
   });
 

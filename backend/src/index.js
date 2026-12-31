@@ -41,6 +41,8 @@
             process.env.BASE_URL || "",
             process.env.CLIENT_URL || "",
             process.env.APP_URL || "",
+            "https://cliko.cc",
+            "https://www.cliko.cc",
             "https://jamming-lsy7.onrender.com",
             "http://localhost:3000",
             "http://127.0.0.1:3000",
@@ -2348,10 +2350,10 @@
         ? path.join(frontendPath, "index.html")
         : path.join(frontendPath, "jamming.html");
 
-        app.use("/css", express.static(path.join(frontendPath, "css")));
-        app.use("/js", express.static(path.join(frontendPath, "js")));
-        app.use("/img", express.static(path.join(frontendPath, "img")));
-        app.use("/fonts", express.static(path.join(frontendPath, "fonts")));
+        app.use("/css", express.static(path.join(frontendPath, "css"), { maxAge: "1h", etag: true }));
+        app.use("/js", express.static(path.join(frontendPath, "js"), { maxAge: "1h", etag: true }));
+        app.use("/img", express.static(path.join(frontendPath, "img"), { maxAge: "7d", etag: true }));
+        app.use("/fonts", express.static(path.join(frontendPath, "fonts"), { maxAge: "7d", etag: true }));
         app.use("/assets", express.static(path.join(frontendPath, "assets")));
         app.use(
         "/downloads",
@@ -2386,7 +2388,7 @@
             if (publicFile === "manifest.webmanifest") {
             res.setHeader("Content-Type", "application/manifest+json; charset=utf-8");
             }
-            if (publicFile === "sw.js") {
+            if (publicFile === "sw.js" || publicFile === "jamming.html" || publicFile === "index.html") {
             res.setHeader("Cache-Control", "no-cache");
             }
             return res.sendFile(fullPublicPath);
@@ -3541,10 +3543,24 @@
         }
         });
         const getGoogleRedirectUri = (req) => {
+        const host = req?.get?.("host");
+        if (host) {
+            const proto = String(req.headers?.["x-forwarded-proto"] || req.protocol || "https")
+            .split(",")[0]
+            .trim();
+            const reqOrigin = `${proto}://${host}`;
+            if (
+            ALLOWED_CORS_ORIGINS.has(reqOrigin) ||
+            isLocalOrLanHostname(extractHostnameFromHostHeader(host))
+            ) {
+            return `${reqOrigin.replace(/\/$/, "")}/api/auth/google/callback`;
+            }
+        }
         const origin =
-            process.env.RENDER_EXTERNAL_URL ||
             process.env.BASE_URL ||
+            process.env.APP_URL ||
             process.env.CLIENT_URL ||
+            process.env.RENDER_EXTERNAL_URL ||
             `${req.protocol}://${req.get("host")}`;
         return `${origin.replace(/\/$/, "")}/api/auth/google/callback`;
         };
@@ -4382,6 +4398,25 @@
         }
         });
 
+        app.get("/api/rooms/:roomCode/events", requireSessionUser, async (req, res) => {
+        try {
+            const authUserId = req.authUserId;
+            const roomCode = String(req.params.roomCode || "").trim();
+            if (!roomCode) return res.status(400).json({ ok: false, error: "Room code is required." });
+            const room = await Room.findOne({ roomCode }).select("ownerId participants events").lean();
+            if (!room) return res.status(404).json({ ok: false, error: "Room not found." });
+            const isMember =
+                room.ownerId === authUserId ||
+                (Array.isArray(room.participants) && room.participants.some((p) => p?.userId === authUserId));
+            if (!isMember) {
+                return res.status(403).json({ ok: false, error: "Not authorized for this room." });
+            }
+            return res.json({ ok: true, events: formatRoomEvents(room.events) });
+        } catch (err) {
+            return res.status(500).json({ ok: false, error: err.message });
+        }
+        });
+
         app.get("/api/rooms/:roomCode/study-reports", requireSessionUser, async (req, res) => {
         try {
             const authUserId = req.authUserId;
@@ -5198,6 +5233,16 @@
         // --- REAL-TIME SOCKET.IO EVENTS ---
         const roomSyncQueues = new Map();
         const pendingDisconnectTimers = new Map();
+        const pendingOfflinePresenceTimers = new Map();
+
+        function clearPendingOfflinePresence(userId) {
+        if (!userId) return;
+        const timer = pendingOfflinePresenceTimers.get(userId);
+        if (timer) {
+            clearTimeout(timer);
+            pendingOfflinePresenceTimers.delete(userId);
+        }
+        }
 
         function enqueueRoomSync(roomCode, task) {
         const prev = roomSyncQueues.get(roomCode) || Promise.resolve();
@@ -6152,6 +6197,7 @@
         async function registerSocketUser(socket, rawUserId) {
         const cleanId = typeof rawUserId === "string" ? rawUserId.trim() : "";
         if (!cleanId) return;
+        clearPendingOfflinePresence(cleanId);
         const prevId = socket.data.registeredUserId;
         if (prevId && prevId !== cleanId) {
             socket.leave(`user:${prevId}`);
@@ -6169,10 +6215,20 @@
         await socket.leave(`user:${prevId}`);
         const remaining = await io.in(`user:${prevId}`).fetchSockets();
         if (remaining.length === 0) {
-            const now = new Date();
-            clearPendingRoomJoinRequestsForUser(prevId);
-            await User.updateOne({ userId: prevId }, { $set: { lastSeenAt: now } }).catch(() => {});
-            await broadcastUserPresence(prevId, false);
+            // Brief grace period before broadcasting offline so page refreshes never flash friends offline
+            clearPendingOfflinePresence(prevId);
+            const timer = setTimeout(async () => {
+                pendingOfflinePresenceTimers.delete(prevId);
+                try {
+                    const recheck = await io.in(`user:${prevId}`).fetchSockets();
+                    if (recheck.length > 0) return;
+                    const now = new Date();
+                    clearPendingRoomJoinRequestsForUser(prevId);
+                    await User.updateOne({ userId: prevId }, { $set: { lastSeenAt: now } }).catch(() => {});
+                    await broadcastUserPresence(prevId, false);
+                } catch (_) {}
+            }, 3000);
+            pendingOfflinePresenceTimers.set(prevId, timer);
         }
         }
 
@@ -6204,7 +6260,11 @@
         }
 
         socket.on("register-user", async () => {
-            await resolveAuthenticatedSocketUserId(socket);
+            try {
+                await resolveAuthenticatedSocketUserId(socket);
+            } catch (err) {
+                console.error("register-user error:", err.message);
+            }
         });
 
         socket.on("unregister-user", () => {
@@ -6887,6 +6947,9 @@
             if (typeof raw !== "string") return null;
             const clean = raw.trim();
             if (!clean) return "";
+            if (clean === "/img/image_0aee1e.jpg" || clean === "img/image_0aee1e.jpg") {
+                return "/img/image_0aee1e.jpg";
+            }
             if (ALLOWED_HUB_BG_PRESETS.has(clean)) return clean;
             return sanitizeBannerUrlInput(clean);
         }
@@ -6980,6 +7043,134 @@
             } catch (err) {
                 console.error("room-hub-update error:", err.message);
                 return respond({ ok: false, error: "Could not update room settings." });
+            }
+        });
+
+        const ROOM_EVENT_DATE_RE = /^\d{4}-\d{2}-\d{2}$/;
+        const ROOM_EVENT_TIME_RE = /^([01]\d|2[0-3]):[0-5]\d$/;
+        const MAX_ROOM_EVENTS = 100;
+
+        function formatRoomEvents(events) {
+            if (!Array.isArray(events)) return [];
+            return events
+                .filter((ev) => ev && typeof ev.id === "string" && typeof ev.title === "string" && ROOM_EVENT_DATE_RE.test(ev.date || ""))
+                .map((ev) => ({
+                    id: String(ev.id),
+                    title: String(ev.title).trim().slice(0, 100),
+                    date: String(ev.date),
+                    time: ROOM_EVENT_TIME_RE.test(String(ev.time || "")) ? String(ev.time) : "",
+                    createdBy: String(ev.createdBy || ""),
+                    createdByName: String(ev.createdByName || "Jammer").slice(0, 48),
+                    createdAt: Number(ev.createdAt) || Date.now(),
+                }))
+                .sort((a, b) => {
+                    const ka = `${a.date}T${a.time || "23:59"}`;
+                    const kb = `${b.date}T${b.time || "23:59"}`;
+                    return ka.localeCompare(kb) || (a.createdAt - b.createdAt);
+                });
+        }
+
+        function sanitizeRoomEventInput(raw) {
+            if (!raw || typeof raw !== "object") return null;
+            const title = typeof raw.title === "string"
+                ? raw.title.replace(/[\u0000-\u001F\u007F]/g, " ").trim().slice(0, 100)
+                : "";
+            const date = typeof raw.date === "string" ? raw.date.trim() : "";
+            const rawTime = typeof raw.time === "string" ? raw.time.trim() : "";
+            if (!title || !ROOM_EVENT_DATE_RE.test(date)) return null;
+            const time = rawTime && ROOM_EVENT_TIME_RE.test(rawTime) ? rawTime : "";
+            return { title, date, time };
+        }
+
+        socket.on("room-event-add", async (payload = {}, ack) => {
+            const respond = typeof ack === "function" ? ack : () => {};
+            try {
+                const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode.trim() : "";
+                if (!rawCode || !socket.rooms.has(rawCode)) {
+                    return respond({ ok: false, error: "Not in this room." });
+                }
+                const requesterId = await resolveAuthenticatedSocketUserId(socket);
+                if (!requesterId) {
+                    return respond({ ok: false, error: "Authentication required." });
+                }
+                const clean = sanitizeRoomEventInput(payload);
+                if (!clean) {
+                    return respond({ ok: false, error: "Please provide a valid title and date." });
+                }
+                const room = await Room.findOne({ roomCode: rawCode }).select("ownerId participants events").lean();
+                if (!room) {
+                    return respond({ ok: false, error: "Room not found." });
+                }
+                const isMember =
+                    room.ownerId === requesterId ||
+                    (Array.isArray(room.participants) && room.participants.some((p) => p?.userId === requesterId));
+                if (!isMember) {
+                    return respond({ ok: false, error: "Not authorized for this room." });
+                }
+                if (Array.isArray(room.events) && room.events.length >= MAX_ROOM_EVENTS) {
+                    return respond({ ok: false, error: "Event limit reached for this room." });
+                }
+                const rawId = typeof payload?.id === "string" ? payload.id.trim().replace(/[^a-zA-Z0-9_-]/g, "").slice(0, 40) : "";
+                const eventObj = {
+                    id: rawId || `evt_${crypto.randomUUID().slice(0, 12)}`,
+                    title: clean.title,
+                    date: clean.date,
+                    time: clean.time,
+                    createdBy: requesterId,
+                    createdByName: String(socket.data?.user?.fullName || "Jammer").slice(0, 48),
+                    createdAt: Date.now(),
+                };
+                const updated = await Room.findOneAndUpdate(
+                    { roomCode: rawCode, "events.id": { $ne: eventObj.id } },
+                    { $push: { events: eventObj } },
+                    { returnDocument: "after", projection: { events: 1 } }
+                ).lean();
+                if (!updated) {
+                    const current = await Room.findOne({ roomCode: rawCode }).select("events").lean();
+                    return respond({ ok: true, events: formatRoomEvents(current?.events) });
+                }
+                const events = formatRoomEvents(updated.events);
+                io.to(rawCode).emit("room-events-updated", { roomCode: rawCode, events });
+                return respond({ ok: true, event: eventObj, events });
+            } catch (err) {
+                console.error("room-event-add error:", err.message);
+                return respond({ ok: false, error: "Could not save event." });
+            }
+        });
+
+        socket.on("room-event-delete", async (payload = {}, ack) => {
+            const respond = typeof ack === "function" ? ack : () => {};
+            try {
+                const rawCode = typeof payload?.roomCode === "string" ? payload.roomCode.trim() : "";
+                const eventId = typeof payload?.eventId === "string" ? payload.eventId.trim() : "";
+                if (!rawCode || !eventId || !socket.rooms.has(rawCode)) {
+                    return respond({ ok: false, error: "Not in this room." });
+                }
+                const requesterId = await resolveAuthenticatedSocketUserId(socket);
+                if (!requesterId) {
+                    return respond({ ok: false, error: "Authentication required." });
+                }
+                const room = await Room.findOne({ roomCode: rawCode }).select("ownerId participants").lean();
+                if (!room) {
+                    return respond({ ok: false, error: "Room not found." });
+                }
+                const isMember =
+                    room.ownerId === requesterId ||
+                    (Array.isArray(room.participants) && room.participants.some((p) => p?.userId === requesterId));
+                if (!isMember) {
+                    return respond({ ok: false, error: "Not authorized for this room." });
+                }
+                const updated = await Room.findOneAndUpdate(
+                    { roomCode: rawCode },
+                    { $pull: { events: { id: eventId } } },
+                    { returnDocument: "after", projection: { events: 1 } }
+                ).lean();
+                const events = formatRoomEvents(updated?.events);
+                io.to(rawCode).emit("room-events-updated", { roomCode: rawCode, events });
+                return respond({ ok: true, events });
+            } catch (err) {
+                console.error("room-event-delete error:", err.message);
+                return respond({ ok: false, error: "Could not delete event." });
             }
         });
 
@@ -8154,15 +8345,83 @@
             return cleanCode;
         };
 
+        const emitRoomCallRingIfIdle = async (cleanCode, fromUserId, callType = "voice") => {
+            try {
+                const roomSockets = await io.in(cleanCode).fetchSockets();
+                const otherCallers = roomSockets.some(
+                    (s) => s.id !== socket.id && s.data?.inCall === true
+                );
+                if (!otherCallers) {
+                    const callerName = String(socket.data?.user?.fullName || "Someone").trim() || "Someone";
+                    const callerAvatar = String(socket.data?.user?.profilePic || "img/dev.jpg");
+                    socket.to(cleanCode).emit("room-call-ring", {
+                        roomId: cleanCode,
+                        callerId: fromUserId,
+                        callerName,
+                        callerAvatar,
+                        callType: callType === "video" ? "video" : "voice",
+                    });
+                }
+            } catch (_) {}
+        };
+
+        const emitRoomCallEndIfEmpty = async (cleanCode, fromUserId) => {
+            try {
+                const roomSockets = await io.in(cleanCode).fetchSockets();
+                const anyCallerLeft = roomSockets.some((s) => s.data?.inCall === true);
+                if (!anyCallerLeft) {
+                    io.to(cleanCode).emit("room-call-ring-cancel", {
+                        roomId: cleanCode,
+                        callerId: fromUserId,
+                    });
+                    io.to(cleanCode).emit("room-call-ended", {
+                        roomId: cleanCode,
+                    });
+                }
+            } catch (_) {}
+        };
+
         socket.on("webrtc-call-start", (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode) return;
             const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            const callType = payload?.callType === "video" ? "video" : "voice";
+            const wasInCall = socket.data.inCall === true;
             socket.data.inCall = true;
             socket.to(cleanCode).emit("webrtc-call-start", {
-            from: fromUserId,
-            fromSocketId: socket.id,
-            user: socket.data?.user || null,
+                from: fromUserId,
+                fromSocketId: socket.id,
+                user: socket.data?.user || null,
+            });
+            if (!wasInCall) {
+                emitRoomCallRingIfIdle(cleanCode, fromUserId, callType);
+            }
+        });
+
+        socket.on("room-call-ring", (payload = {}) => {
+            const cleanCode = getAuthorizedRoomCode(payload);
+            if (!cleanCode) return;
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            const callType = payload?.callType === "video" ? "video" : "voice";
+            const callerName = String(socket.data?.user?.fullName || "Someone").trim() || "Someone";
+            const callerAvatar = String(socket.data?.user?.profilePic || "img/dev.jpg");
+            socket.data.inCall = true;
+            socket.to(cleanCode).emit("room-call-ring", {
+                roomId: cleanCode,
+                callerId: fromUserId,
+                callerName,
+                callerAvatar,
+                callType,
+            });
+        });
+
+        socket.on("room-call-ring-cancel", (payload = {}) => {
+            const cleanCode = getAuthorizedRoomCode(payload);
+            if (!cleanCode) return;
+            const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            socket.to(cleanCode).emit("room-call-ring-cancel", {
+                roomId: cleanCode,
+                callerId: fromUserId,
             });
         });
 
@@ -8276,6 +8535,7 @@
             );
             if (!isTargeted) {
                 socket.data.inCall = false;
+                emitRoomCallEndIfEmpty(cleanCode, fromUserId);
             }
             emitWebRtcSignal(cleanCode, "webrtc-call-end", payload, {
             from: fromUserId,
@@ -8297,6 +8557,7 @@
         });
 
         socket.on("spotify-now-playing", async (payload = {}) => {
+            try {
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode) return;
             const senderId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
@@ -8321,6 +8582,9 @@
             userId: senderId,
             track,
             });
+            } catch (err) {
+            console.error("spotify-now-playing error:", err.message);
+            }
         });
 
         socket.on("leave-room", async (payload = {}) => {
@@ -8343,6 +8607,7 @@
                 fromSocketId: socket.id,
                 reason: "left",
             });
+            await emitRoomCallEndIfEmpty(cleanCode, authUser.userId);
             await socket.leave(cleanCode);
             socket.data.roomCode = null;
             await removeParticipantIfLastSocket(cleanCode, authUser);
@@ -8378,6 +8643,7 @@
                     fromSocketId: socket.id,
                     reason: "left",
                     });
+                    await emitRoomCallEndIfEmpty(roomCode, user.userId);
                     await removeParticipantIfLastSocket(roomCode, user);
                     const remainingUserSockets = await io.in(`user:${user.userId}`).fetchSockets();
                     if (remainingUserSockets.length > 0) {
@@ -8386,7 +8652,7 @@
                 } catch (err) {
                     console.error("delayed disconnect cleanup error:", err.message);
                 }
-                }, 5000);
+                }, 12000);
                 pendingDisconnectTimers.set(key, timer);
             }
             } catch (err) {
@@ -9613,7 +9879,12 @@
         if ((ext && ext !== ".html") || hasDotSegment) {
             return res.status(404).send("File not found.");
         }
+        res.setHeader("Cache-Control", "no-cache");
         res.sendFile(spaEntryPath);
+        });
+
+        process.on("unhandledRejection", (reason) => {
+            console.error("Unhandled promise rejection:", reason instanceof Error ? reason.message : reason);
         });
 
         connectDB()

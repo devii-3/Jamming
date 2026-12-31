@@ -7,6 +7,7 @@ const {
   shell,
   webFrameMain,
 } = require("electron");
+const { spawn } = require("child_process");
 const crypto = require("crypto");
 const fs = require("fs");
 const path = require("path");
@@ -75,6 +76,18 @@ let loadRetryCount = 0;
 let loadRetryTimer = null;
 let showFallbackTimer = null;
 let cacheClearInFlight = false;
+let mediaWatcherProc = null;
+let mediaWatcherStdoutBuffer = "";
+let mediaWatcherReady = false;
+let mediaWatcherRestartTimer = null;
+let mediaWatcherRestartCount = 0;
+let isQuitting = false;
+let lastNowPlayingPayload = null;
+let nowPlayingPushTimer = null;
+
+const MAX_MEDIA_WATCHER_RESTARTS = 5;
+const MEDIA_WATCHER_RESTART_DELAY_MS = 2000;
+const DID_FINISH_NOW_PLAYING_DELAY_MS = 400;
 
 const configuredSessions = new WeakSet();
 const childWindows = new Set();
@@ -98,6 +111,217 @@ function getVideoHookPath() {
     return path.join(process.resourcesPath, "Extension", "video-hook.js");
   }
   return path.join(__dirname, "..", "Extension", "video-hook.js");
+}
+
+function resolvePowerShellExecutable() {
+  const fullPath = path.join(
+    process.env.SystemRoot || "C:\\Windows",
+    "System32",
+    "WindowsPowerShell",
+    "v1.0",
+    "powershell.exe"
+  );
+  return fs.existsSync(fullPath) ? fullPath : "powershell.exe";
+}
+
+function getMediaWatcherScriptPath() {
+  if (app.isPackaged) {
+    return path.join(process.resourcesPath, "media-watcher.ps1");
+  }
+  return path.join(__dirname, "media-watcher.ps1");
+}
+
+function pushNowPlayingToWindow(payload) {
+  if (!mainWindow || mainWindow.isDestroyed()) return;
+  try {
+    mainWindow.webContents.send("jamming:now-playing", payload === undefined ? null : payload);
+  } catch (err) {
+    console.warn("[Jamming Desktop] Failed to send now-playing payload:", err.message);
+  }
+}
+
+function scheduleInitialNowPlayingPush() {
+  if (nowPlayingPushTimer) {
+    clearTimeout(nowPlayingPushTimer);
+    nowPlayingPushTimer = null;
+  }
+  nowPlayingPushTimer = setTimeout(() => {
+    nowPlayingPushTimer = null;
+    pushNowPlayingToWindow(lastNowPlayingPayload);
+  }, DID_FINISH_NOW_PLAYING_DELAY_MS);
+}
+
+function formatMediaControlCommand(rawCmd) {
+  if (!rawCmd || typeof rawCmd !== "object") return null;
+  const action = typeof rawCmd.action === "string" ? rawCmd.action.trim().toLowerCase() : "";
+  if (action === "toggle" || action === "playpause" || action === "play-pause") return "toggle";
+  if (action === "play") return "play";
+  if (action === "pause") return "pause";
+  if (action === "next" || action === "skip-next") return "next";
+  if (action === "prev" || action === "previous" || action === "skip-prev") return "prev";
+  if (action === "seek") {
+    const sec = Number(rawCmd.value);
+    if (!Number.isFinite(sec) || sec < 0) return null;
+    return `seek:${sec}`;
+  }
+  return null;
+}
+
+function sendMediaControlToWatcher(rawCmd) {
+  const command = formatMediaControlCommand(rawCmd);
+  if (!command) return;
+  if (!mediaWatcherProc || !mediaWatcherProc.stdin || mediaWatcherProc.stdin.destroyed) {
+    console.warn("[Jamming Desktop] Media watcher not running; dropped command:", command);
+    return;
+  }
+  try {
+    mediaWatcherProc.stdin.write(`${command}\n`, "utf8");
+  } catch (err) {
+    console.warn("[Jamming Desktop] Failed to write media control command:", err.message);
+  }
+}
+
+function handleMediaWatcherLine(rawLine) {
+  const line = String(rawLine || "").replace(/\r$/g, "").trim();
+  if (!line) return;
+
+  let parsed;
+  try {
+    parsed = JSON.parse(line);
+  } catch (err) {
+    console.warn("[Jamming Desktop] Invalid JSON from media-watcher:", line.slice(0, 160));
+    return;
+  }
+
+  if (parsed && typeof parsed === "object" && parsed.__ready === true) {
+    mediaWatcherReady = true;
+    mediaWatcherRestartCount = 0;
+    console.log("[Jamming Desktop] Media watcher ready.");
+    return;
+  }
+
+  if (parsed === null) {
+    lastNowPlayingPayload = null;
+  } else if (typeof parsed === "object") {
+    lastNowPlayingPayload = {
+      title: typeof parsed.title === "string" ? parsed.title : "",
+      artist: typeof parsed.artist === "string" ? parsed.artist : "",
+      album: typeof parsed.album === "string" ? parsed.album : "",
+      app: typeof parsed.app === "string" ? parsed.app : "System Media",
+      isPlaying: Boolean(parsed.isPlaying),
+      position: typeof parsed.position === "number" && Number.isFinite(parsed.position) ? Math.max(0, parsed.position) : 0,
+      duration: typeof parsed.duration === "number" && Number.isFinite(parsed.duration) ? Math.max(0, parsed.duration) : 0,
+      cover: typeof parsed.cover === "string" ? parsed.cover : "",
+      source: "desktop-gsmtc",
+      sentAt: Date.now(),
+    };
+  } else {
+    return;
+  }
+
+  pushNowPlayingToWindow(lastNowPlayingPayload);
+}
+
+function stopMediaWatcher() {
+  if (mediaWatcherRestartTimer) {
+    clearTimeout(mediaWatcherRestartTimer);
+    mediaWatcherRestartTimer = null;
+  }
+  if (nowPlayingPushTimer) {
+    clearTimeout(nowPlayingPushTimer);
+    nowPlayingPushTimer = null;
+  }
+  mediaWatcherReady = false;
+  mediaWatcherStdoutBuffer = "";
+  const proc = mediaWatcherProc;
+  mediaWatcherProc = null;
+  if (!proc) return;
+  try {
+    if (proc.stdin && !proc.stdin.destroyed) {
+      proc.stdin.end();
+    }
+  } catch (_) {}
+  try {
+    proc.kill();
+  } catch (_) {}
+}
+
+function startMediaWatcher() {
+  if (process.platform !== "win32" || isQuitting || mediaWatcherProc) return;
+
+  const scriptPath = getMediaWatcherScriptPath();
+  if (!fs.existsSync(scriptPath)) {
+    console.error("[Jamming Desktop] media-watcher.ps1 is missing on disk at:", scriptPath);
+    return;
+  }
+
+  const psExe = resolvePowerShellExecutable();
+  console.log(`[Jamming Desktop] Spawning media watcher: ${psExe} -File ${scriptPath}`);
+  mediaWatcherStdoutBuffer = "";
+  mediaWatcherReady = false;
+
+  let proc;
+  try {
+    proc = spawn(
+      psExe,
+      ["-NoLogo", "-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File", scriptPath],
+      {
+        stdio: ["pipe", "pipe", "pipe"],
+        windowsHide: true,
+      }
+    );
+  } catch (err) {
+    console.error("[Jamming Desktop] Failed to spawn media watcher:", err.message);
+    return;
+  }
+
+  mediaWatcherProc = proc;
+
+  proc.stdout.setEncoding("utf8");
+  proc.stdout.on("data", (chunk) => {
+    mediaWatcherStdoutBuffer += chunk;
+    let newlineIdx = mediaWatcherStdoutBuffer.indexOf("\n");
+    while (newlineIdx !== -1) {
+      const line = mediaWatcherStdoutBuffer.slice(0, newlineIdx);
+      mediaWatcherStdoutBuffer = mediaWatcherStdoutBuffer.slice(newlineIdx + 1);
+      handleMediaWatcherLine(line);
+      newlineIdx = mediaWatcherStdoutBuffer.indexOf("\n");
+    }
+  });
+
+  proc.stderr.setEncoding("utf8");
+  proc.stderr.on("data", (chunk) => {
+    const text = String(chunk || "").trim();
+    if (text) {
+      console.warn("[Jamming Desktop Media] stderr:", text);
+    }
+  });
+
+  proc.on("error", (err) => {
+    console.error("[Jamming Desktop Media] process error:", err.message);
+  });
+
+  proc.on("exit", (code, signal) => {
+    if (mediaWatcherProc === proc) {
+      mediaWatcherProc = null;
+    }
+    mediaWatcherReady = false;
+    mediaWatcherStdoutBuffer = "";
+    console.log(`[Jamming Desktop] media-watcher exited (code=${code}, signal=${signal}).`);
+
+    if (
+      !isQuitting &&
+      mainWindow &&
+      !mainWindow.isDestroyed() &&
+      mediaWatcherRestartCount < MAX_MEDIA_WATCHER_RESTARTS
+    ) {
+      mediaWatcherRestartCount += 1;
+      mediaWatcherRestartTimer = setTimeout(() => {
+        mediaWatcherRestartTimer = null;
+        startMediaWatcher();
+      }, MEDIA_WATCHER_RESTART_DELAY_MS);
+    }
+  });
 }
 
 function loadVideoHookCode() {
@@ -638,6 +862,16 @@ function registerIpcHandlers() {
     event.returnValue = isMainFrameOriginAllowed(event);
   });
 
+  ipcMain.on("jamming:request-now-playing", (event) => {
+    if (!isMainFrameOriginAllowed(event)) return;
+    pushNowPlayingToWindow(lastNowPlayingPayload);
+  });
+
+  ipcMain.on("jamming:media-control", (event, rawCmd) => {
+    if (!isMainFrameOriginAllowed(event)) return;
+    sendMediaControlToWatcher(rawCmd);
+  });
+
   ipcMain.on("jamming:open-external", (event, rawUrl) => {
     if (!isMainFrameOriginAllowed(event)) return;
     openExternalSafely(rawUrl);
@@ -944,6 +1178,7 @@ function createMainWindow() {
       clearTimeout(loadRetryTimer);
       loadRetryTimer = null;
     }
+    scheduleInitialNowPlayingPush();
   });
 
   mainWindow.webContents.on("did-fail-load", (_event, errorCode, errorDescription, validatedUrl, isMainFrame) => {
@@ -999,6 +1234,7 @@ function createMainWindow() {
     loadRetryCount = 0;
     closeChildWindows();
     resetFrameState();
+    stopMediaWatcher();
     mainWindow = null;
   });
 
@@ -1014,6 +1250,11 @@ if (!hasSingleInstanceLock) {
       if (mainWindow.isMinimized()) mainWindow.restore();
       mainWindow.focus();
     }
+  });
+
+  app.on("before-quit", () => {
+    isQuitting = true;
+    stopMediaWatcher();
   });
 
   app.on("window-all-closed", () => {
@@ -1044,10 +1285,12 @@ if (!hasSingleInstanceLock) {
     configureSession(ses);
     registerIpcHandlers();
     createMainWindow();
+    startMediaWatcher();
 
     app.on("activate", () => {
       if (BrowserWindow.getAllWindows().length === 0) {
         createMainWindow();
+        startMediaWatcher();
       }
     });
   });

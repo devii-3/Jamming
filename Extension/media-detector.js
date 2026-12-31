@@ -54,10 +54,6 @@
     return { app: browserLabel, key: browserLabel.toLowerCase().replace(/[^a-z0-9]+/g, "-") || "other" };
   }
 
-  function detectAppName() {
-    return detectAppInfo().app;
-  }
-
   function isKnownMusicSite() {
     const host = (window.location.hostname || "").toLowerCase();
     return HOST_APP_MAP.some((entry) => entry.test.test(host));
@@ -406,13 +402,19 @@
     lastSentAt = sentAt;
 
     try {
-      chrome.runtime.sendMessage({ type: "EXT_MEDIA_UPDATE", payload }).catch(() => {});
+      if (!chrome?.runtime?.id) return;
+      Promise.resolve(chrome.runtime.sendMessage({ type: "EXT_MEDIA_UPDATE", payload })).catch(() => {});
     } catch (_) {}
   }
 
   function ensureSyncLoop() {
     if (syncInterval) return;
     syncInterval = setInterval(() => {
+      if (!chrome?.runtime?.id) {
+        clearInterval(syncInterval);
+        syncInterval = null;
+        return;
+      }
       if (document.hidden && !lastIsPlaying && !hasEverPlayedHere) return;
       scanMediaElements(document);
       const mediaEl = pickBestMediaElement();
@@ -614,14 +616,16 @@
     }
   }
 
-  chrome.runtime.onMessage.addListener((msg) => {
-    if (!msg || typeof msg !== "object") return;
-    if (msg.type === "EXT_MEDIA_CONTROL") {
-      handleRemoteControl(msg.action, msg.value);
-    } else if (msg.type === "EXT_MEDIA_PING") {
-      emitUpdate(true);
-    }
-  });
+  if (chrome?.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((msg) => {
+      if (!msg || typeof msg !== "object") return;
+      if (msg.type === "EXT_MEDIA_CONTROL") {
+        handleRemoteControl(msg.action, msg.value);
+      } else if (msg.type === "EXT_MEDIA_PING") {
+        emitUpdate(true);
+      }
+    });
+  }
 
   if (document.documentElement) observeShadowRoot(document.documentElement);
   const titleEl = document.querySelector("title");
@@ -640,7 +644,8 @@
   window.addEventListener("pagehide", () => {
     if (hasEverPlayedHere) {
       try {
-        chrome.runtime.sendMessage({ type: "EXT_MEDIA_CLEARED" }).catch(() => {});
+        if (!chrome?.runtime?.id) return;
+        Promise.resolve(chrome.runtime.sendMessage({ type: "EXT_MEDIA_CLEARED" })).catch(() => {});
       } catch (_) {}
     }
   });

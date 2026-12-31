@@ -115,17 +115,20 @@
       (action === "play" || action === "pause" || action === "seek") &&
       now - lastUserGestureAt <= 2500;
 
-    chrome.runtime
-      .sendMessage({
-        type: "EXT_VIDEO_EVENT",
-        action,
-        currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
-        duration: Number.isFinite(video.duration) ? video.duration : 0,
-        paused: Boolean(video.paused),
-        pageUrl: window.location.href,
-        ...(userInitiated ? { userInitiated: true } : {}),
-      })
-      .catch(() => {});
+    try {
+      if (!chrome?.runtime?.id) return;
+      Promise.resolve(
+        chrome.runtime.sendMessage({
+          type: "EXT_VIDEO_EVENT",
+          action,
+          currentTime: Number.isFinite(video.currentTime) ? video.currentTime : 0,
+          duration: Number.isFinite(video.duration) ? video.duration : 0,
+          paused: Boolean(video.paused),
+          pageUrl: window.location.href,
+          ...(userInitiated ? { userInitiated: true } : {}),
+        })
+      ).catch(() => {});
+    } catch (_) {}
   }
 
   function emitReadyOnce(video) {
@@ -476,7 +479,8 @@ video[${ISOLATED_ATTR}="true"] {
     setTimeout(() => scheduleIsolationUpdate(0), 1800);
   }
 
-  chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
+  if (chrome?.runtime?.onMessage) {
+    chrome.runtime.onMessage.addListener((msg, _sender, sendResponse) => {
     if (msg?.type === "JAMMING_SET_ISOLATION") {
       isolationEnabled = msg.isolated !== false;
       if (!shouldRunIsolationHere) {
@@ -526,6 +530,7 @@ video[${ISOLATED_ATTR}="true"] {
       video.pause();
     }
     sendResponse?.({ handled: true });
-  });
+    });
+  }
 })();
 

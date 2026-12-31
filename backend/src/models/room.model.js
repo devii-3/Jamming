@@ -107,6 +107,20 @@ const roomSchema = new mongoose.Schema(
       ],
       default: [],
     },
+    events: {
+      type: [
+        {
+          id: { type: String, required: true },
+          title: { type: String, required: true, trim: true, maxlength: 100 },
+          date: { type: String, required: true, match: /^\d{4}-\d{2}-\d{2}$/ },
+          time: { type: String, default: "", maxlength: 8 },
+          createdBy: { type: String, default: "" },
+          createdByName: { type: String, default: "Jammer" },
+          createdAt: { type: Number, default: Date.now },
+        },
+      ],
+      default: [],
+    },
   },
   { timestamps: true }
 );

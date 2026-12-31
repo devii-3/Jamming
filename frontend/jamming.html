@@ -10,30 +10,109 @@
   <meta name="theme-color" content="#10162f" />
   <link rel="manifest" href="/manifest.webmanifest" />
   <link rel="icon" type="image/png" href="/img/logo.png" />
+  <link rel="preload" as="image" href="/img/image_0aee1e.jpg" />
+  <style>
+    html,
+    body {
+      margin: 0;
+      padding: 0;
+      background-color: #10162f;
+      background-image:
+        linear-gradient(rgba(6, 6, 14, 0.32), rgba(6, 6, 14, 0.42)),
+        url("/img/image_0aee1e.jpg");
+      background-size: cover;
+      background-position: center;
+      background-repeat: no-repeat;
+      background-attachment: fixed;
+    }
+    html.theme-retro,
+    html.theme-retro body,
+    body.theme-retro {
+      background-color: #008081 !important;
+      background-image: none !important;
+      background-attachment: scroll;
+    }
+  </style>
+  <script>
+    (function () {
+      try {
+        var root = document.documentElement;
+        var isRetro = false;
+        try {
+          var rawSettings = localStorage.getItem("jamming_settings");
+          if (rawSettings && JSON.parse(rawSettings).theme === "retro") {
+            isRetro = true;
+            root.classList.add("theme-retro");
+            var meta = document.querySelector('meta[name="theme-color"]');
+            if (meta) meta.setAttribute("content", "#008081");
+          }
+        } catch (_) {}
+        if (!isRetro) {
+          var customBg = "";
+          try {
+            customBg = (localStorage.getItem("jamming_custom_bg_data_url") || "").trim();
+          } catch (_) {}
+          if (customBg && /^data:image\/[a-z0-9.+-]+;base64,/i.test(customBg)) {
+            root.style.setProperty("--app-bg-image", 'url("' + customBg + '")');
+            root.classList.add("has-custom-wallpaper");
+          } else {
+            root.style.setProperty("--app-bg-image", 'url("/img/image_0aee1e.jpg")');
+          }
+        }
+      } catch (_) {}
+    })();
+  </script>
   <link rel="stylesheet" href="/css/style.css" />
-  <title>Jamming</title>
+  <title>Cliko</title>
 </head>
 
 <body class="darkmode auth-pending" data-auth-checking="true">
   <script>
     (function () {
       try {
+        var root = document.documentElement;
+        var b = document.body;
+        b.classList.remove("is-light-default-bg");
+        if (root.classList.contains("theme-retro")) {
+          b.classList.add("theme-retro");
+          b.classList.remove("has-custom-room-theme");
+        } else if (root.classList.contains("has-custom-wallpaper")) {
+          var wp = root.style.getPropertyValue("--app-bg-image");
+          if (wp) b.style.setProperty("--app-bg-image", wp);
+          b.classList.add("has-custom-wallpaper");
+        }
         var p = (window.location.pathname || "/").replace(/\/+$/, "").toLowerCase() || "/";
         if (p === "/social" || p.indexOf("/social/") === 0) {
-          document.body.setAttribute("data-pending-route", "social");
-          document.body.classList.add("auth-protected-route");
+          b.setAttribute("data-pending-route", "social");
+          b.classList.add("auth-protected-route");
         } else if (p === "/account" || p === "/settings" || p.indexOf("/room/") === 0) {
-          document.body.classList.add("auth-protected-route");
+          b.classList.add("auth-protected-route");
         }
       } catch (_) {}
     })();
   </script>
 
+  <!-- ROOM-WIDE INCOMING CALL RING NOTIFICATION BANNER (Visible in Hub, Study & Watch Together) -->
+  <div id="room-call-ring-banner" class="room-call-ring-banner" role="alertdialog" aria-live="assertive" aria-label="Incoming room call" hidden>
+    <div class="room-call-ring-avatar-wrap">
+      <img id="room-call-ring-avatar" class="room-call-ring-avatar" src="/img/dev.jpg" alt="" />
+      <span class="room-call-ring-pulse" aria-hidden="true"></span>
+    </div>
+    <div class="room-call-ring-body">
+      <span id="room-call-ring-title" class="room-call-ring-title">Incoming call</span>
+      <span id="room-call-ring-text" class="room-call-ring-text">Someone is ringing a voice call in the room</span>
+    </div>
+    <div class="room-call-ring-actions">
+      <button type="button" id="room-call-ring-join-btn" class="room-call-ring-btn is-join">Join Call</button>
+      <button type="button" id="room-call-ring-dismiss-btn" class="room-call-ring-btn is-dismiss">Dismiss</button>
+    </div>
+  </div>
+
   <!-- AUTH OVERLAY -->
   <div id="login-section">
     <div class="login-card custom-auth-card">
       <div class="auth-badge">VIP JAM PASS</div>
-      <h2>Welcome to Jamming</h2>
+      <h2>Welcome to Cliko</h2>
       <p class="auth-subtitle">Bring people together</p>
 
       <div class="auth-tabs two-tabs">
@@ -100,7 +179,7 @@
   <div id="section-1">
     <nav class="main-navbar">
       <div class="navbar">
-        <div class="jamming" id="home-logo-btn" title="Home" tabindex="0" role="button" aria-label="Go to Home">
+        <div class="cliko" id="home-logo-btn" title="Home" tabindex="0" role="button" aria-label="Go to Home">
           <h4>
             <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
               <path d="M3 12C3 10.067 4.567 8.5 6.5 8.5C7.7035 8.5 8.51959 8.9338 9.19914 9.61336C9.9255 10.3397 10.4851 11.3322 11.1258 12.4856L11.1595 12.5462C11.7605 13.6283 12.4431 14.8573 13.3866 15.8009C14.3946 16.8088 15.7035 17.5 17.5 17.5C20.5376 17.5 23 15.0376 23 12C23 8.96243 20.5376 6.5 17.5 6.5C15.8394 6.5 14.3508 7.2359 13.3423 8.39937C13.7887 9.05406 14.1574 9.70577 14.464 10.2574C15.0681 9.20718 16.2014 8.5 17.5 8.5C19.433 8.5 21 10.067 21 12C21 13.933 19.433 15.5 17.5 15.5C16.2965 15.5 15.4804 15.0662 14.8009 14.3866C14.0745 13.6603 13.5149 12.6678 12.8742 11.5144L12.8405 11.4538C12.2395 10.3717 11.5569 9.14265 10.6134 8.19914C9.60541 7.1912 8.2965 6.5 6.5 6.5C3.46243 6.5 1 8.96243 1 12C1 15.0376 3.46243 17.5 6.5 17.5C8.16056 17.5 9.64923 16.7641 10.6577 15.6006C10.2113 14.9459 9.84262 14.2942 9.53605 13.7426C8.93194 14.7928 7.79856 15.5 6.5 15.5C4.567 15.5 3 13.933 3 12Z"></path>
@@ -110,7 +189,7 @@
 
         <div class="top">
           <div class="notification notif-btn" tabindex="0" role="button" aria-label="Notifications">
-            <svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="0 0 640 640"><!--!Font Awesome Free v7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2026 Fonticons, Inc.--><path fill="rgb(255, 255, 255)" d="M112 128C85.5 128 64 149.5 64 176C64 191.1 71.1 205.3 83.2 214.4L291.2 370.4C308.3 383.2 331.7 383.2 348.8 370.4L556.8 214.4C568.9 205.3 576 191.1 576 176C576 149.5 554.5 128 528 128L112 128zM64 260L64 448C64 483.3 92.7 512 128 512L512 512C547.3 512 576 483.3 576 448L576 260L377.6 408.8C343.5 434.4 296.5 434.4 262.4 408.8L64 260z"/></svg>
+            <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="64 128 512 384"><!--!Font Awesome Free v7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2026 Fonticons, Inc.--><path fill="rgb(255, 255, 255)" d="M112 128C85.5 128 64 149.5 64 176C64 191.1 71.1 205.3 83.2 214.4L291.2 370.4C308.3 383.2 331.7 383.2 348.8 370.4L556.8 214.4C568.9 205.3 576 191.1 576 176C576 149.5 554.5 128 528 128L112 128zM64 260L64 448C64 483.3 92.7 512 128 512L512 512C547.3 512 576 483.3 576 448L576 260L377.6 408.8C343.5 434.4 296.5 434.4 262.4 408.8L64 260z"/></svg>
             <span class="notif-unread-badge" hidden aria-hidden="true">0</span>
             <div class="notif-popup">
               <div class="notif-popup-list"></div>
@@ -312,14 +391,14 @@
     </div>
 
     <footer>
-      <div class="copyright">© Jamming. All rights reserved.</div>
+      <div class="copyright">© Cliko. All rights reserved.</div>
     </footer>
   </div>
 
   <!-- SECTION 2: ROOM & REAL-TIME CHAT -->
   <div id="section-2">
     <nav class="section-2-navbar">
-      <div class="jamming-logo" id="leave-room-btn" title="Leave Room" tabindex="0" role="button" aria-label="Leave Room">
+      <div class="cliko-logo" id="leave-room-btn" title="Leave Room" tabindex="0" role="button" aria-label="Leave Room">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" fill="currentColor">
           <path d="M3 12C3 10.067 4.567 8.5 6.5 8.5C7.7035 8.5 8.51959 8.9338 9.19914 9.61336C9.9255 10.3397 10.4851 11.3322 11.1258 12.4856L11.1595 12.5462C11.7605 13.6283 12.4431 14.8573 13.3866 15.8009C14.3946 16.8088 15.7035 17.5 17.5 17.5C20.5376 17.5 23 15.0376 23 12C23 8.96243 20.5376 6.5 17.5 6.5C15.8394 6.5 14.3508 7.2359 13.3423 8.39937C13.7887 9.05406 14.1574 9.70577 14.464 10.2574C15.0681 9.20718 16.2014 8.5 17.5 8.5C19.433 8.5 21 10.067 21 12C21 13.933 19.433 15.5 17.5 15.5C16.2965 15.5 15.4804 15.0662 14.8009 14.3866C14.0745 13.6603 13.5149 12.6678 12.8742 11.5144L12.8405 11.4538C12.2395 10.3717 11.5569 9.14265 10.6134 8.19914C9.60541 7.1912 8.2965 6.5 6.5 6.5C3.46243 6.5 1 8.96243 1 12C1 15.0376 3.46243 17.5 6.5 17.5C8.16056 17.5 9.64923 16.7641 10.6577 15.6006C10.2113 14.9459 9.84262 14.2942 9.53605 13.7426C8.93194 14.7928 7.79856 15.5 6.5 15.5C4.567 15.5 3 13.933 3 12Z"></path>
         </svg>
@@ -472,7 +551,7 @@
         </div>
 
         <div class="notification notif-btn" tabindex="0" role="button" aria-label="Notifications">
-          <svg xmlns="http://www.w3.org/2000/svg" width="25" height="25" viewBox="0 0 640 640"><!--!Font Awesome Free v7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2026 Fonticons, Inc.--><path fill="rgb(255, 255, 255)" d="M112 128C85.5 128 64 149.5 64 176C64 191.1 71.1 205.3 83.2 214.4L291.2 370.4C308.3 383.2 331.7 383.2 348.8 370.4L556.8 214.4C568.9 205.3 576 191.1 576 176C576 149.5 554.5 128 528 128L112 128zM64 260L64 448C64 483.3 92.7 512 128 512L512 512C547.3 512 576 483.3 576 448L576 260L377.6 408.8C343.5 434.4 296.5 434.4 262.4 408.8L64 260z"/></svg>
+          <svg xmlns="http://www.w3.org/2000/svg" width="22" height="22" viewBox="64 128 512 384"><!--!Font Awesome Free v7.3.1 by @fontawesome - https://fontawesome.com License - https://fontawesome.com/license/free Copyright 2026 Fonticons, Inc.--><path fill="rgb(255, 255, 255)" d="M112 128C85.5 128 64 149.5 64 176C64 191.1 71.1 205.3 83.2 214.4L291.2 370.4C308.3 383.2 331.7 383.2 348.8 370.4L556.8 214.4C568.9 205.3 576 191.1 576 176C576 149.5 554.5 128 528 128L112 128zM64 260L64 448C64 483.3 92.7 512 128 512L512 512C547.3 512 576 483.3 576 448L576 260L377.6 408.8C343.5 434.4 296.5 434.4 262.4 408.8L64 260z"/></svg>
           <span class="notif-unread-badge" hidden aria-hidden="true">0</span>
           <div class="notif-popup">
             <div class="notif-popup-list"></div>
@@ -633,7 +712,7 @@
           </div>
 
           <div class="mode-controls-group">
-            <span id="synced-tab-status-badge" class="synced-tab-status-badge" hidden aria-live="polite" title="External tab synced via Jamming Sync">
+            <span id="synced-tab-status-badge" class="synced-tab-status-badge" hidden aria-live="polite" title="External tab synced via Cliko Sync">
               <span class="synced-tab-dot" aria-hidden="true"></span>
               <span>Synced Tab</span>
             </span>
@@ -1020,6 +1099,7 @@
     <!-- ROOM HUB / LOUNGE OVERLAY (Default room entry view when #section-2 has .hub-mode) -->
     <div id="room-hub" class="room-hub" aria-label="Room Hub">
       <div id="room-hub-bg" class="room-hub-bg" aria-hidden="true"></div>
+      <div id="study-pdf-modal-backdrop" class="study-pdf-modal-backdrop" hidden></div>
 
       <!-- Center Canvas: Read-Only Today's Tasks + Reserved Study Focus Hook (Prompt 2) -->
       <div class="room-hub-center" id="room-hub-center">
@@ -1059,7 +1139,7 @@
                 <button type="button" class="study-tab-btn is-active" data-study-tab="timer" data-tab-index="0" role="tab" aria-selected="true" aria-controls="study-panel-timer">Timer</button>
                 <button type="button" class="study-tab-btn" data-study-tab="books" data-tab-index="1" role="tab" aria-selected="false" aria-controls="study-panel-books">Books</button>
                 <button type="button" class="study-tab-btn" data-study-tab="insights" data-tab-index="2" role="tab" aria-selected="false" aria-controls="study-panel-insights">Insights</button>
-                <button type="button" class="study-tab-btn" data-study-tab="planner" data-tab-index="3" role="tab" aria-selected="false" aria-controls="study-panel-planner">Planner</button>
+                <button type="button" class="study-tab-btn" data-study-tab="events" data-tab-index="3" role="tab" aria-selected="false" aria-controls="study-panel-events">Events</button>
               </div>
 
               <div class="study-panels-scroll">
@@ -1085,22 +1165,55 @@
                   </div>
                 </section>
 
-                <!-- TAB 2: BOOKS -->
+                <!-- TAB 2: PDF READER (Upload PDF Only) -->
                 <section class="study-tab-panel" id="study-panel-books" role="tabpanel" aria-label="Books" hidden>
-                  <form class="study-book-add-form" id="study-book-add-form" autocomplete="off">
-                    <input type="text" class="study-input study-book-title-input" id="study-book-title-input" maxlength="600" placeholder="Book title or paste link (PDF, Docs, URL)..." autocomplete="off" />
-                    <div class="study-book-form-row">
-                      <input type="number" class="study-input study-book-total-input" id="study-book-total-input" min="1" max="5000" placeholder="Total" aria-label="Total chapters, pages, or videos" />
-                      <select class="study-select study-book-unit-select" id="study-book-unit-select" aria-label="Progress unit">
-                        <option value="ch">Chapters</option>
-                        <option value="pg">Pages</option>
-                        <option value="vid">Videos</option>
-                      </select>
-                      <button type="submit" class="study-pill-btn is-accent study-book-add-btn">Add</button>
+                  <div class="study-pdf-dropzone" id="study-pdf-dropzone" role="button" tabindex="0" aria-label="Upload PDF file">
+                    <input type="file" id="study-pdf-file-input" accept="application/pdf,.pdf" multiple hidden />
+                    <span class="study-pdf-drop-icon" aria-hidden="true">
+                      <svg viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round">
+                        <path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path>
+                        <polyline points="14 2 14 8 20 8"></polyline>
+                        <path d="M12 18v-6"></path>
+                        <path d="m9.5 14.5 2.5-2.5 2.5 2.5"></path>
+                      </svg>
+                    </span>
+                    <div class="study-pdf-drop-copy">
+                      <span class="study-pdf-drop-title">Upload PDF</span>
+                      <span class="study-pdf-drop-sub">Drop a .pdf here or choose from your device</span>
                     </div>
-                  </form>
-                  <ul class="study-books-list" id="study-books-list" role="list"></ul>
-                  <p class="study-empty-text" id="study-books-empty">Add a book, PDF, Docs link, or video course to track your progress.</p>
+                    <button type="button" class="study-pill-btn is-accent study-pdf-upload-btn" id="study-pdf-upload-btn">Upload PDF</button>
+                  </div>
+                  <p class="study-pdf-feedback" id="study-pdf-feedback" role="status" aria-live="polite" hidden></p>
+
+                  <ul class="study-pdf-list" id="study-pdf-list" role="list" hidden></ul>
+
+                  <div class="study-pdf-viewer-shell" id="study-pdf-viewer-shell" hidden>
+                    <div class="study-pdf-toolbar">
+                      <span class="study-pdf-active-name" id="study-pdf-active-name" title="">document.pdf</span>
+                      <div class="study-pdf-controls">
+                        <button type="button" class="study-mini-btn" id="study-pdf-prev-page" title="Previous page" aria-label="Previous page">&#8249;</button>
+                        <input type="number" class="study-pdf-page-input" id="study-pdf-page-input" min="1" value="1" aria-label="Page number" />
+                        <button type="button" class="study-mini-btn" id="study-pdf-next-page" title="Next page" aria-label="Next page">&#8250;</button>
+                        <span class="study-pdf-ctrl-sep" aria-hidden="true"></span>
+                        <button type="button" class="study-mini-btn" id="study-pdf-zoom-out" title="Zoom out" aria-label="Zoom out">&minus;</button>
+                        <span class="study-pdf-zoom-label" id="study-pdf-zoom-label">100%</span>
+                        <button type="button" class="study-mini-btn" id="study-pdf-zoom-in" title="Zoom in" aria-label="Zoom in">+</button>
+                        <button type="button" class="study-mini-btn" id="study-pdf-expand-btn" title="Expand PDF reader" aria-label="Expand PDF reader">Expand</button>
+                      </div>
+                    </div>
+                    <div class="study-pdf-stage" id="study-pdf-stage">
+                      <iframe id="study-pdf-iframe" class="study-pdf-frame" type="application/pdf" title="PDF Reader"></iframe>
+                      <embed id="study-pdf-embed" class="study-pdf-frame" type="application/pdf" hidden />
+                      <div class="study-pdf-canvas-wrap" id="study-pdf-canvas-wrap" hidden>
+                        <canvas id="study-pdf-canvas" class="study-pdf-canvas"></canvas>
+                      </div>
+                      <div class="study-pdf-fallback" id="study-pdf-fallback" hidden>
+                        <p>Inline PDF preview isn't available in this browser view.</p>
+                        <a id="study-pdf-open-tab-link" class="study-pill-btn is-accent" target="_blank" rel="noopener noreferrer">Open PDF</a>
+                      </div>
+                    </div>
+                  </div>
+                  <p class="study-empty-text" id="study-pdf-empty">PDF files open privately on your device — no broken links or CORS errors.</p>
                 </section>
 
                 <!-- TAB 3: INSIGHTS -->
@@ -1118,20 +1231,67 @@
                   <div class="study-breakdown-list" id="study-breakdown-list"></div>
                 </section>
 
-                <!-- TAB 4: PLANNER -->
-                <section class="study-tab-panel" id="study-panel-planner" role="tabpanel" aria-label="Planner" hidden>
-                  <form class="study-planner-add-form" id="study-planner-add-form" autocomplete="off">
-                    <div class="study-form-row">
-                      <input type="time" class="study-input study-time-input" id="study-planner-time-input" value="09:00" aria-label="Start time" />
-                      <input type="text" class="study-input" id="study-planner-title-input" maxlength="80" placeholder="Planned study block..." autocomplete="off" />
+                <!-- TAB 4: EVENTS (Interactive Calendar + Holidays + Room Events) -->
+                <section class="study-tab-panel" id="study-panel-events" role="tabpanel" aria-label="Events" hidden>
+                  <!-- Interactive Monthly Calendar -->
+                  <div class="study-events-cal-card" id="study-events-cal-card">
+                    <div class="study-events-cal-head">
+                      <button type="button" class="study-events-cal-nav" id="study-events-prev-month" aria-label="Previous month">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
+                      </button>
+                      <span class="study-events-cal-label" id="study-events-cal-label">December 2026</span>
+                      <button type="button" class="study-events-cal-nav" id="study-events-next-month" aria-label="Next month">
+                        <svg viewBox="0 0 24 24" width="14" height="14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"></polyline></svg>
+                      </button>
                     </div>
-                    <div class="study-form-row">
-                      <input type="text" class="study-input" id="study-planner-duration-input" maxlength="20" placeholder="Duration (e.g. 45m)" autocomplete="off" />
-                      <button type="submit" class="study-pill-btn is-accent">Add Block</button>
+                    <div class="study-events-weekdays" aria-hidden="true">
+                      <span>Sun</span><span>Mon</span><span>Tue</span><span>Wed</span><span>Thu</span><span>Fri</span><span>Sat</span>
+                    </div>
+                    <div class="study-events-cal-grid" id="study-events-cal-grid" role="grid" aria-label="Events and holidays calendar"></div>
+                    <div class="study-events-cal-legend" aria-hidden="true">
+                      <span><i class="study-cal-dot is-holiday"></i>Holiday</span>
+                      <span><i class="study-cal-dot is-occasion"></i>Occasion</span>
+                      <span><i class="study-cal-dot is-event"></i>Event</span>
+                    </div>
+                  </div>
+
+                  <!-- Selected Date Holidays & Events -->
+                  <div class="study-events-selected-card" id="study-events-selected-card">
+                    <div class="study-events-group-head">
+                      <span id="study-events-selected-label">Selected Date</span>
+                      <span class="study-events-count-pill is-subtle" id="study-events-selected-count">0</span>
+                    </div>
+                    <div class="study-events-selected-holidays" id="study-events-selected-holidays" hidden></div>
+                    <ul class="study-events-list" id="study-events-selected-list" role="list"></ul>
+                    <p class="study-empty-text study-events-selected-empty" id="study-events-selected-empty">No holidays or events on this date.</p>
+                  </div>
+
+                  <form class="study-events-add-form" id="study-events-add-form" autocomplete="off">
+                    <input type="text" class="study-input study-event-title-input" id="study-event-title-input" maxlength="100" placeholder="Event title (e.g. Calculus Midterm)..." autocomplete="off" required />
+                    <div class="study-events-form-row">
+                      <input type="date" class="study-input study-event-date-input" id="study-event-date-input" aria-label="Event date" required />
+                      <input type="time" class="study-input study-event-time-input" id="study-event-time-input" aria-label="Optional event time" />
+                      <button type="submit" class="study-pill-btn is-accent study-event-add-btn">Add Event</button>
                     </div>
                   </form>
-                  <ul class="study-planner-list" id="study-planner-list" role="list"></ul>
-                  <p class="study-empty-text" id="study-planner-empty">No study blocks planned yet for today.</p>
+                  <p class="study-events-feedback" id="study-events-feedback" role="status" aria-live="polite" hidden></p>
+
+                  <div class="study-events-group">
+                    <div class="study-events-group-head">
+                      <span>Upcoming Events</span>
+                      <span class="study-events-count-pill" id="study-events-upcoming-count">0</span>
+                    </div>
+                    <ul class="study-events-list" id="study-events-upcoming-list" role="list"></ul>
+                    <p class="study-empty-text" id="study-events-empty">No upcoming events yet — click a date or add one above.</p>
+                  </div>
+
+                  <details class="study-events-past-section" id="study-events-past-section" hidden>
+                    <summary class="study-events-past-summary">
+                      <span>Past Events</span>
+                      <span class="study-events-count-pill is-subtle" id="study-events-past-count">0</span>
+                    </summary>
+                    <ul class="study-events-list is-past" id="study-events-past-list" role="list"></ul>
+                  </details>
                 </section>
               </div>
             </div>
@@ -1192,12 +1352,12 @@
                     <div class="study-feat-col">
                       <span class="study-feat-heading">Extra features</span>
                       <button type="button" class="study-feat-item" data-study-feat="books" role="menuitem">
-                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2z"></path></svg>
-                        <span>Books</span>
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"></path><polyline points="14 2 14 8 20 8"></polyline><line x1="8" y1="13" x2="16" y2="13"></line><line x1="8" y1="17" x2="13" y2="17"></line></svg>
+                        <span>PDF Reader</span>
                       </button>
-                      <button type="button" class="study-feat-item" data-study-feat="timetable" role="menuitem">
-                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line></svg>
-                        <span>Timetable</span>
+                      <button type="button" class="study-feat-item" data-study-feat="events" role="menuitem">
+                        <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="4" width="18" height="18" rx="2.5"></rect><line x1="16" y1="2" x2="16" y2="6"></line><line x1="8" y1="2" x2="8" y2="6"></line><line x1="3" y1="10" x2="21" y2="10"></line><path d="m9 15 2 2 4-4"></path></svg>
+                        <span>Events</span>
                       </button>
                       <button type="button" class="study-feat-item" data-study-feat="music" role="menuitem">
                         <svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M9 18V5l12-2v13"></path><circle cx="6" cy="18" r="3"></circle><circle cx="18" cy="16" r="3"></circle></svg>
@@ -2594,9 +2754,9 @@
             <span>Voice &amp; Video</span>
           </button>
 
-          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="premium" data-group="experience" data-keywords="premium jamming pro perks badges hd streaming banners">
+          <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="premium" data-group="experience" data-keywords="premium cliko pro perks badges hd streaming banners">
             <svg viewBox="0 0 24 24" width="16" height="16" fill="currentColor" aria-hidden="true"><path d="M12 2l2.9 6.26L22 9.27l-5 4.87 1.18 6.88L12 17.77l-6.18 3.25L7 14.14 2 9.27l7.1-1.01L12 2z"/></svg>
-            <span>Premium</span>
+            <span>Kith</span>
           </button>
 
           <button type="button" class="settings-nav-item" role="tab" aria-selected="false" data-tab="accessibility" data-group="experience" data-keywords="accessibility reduced motion text size high contrast readability">
@@ -2802,7 +2962,7 @@
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-row-title">Show my activity &amp; room status on profile</span>
-                <p class="settings-row-desc">Let friends see what room you're in or when you're browsing Jamming.</p>
+                <p class="settings-row-desc">Let friends see what room you're in or when you're browsing Cliko.</p>
               </div>
               <label class="settings-switch">
                 <input type="checkbox" id="setting-show-activity" checked />
@@ -2853,7 +3013,7 @@
             <div class="settings-row">
               <div class="settings-row-info">
                 <span class="settings-row-title">Disable All Notification Sounds</span>
-                <p class="settings-row-desc">Mute all chat and call audio effects across Jamming.</p>
+                <p class="settings-row-desc">Mute all chat and call audio effects across Cliko.</p>
               </div>
               <label class="settings-switch">
                 <input type="checkbox" id="setting-mute-sounds" />
@@ -3077,8 +3237,8 @@
             <div class="settings-premium-card">
               <div class="settings-premium-top">
                 <div>
-                  <span class="settings-premium-eyebrow">JAMMING MEMBERSHIP</span>
-                  <h4 class="settings-premium-title">Jamming Pro</h4>
+                  <span class="settings-premium-eyebrow">CLIKO MEMBERSHIP</span>
+                  <h4 class="settings-premium-title">Cliko Pro</h4>
                 </div>
                 <span class="settings-premium-badge">Coming Soon</span>
               </div>
@@ -3088,7 +3248,7 @@
               <ul class="settings-premium-perks">
                 <li>Custom animated profile banners &amp; ambient themes</li>
                 <li>HD watch-party streaming &amp; priority room hosting</li>
-                <li>Exclusive Jamming Pro profile badges</li>
+                <li>Exclusive Cliko Pro profile badges</li>
               </ul>
               <div class="settings-premium-actions">
                 <button type="button" id="explore-perks-btn" class="settings-premium-btn">Explore Perks</button>
@@ -3137,7 +3297,7 @@
           <section class="settings-tab-panel" data-panel="language" role="tabpanel">
             <div class="settings-row settings-row-stack">
               <label for="setting-language" class="settings-row-title">Language</label>
-              <p class="settings-row-desc">Choose your preferred display language for Jamming.</p>
+              <p class="settings-row-desc">Choose your preferred display language for Cliko.</p>
               <select id="setting-language" class="account-input account-select">
                 <option value="en">English</option>
                 <option value="hi">Hindi</option>
@@ -3302,7 +3462,7 @@
           <ul class="help-guide-list">
             <li>Click <strong>Create a Room</strong> or <strong>Join Rooms</strong> from the lobby with a 6-digit code to enter a private watch party.</li>
             <li>Paste any YouTube, Vimeo, Dailymotion, Twitch, SoundCloud, Google Drive, or direct <code>.mp4</code>/<code>.webm</code> link into the top bar and press <strong>Enter</strong>.</li>
-            <li>For external streaming sites or iframe-blocked players, load the unpacked <strong>Jamming Sync</strong> extension from <code>Extension/</code> in <code>chrome://extensions</code> to unlock in-page playback syncing (or click <strong>Open in external tab</strong> as a fallback).</li>
+            <li>For external streaming sites or iframe-blocked players, load the unpacked <strong>Cliko Sync</strong> extension from <code>Extension/</code> in <code>chrome://extensions</code> to unlock in-page playback syncing (or click <strong>Open in external tab</strong> as a fallback).</li>
             <li>Playback stays synced in real time across everyone in the room—use the chat box and bottom-right call controls to talk together.</li>
           </ul>
         </section>
@@ -3350,7 +3510,7 @@
                 <span class="help-faq-chevron" aria-hidden="true">+</span>
               </button>
               <div class="help-faq-panel" hidden>
-                <p>Open <code>chrome://extensions</code>, turn on <strong>Developer mode</strong>, click <strong>Load unpacked</strong>, and select the <code>Extension/</code> folder. External streaming embeds inside Jamming will automatically unlock and sync playback (with <strong>Open in external tab</strong> as an optional fallback).</p>
+                <p>Open <code>chrome://extensions</code>, turn on <strong>Developer mode</strong>, click <strong>Load unpacked</strong>, and select the <code>Extension/</code> folder. External streaming embeds inside Cliko will automatically unlock and sync playback (with <strong>Open in external tab</strong> as an optional fallback).</p>
               </div>
             </div>
 
@@ -3397,21 +3557,21 @@
     </div>
   </div>
 
-  <div id="jamming-global-toast" class="jamming-global-toast" role="status" aria-live="polite" hidden></div>
+  <div id="cliko-global-toast" class="cliko-global-toast" role="status" aria-live="polite" hidden></div>
 
   <!-- REUSABLE FROSTED-GLASS LOADING OVERLAY -->
-  <div id="jamming-loader-overlay" hidden aria-hidden="true" role="status" aria-live="polite">
-    <div class="jamming-loader-box">
-      <div class="jamming-loader-mark" aria-hidden="true">
+  <div id="cliko-loader-overlay" hidden aria-hidden="true" role="status" aria-live="polite">
+    <div class="cliko-loader-box">
+      <div class="cliko-loader-mark" aria-hidden="true">
         <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24" width="26" height="26" fill="currentColor">
           <path d="M3 12C3 10.067 4.567 8.5 6.5 8.5C7.7035 8.5 8.51959 8.9338 9.19914 9.61336C9.9255 10.3397 10.4851 11.3322 11.1258 12.4856L11.1595 12.5462C11.7605 13.6283 12.4431 14.8573 13.3866 15.8009C14.3946 16.8088 15.7035 17.5 17.5 17.5C20.5376 17.5 23 15.0376 23 12C23 8.96243 20.5376 6.5 17.5 6.5C15.8394 6.5 14.3508 7.2359 13.3423 8.39937C13.7887 9.05406 14.1574 9.70577 14.464 10.2574C15.0681 9.20718 16.2014 8.5 17.5 8.5C19.433 8.5 21 10.067 21 12C21 13.933 19.433 15.5 17.5 15.5C16.2965 15.5 15.4804 15.0662 14.8009 14.3866C14.0745 13.6603 13.5149 12.6678 12.8742 11.5144L12.8405 11.4538C12.2395 10.3717 11.5569 9.14265 10.6134 8.19914C9.60541 7.1912 8.2965 6.5 6.5 6.5C3.46243 6.5 1 8.96243 1 12C1 15.0376 3.46243 17.5 6.5 17.5C8.16056 17.5 9.64923 16.7641 10.6577 15.6006C10.2113 14.9459 9.84262 14.2942 9.53605 13.7426C8.93194 14.7928 7.79856 15.5 6.5 15.5C4.567 15.5 3 13.933 3 12Z"></path>
         </svg>
       </div>
-      <div class="jamming-loader-footer">
-        <div class="jamming-loader-ring-wrap">
-          <svg class="jamming-loader-ring-svg" viewBox="0 0 120 120" width="116" height="116" aria-hidden="true">
+      <div class="cliko-loader-footer">
+        <div class="cliko-loader-ring-wrap">
+          <svg class="cliko-loader-ring-svg" viewBox="0 0 120 120" width="116" height="116" aria-hidden="true">
             <circle
-              class="jamming-loader-track"
+              class="cliko-loader-track"
               cx="60"
               cy="60"
               r="54"
@@ -3420,7 +3580,7 @@
               stroke-width="1"
             ></circle>
             <circle
-              id="jamming-loader-arc"
+              id="cliko-loader-arc"
               cx="60"
               cy="60"
               r="54"
@@ -3433,9 +3593,9 @@
               transform="rotate(-90 60 60)"
             ></circle>
           </svg>
-          <span id="jamming-loader-percent">0%</span>
+          <span id="cliko-loader-percent">0%</span>
         </div>
-        <p id="jamming-loader-caption">CONNECTING TO JAMMING...</p>
+        <p id="cliko-loader-caption">CONNECTING TO CLIKO...</p>
       </div>
     </div>
   </div>

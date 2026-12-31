@@ -26,6 +26,10 @@
     ],
     "extraResources": [
       {
+        "from": "media-watcher.ps1",
+        "to": "media-watcher.ps1"
+      },
+      {
         "from": "../Extension/video-hook.js",
         "to": "Extension/video-hook.js"
       },
