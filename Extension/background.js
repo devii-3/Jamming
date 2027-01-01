@@ -67,28 +67,65 @@ let activeMediaTabId = null;
 let lastRelayedPayloadKey = "";
 let mediaSilenceTimer = null;
 let mediaStateRestored = false;
+let mediaStateRestorePromise = null;
+
+const KNOWN_MEDIA_HOST_RE =
+  /(?:^|\.)(?:music\.youtube\.com|youtube\.com|youtu\.be|spotify\.com|soundcloud\.com|twitch\.tv|netflix\.com|instagram\.com|music\.apple\.com|jiosaavn\.com|gaana\.com|music\.amazon\.[a-z.]+|primevideo\.com|hotstar\.com|tidal\.com|bandcamp\.com|vimeo\.com)$/i;
 
 async function ensureMediaTabsRestored() {
   if (mediaStateRestored) return;
-  mediaStateRestored = true;
-  try {
-    const data = await chrome.storage.session.get([MEDIA_TABS_KEY, ACTIVE_MEDIA_TAB_KEY]);
-    const savedMap = data?.[MEDIA_TABS_KEY];
-    if (savedMap && typeof savedMap === "object") {
-      Object.entries(savedMap).forEach(([k, v]) => {
-        const id = Number(k);
-        if (Number.isInteger(id) && v?.payload?.title) {
-          mediaTabs.set(id, {
-            payload: v.payload,
-            lastUpdated: Number(v.lastUpdated) || Date.now(),
+  if (mediaStateRestorePromise) return mediaStateRestorePromise;
+  mediaStateRestorePromise = (async () => {
+    try {
+      const data = await chrome.storage.session.get([MEDIA_TABS_KEY, ACTIVE_MEDIA_TAB_KEY]);
+      const savedMap = data?.[MEDIA_TABS_KEY];
+      if (savedMap && typeof savedMap === "object") {
+        Object.entries(savedMap).forEach(([k, v]) => {
+          const id = Number(k);
+          if (Number.isInteger(id) && v?.payload?.title && !mediaTabs.has(id)) {
+            mediaTabs.set(id, {
+              payload: v.payload,
+              lastUpdated: Number(v.lastUpdated) || Date.now(),
+            });
+          }
+        });
+      }
+      if (activeMediaTabId === null && typeof data?.[ACTIVE_MEDIA_TAB_KEY] === "number") {
+        activeMediaTabId = data[ACTIVE_MEDIA_TAB_KEY];
+      }
+    } catch {} finally {
+      mediaStateRestored = true;
+      mediaStateRestorePromise = null;
+    }
+  })();
+  return mediaStateRestorePromise;
+}
+
+async function probeOpenMediaTabs() {
+  const tabs = await queryTabs({});
+  const targets = tabs.filter((tab) => {
+    if (!tab?.id || !isSafeHttpUrl(tab.url) || isJammingAppUrl(tab.url)) return false;
+    if (tab.audible === true) return true;
+    try {
+      return KNOWN_MEDIA_HOST_RE.test(new URL(tab.url).hostname);
+    } catch {
+      return false;
+    }
+  });
+  await Promise.all(
+    targets.map(async (tab) => {
+      try {
+        await chrome.tabs.sendMessage(tab.id, { type: "EXT_MEDIA_PING" });
+      } catch {
+        try {
+          await chrome.scripting?.executeScript?.({
+            target: { tabId: tab.id },
+            files: ["media-detector.js"],
           });
-        }
-      });
-    }
-    if (typeof data?.[ACTIVE_MEDIA_TAB_KEY] === "number") {
-      activeMediaTabId = data[ACTIVE_MEDIA_TAB_KEY];
-    }
-  } catch {}
+        } catch {}
+      }
+    })
+  );
 }
 
 function clampNum(v, min, max) {
@@ -419,13 +456,15 @@ async function broadcastBestMediaState(force = false, targetJammingTabId = null)
   await persistMediaTabsState();
   scheduleSilenceSweep();
 
+  const isGlobalBroadcast = targetJammingTabId === null;
+
   if (!winner) {
     if (force || lastRelayedPayloadKey !== "null") {
-      lastRelayedPayloadKey = "null";
+      if (isGlobalBroadcast) lastRelayedPayloadKey = "null";
       await relayNowPlayingToJammingTabs(null, targetJammingTabId);
     }
     if (force || lastRelayedActivityKey !== "null") {
-      lastRelayedActivityKey = "null";
+      if (isGlobalBroadcast) lastRelayedActivityKey = "null";
       await relayActivityToJammingTabs(null, targetJammingTabId);
     }
     return;
@@ -452,9 +491,11 @@ async function broadcastBestMediaState(force = false, targetJammingTabId = null)
     Math.floor(Number(p.duration) || 0),
   ]);
   if (force || targetJammingTabId || p.userSeek || key !== lastRelayedPayloadKey) {
-    lastRelayedPayloadKey = key;
-    if (winner.entry.payload?.userSeek) {
-      winner.entry.payload.userSeek = false;
+    if (isGlobalBroadcast) {
+      lastRelayedPayloadKey = key;
+      if (winner.entry.payload?.userSeek) {
+        winner.entry.payload.userSeek = false;
+      }
     }
     await relayNowPlayingToJammingTabs(p, targetJammingTabId);
   }
@@ -462,7 +503,9 @@ async function broadcastBestMediaState(force = false, targetJammingTabId = null)
   const activity = buildActivityPayload(p);
   const actKey = activity ? JSON.stringify([activity.platformKey, activity.title, activity.isPlaying]) : "null";
   if (force || targetJammingTabId || actKey !== lastRelayedActivityKey) {
-    lastRelayedActivityKey = actKey;
+    if (isGlobalBroadcast) {
+      lastRelayedActivityKey = actKey;
+    }
     await relayActivityToJammingTabs(activity, targetJammingTabId);
   }
 }
@@ -591,8 +634,17 @@ function enqueueSyncTask(task) {
   return next;
 }
 
+chrome.runtime.onInstalled?.addListener(() => {
+  probeOpenMediaTabs().catch(() => {});
+});
+
+chrome.runtime.onStartup?.addListener(() => {
+  probeOpenMediaTabs().catch(() => {});
+});
+
 chrome.tabs.onRemoved.addListener((tabId) => {
   enqueueSyncTask(async () => {
+    await ensureMediaTabsRestored();
     if (mediaTabs.has(tabId)) {
       mediaTabs.delete(tabId);
       await broadcastBestMediaState(true);
@@ -617,9 +669,12 @@ chrome.tabs.onUpdated.addListener((tabId, changeInfo, tab) => {
       })
       ?.catch?.(() => {});
   }
-  if (changeInfo.audible !== undefined && mediaTabs.has(tabId)) {
+  if (changeInfo.audible !== undefined) {
     enqueueSyncTask(async () => {
-      await broadcastBestMediaState(false);
+      await ensureMediaTabsRestored();
+      if (mediaTabs.has(tabId)) {
+        await broadcastBestMediaState(false);
+      }
     });
   }
 });
@@ -631,6 +686,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const senderTabId = sender?.tab?.id;
     if (typeof senderTabId !== "number" || !isJammingAppUrl(sender?.tab?.url)) return;
     enqueueSyncTask(async () => {
+      await ensureMediaTabsRestored();
+      if (mediaTabs.size === 0) {
+        await probeOpenMediaTabs();
+      }
       await broadcastBestMediaState(true, senderTabId);
     });
     return;
@@ -645,6 +704,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (!title) return;
 
     enqueueSyncTask(async () => {
+      await ensureMediaTabsRestored();
       const existing = mediaTabs.get(senderTabId);
       const rawSentAt = Number(raw.sentAt);
       const sentAt = Number.isFinite(rawSentAt) && rawSentAt > 0 ? rawSentAt : Date.now();
@@ -695,6 +755,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const senderTabId = sender?.tab?.id;
     if (typeof senderTabId !== "number") return;
     enqueueSyncTask(async () => {
+      await ensureMediaTabsRestored();
       if (!mediaTabs.has(senderTabId)) return;
       mediaTabs.delete(senderTabId);
       await broadcastBestMediaState(true);
@@ -708,6 +769,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     const action = typeof msg.action === "string" ? msg.action.trim().toLowerCase() : "";
     if (!action) return;
     enqueueSyncTask(async () => {
+      await ensureMediaTabsRestored();
       let targetTabId = null;
       if (typeof msg.sourceId === "string" && msg.sourceId.startsWith("ext-tab-")) {
         const parsedId = Number(msg.sourceId.slice("ext-tab-".length));

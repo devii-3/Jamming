@@ -2362,8 +2362,14 @@
         ? path.join(frontendPath, "index.html")
         : path.join(frontendPath, "jamming.html");
 
-        app.use("/css", express.static(path.join(frontendPath, "css"), { maxAge: "1h", etag: true }));
-        app.use("/js", express.static(path.join(frontendPath, "js"), { maxAge: "1h", etag: true }));
+        const noCacheStaticOptions = {
+        maxAge: 0,
+        etag: true,
+        lastModified: true,
+        setHeaders: (res) => res.setHeader("Cache-Control", "no-cache"),
+        };
+        app.use("/css", express.static(path.join(frontendPath, "css"), noCacheStaticOptions));
+        app.use("/js", express.static(path.join(frontendPath, "js"), noCacheStaticOptions));
         app.use("/img", express.static(path.join(frontendPath, "img"), { maxAge: "7d", etag: true }));
         app.use("/fonts", express.static(path.join(frontendPath, "fonts"), { maxAge: "7d", etag: true }));
         app.use("/assets", express.static(path.join(frontendPath, "assets")));
@@ -2699,9 +2705,14 @@
         }
 
         // 2c-0. Verify active session cookie and restore current user
-        app.get("/api/auth/me", requireSessionUser, async (req, res) => {
+        app.get("/api/auth/me", async (req, res) => {
         try {
-            const user = await User.findOne({ userId: req.authUserId })
+            const cookieToken = parseCookieValue(req.headers?.cookie, JAMMING_SESSION_COOKIE);
+            const cookieUserId = verifySessionCookieToken(cookieToken);
+            if (!cookieUserId) {
+            return res.status(401).json({ error: "Authentication required." });
+            }
+            const user = await User.findOne({ userId: cookieUserId })
             .select(
                 "userId fullName profilePic bannerUrl username pronouns country status presence website socialLinks favoriteGenre bio spotifyRefreshToken spotifyAccessToken spotifyDisplayName spotify privacy email phone provider mfaEnabled passwordHash salt friends blockedUsers sentFriendRequests friendRequests createdAt"
             )
@@ -2729,7 +2740,7 @@
             if (!userId) {
             return res.status(400).json({ error: "User ID is required." });
             }
-            const user = await User.findOne({ userId });
+            const user = await User.findOne({ userId }).lean();
             if (!user) {
             return res.status(404).json({ error: "User account not found." });
             }
@@ -6276,29 +6287,28 @@
         async function resolveAuthenticatedSocketUserId(socket) {
         const registered = String(socket.data?.registeredUserId || "").trim();
         if (registered) return registered;
+        if (socket.data?.registerPromise) {
+            return socket.data.registerPromise;
+        }
         const cookieToken = parseCookieValue(socket.handshake?.headers?.cookie, JAMMING_SESSION_COOKIE);
         const cookieUserId = verifySessionCookieToken(cookieToken);
         if (!cookieUserId) return "";
-        const userExists = await User.exists({ userId: cookieUserId }).catch(() => null);
-        if (!userExists || socket.disconnected) return "";
-        await registerSocketUser(socket, cookieUserId);
-        return cookieUserId;
+        const promise = (async () => {
+            try {
+            const userExists = await User.exists({ userId: cookieUserId }).catch(() => null);
+            if (!userExists || socket.disconnected) return "";
+            await registerSocketUser(socket, cookieUserId);
+            return cookieUserId;
+            } finally {
+            if (socket.data) socket.data.registerPromise = null;
+            }
+        })();
+        socket.data.registerPromise = promise;
+        return promise;
         }
 
         io.on("connection", (socket) => {
-        const handshakeCookieToken = parseCookieValue(
-            socket.handshake?.headers?.cookie,
-            JAMMING_SESSION_COOKIE
-        );
-        const verifiedHandshakeUserId = verifySessionCookieToken(handshakeCookieToken);
-        if (verifiedHandshakeUserId) {
-            User.exists({ userId: verifiedHandshakeUserId })
-            .then((exists) => {
-                if (!exists || socket.disconnected) return;
-                registerSocketUser(socket, verifiedHandshakeUserId);
-            })
-            .catch(() => {});
-        }
+        resolveAuthenticatedSocketUserId(socket).catch(() => {});
 
         socket.on("register-user", async () => {
             try {

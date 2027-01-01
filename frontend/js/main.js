@@ -19298,11 +19298,10 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  if (window.JammingNativeBridge?.isDesktopApp) {
-    try {
-      window.postMessage({ type: "JAMMING_REQUEST_NOW_PLAYING" }, window.location.origin);
-    } catch (_) {}
-  } else if (currentUser?.spotifyConnected) {
+  try {
+    window.postMessage({ type: "JAMMING_REQUEST_NOW_PLAYING" }, window.location.origin);
+  } catch (_) {}
+  if (!window.JammingNativeBridge?.isDesktopApp && currentUser?.spotifyConnected) {
     startSpotifyPolling();
   }
 
@@ -20880,6 +20879,9 @@ window.addEventListener("DOMContentLoaded", () => {
 
     section2?.classList.add("hub-mode");
     syncRoomHubFromRoomState(room);
+    try {
+      window.postMessage({ type: "JAMMING_REQUEST_NOW_PLAYING" }, window.location.origin);
+    } catch (_) {}
     updateHubNowPlayingPill();
 
     if (snap?.hubOpenPanels) {

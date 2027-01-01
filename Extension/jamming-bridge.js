@@ -99,6 +99,11 @@
       return;
     }
 
+    if (event.source === window && event.data?.type === "JAMMING_REQUEST_NOW_PLAYING") {
+      safeSendMessage({ type: "JAMMING_REQUEST_NOW_PLAYING" });
+      return;
+    }
+
     if (
       event.data?.source === "JAMMING_APP_PING" ||
       event.data?.source === "JAMMING_EXT_PING"

@@ -4,7 +4,10 @@
 
   function isJammingPage() {
     const host = (window.location.hostname || "").toLowerCase();
+    const origin = window.location.origin || "";
     if (
+      origin === "http://localhost:3000" ||
+      origin === "http://127.0.0.1:3000" ||
       host === "cliko.cc" ||
       host === "www.cliko.cc" ||
       host === "jamming-lsy7.onrender.com"
@@ -97,6 +100,7 @@
 
   function isVisibleMediaElement(el) {
     if (!el || el.tagName === "AUDIO") return true;
+    if (isKnownMusicSite() && !el.muted) return true;
     try {
       const style = window.getComputedStyle(el);
       if (style.display === "none" || style.visibility === "hidden" || Number(style.opacity) === 0) {
@@ -391,7 +395,8 @@
     const sig = `${payload.title}|${payload.artist}|${payload.album}|${payload.cover}|${payload.isPlaying}`;
     const wallNow = Date.now();
     const isUserSeek = Boolean(opts && opts.userSeek);
-    if (!isUserSeek && sig === lastTrackSignature) {
+    const bypassThrottle = Boolean(opts && opts.bypassThrottle);
+    if (!bypassThrottle && !isUserSeek && sig === lastTrackSignature) {
       if (!force && payload.isPlaying && wallNow - lastSentAt < 2000) return;
       if (!force && !payload.isPlaying && wallNow - lastSentAt < 5000) return;
       if (force && wallNow - lastSentAt < 600) return;
@@ -628,7 +633,7 @@
       if (msg.type === "EXT_MEDIA_CONTROL") {
         handleRemoteControl(msg.action, msg.value);
       } else if (msg.type === "EXT_MEDIA_PING") {
-        emitUpdate(true);
+        emitUpdate(true, { bypassThrottle: true });
       }
     });
   }
