@@ -17,7 +17,7 @@ app.commandLine.appendSwitch("enable-gpu-rasterization");
 app.commandLine.appendSwitch("enable-zero-copy");
 app.commandLine.appendSwitch("ignore-gpu-blocklist");
 
-const DEFAULT_JAMMING_URL = "https://jamming-lsy7.onrender.com";
+const DEFAULT_JAMMING_URL = "https://cliko.cc";
 const SESSION_PARTITION = "persist:jamming";
 const APP_USER_MODEL_ID = "com.jamming.desktop";
 const WINDOW_BG_COLOR = "#0b0d17";
@@ -45,6 +45,16 @@ function resolveAppConfig() {
 }
 
 const APP_CONFIG = resolveAppConfig();
+const ALLOWED_APP_ORIGINS = new Set([
+  "https://cliko.cc",
+  "https://www.cliko.cc",
+  "https://jamming-lsy7.onrender.com",
+  APP_CONFIG.origin,
+]);
+
+function isAllowedAppOrigin(origin) {
+  return Boolean(origin && ALLOWED_APP_ORIGINS.has(origin));
+}
 const VALID_INCOMING_ACTIONS = new Set(["ext-ready", "ready", "play", "pause", "seek", "timeupdate"]);
 const VALID_SYNC_COMMANDS = new Set(["play", "pause", "seek"]);
 
@@ -352,7 +362,7 @@ function isMainFrameOriginAllowed(event) {
   const senderFrame = event.senderFrame;
   if (!isFrameAlive(senderFrame) || senderFrame !== mainWindow.webContents.mainFrame) return false;
   try {
-    return new URL(senderFrame.url).origin === APP_CONFIG.origin;
+    return isAllowedAppOrigin(new URL(senderFrame.url).origin);
   } catch {
     return false;
   }
@@ -399,11 +409,11 @@ function isOAuthPopupRequest(details) {
     return false;
   }
   if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
-  if (parsed.origin === APP_CONFIG.origin && OAUTH_PATH_RE.test(parsed.pathname)) {
+  if (isAllowedAppOrigin(parsed.origin) && OAUTH_PATH_RE.test(parsed.pathname)) {
     return true;
   }
   const referrerOrigin = getOrigin(details?.referrer?.url || "");
-  return referrerOrigin === APP_CONFIG.origin && OAUTH_PROVIDER_HOST_RE.test(parsed.hostname);
+  return isAllowedAppOrigin(referrerOrigin) && OAUTH_PROVIDER_HOST_RE.test(parsed.hostname);
 }
 
 function buildCleanUserAgent(rawUa) {
@@ -466,7 +476,7 @@ function isAllowedMainWindowNavigation(targetUrl) {
     const parsed = new URL(targetUrl);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     return (
-      parsed.origin === APP_CONFIG.origin ||
+      isAllowedAppOrigin(parsed.origin) ||
       OAUTH_PROVIDER_HOST_RE.test(parsed.hostname)
     );
   } catch {
@@ -646,7 +656,9 @@ async function injectVideoHookIntoFrame(frame) {
     frameRegistry.set(token, entry);
     tokenByFrameKey.set(frameKey, token);
 
-    const script = buildInjectedScript(hookCode, token, APP_CONFIG.origin, dispatchKey);
+    const targetOrigin =
+      getOrigin(mainWindow.webContents.mainFrame?.url || "") || APP_CONFIG.origin;
+    const script = buildInjectedScript(hookCode, token, targetOrigin, dispatchKey);
     try {
       await frame.executeJavaScript(script, false);
       if (!isolationEnabled && tokenByFrameKey.get(frameKey) === token) {
@@ -777,20 +789,21 @@ function configureSession(targetSession) {
     const reqOrigin = getOrigin(details?.securityOrigin || requestingOrigin || "");
     const embedOrigin = getOrigin(details?.embeddingOrigin || "");
     const isMainOrigin = reqOrigin
-      ? reqOrigin === APP_CONFIG.origin
+      ? isAllowedAppOrigin(reqOrigin)
       : Boolean(
           webContents &&
             isMainWin &&
             details?.isMainFrame !== false &&
-            getOrigin(webContents.mainFrame?.url || webContents.getURL?.() || "") ===
-              APP_CONFIG.origin
+            isAllowedAppOrigin(
+              getOrigin(webContents.mainFrame?.url || webContents.getURL?.() || "")
+            )
         );
 
     let allowed = false;
     if (STRICT_ORIGIN_PERMISSIONS.has(permission)) {
       allowed = isMainWin && isMainOrigin && (!webContents || details?.isMainFrame !== false);
     } else if (EMBED_ALLOWED_PERMISSIONS.has(permission)) {
-      allowed = isMainOrigin || (isMainWin && embedOrigin === APP_CONFIG.origin);
+      allowed = isMainOrigin || (isMainWin && isAllowedAppOrigin(embedOrigin));
     }
 
     if (!allowed) {
@@ -808,14 +821,14 @@ function configureSession(targetSession) {
       ? getOrigin(webContents.mainFrame?.url || webContents.getURL?.() || "")
       : "";
     const isMainOrigin = reqOrigin
-      ? reqOrigin === APP_CONFIG.origin
-      : Boolean(isMainWin && details?.isMainFrame && mainFrameOrigin === APP_CONFIG.origin);
+      ? isAllowedAppOrigin(reqOrigin)
+      : Boolean(isMainWin && details?.isMainFrame && isAllowedAppOrigin(mainFrameOrigin));
 
     let allowed = false;
     if (STRICT_ORIGIN_PERMISSIONS.has(permission)) {
       allowed = isMainWin && isMainOrigin && details?.isMainFrame !== false;
     } else if (EMBED_ALLOWED_PERMISSIONS.has(permission)) {
-      allowed = isMainOrigin || (isMainWin && mainFrameOrigin === APP_CONFIG.origin);
+      allowed = isMainOrigin || (isMainWin && isAllowedAppOrigin(mainFrameOrigin));
     }
 
     if (!allowed) {
@@ -827,7 +840,7 @@ function configureSession(targetSession) {
   targetSession.setDisplayMediaRequestHandler(async (request, callback) => {
     try {
       const origin = getOrigin(request.securityOrigin || request.frame?.url || "");
-      if (origin !== APP_CONFIG.origin) {
+      if (!isAllowedAppOrigin(origin)) {
         callback(null);
         return;
       }
@@ -1139,7 +1152,7 @@ function createMainWindow() {
     }
 
     const referrerOrigin = getOrigin(details?.referrer?.url || "");
-    if (referrerOrigin === APP_CONFIG.origin) {
+    if (isAllowedAppOrigin(referrerOrigin)) {
       openExternalSafely(details?.url || "");
     }
     return { action: "deny" };

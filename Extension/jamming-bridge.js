@@ -2,6 +2,8 @@
   if (window.__jammingBridgeLoaded) return;
   const host = (window.location.hostname || "").toLowerCase();
   if (
+    host !== "cliko.cc" &&
+    host !== "www.cliko.cc" &&
     host !== "jamming-lsy7.onrender.com" &&
     host !== "localhost" &&
     host !== "127.0.0.1" &&

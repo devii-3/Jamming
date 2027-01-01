@@ -4879,7 +4879,7 @@ body.darkmode .movie-section.sync-bar-hidden.sync-bar-peek .movie-box {
     justify-content: center;
   }
 
-  #hub-call-controls-pill {
+  .hub-call-controls-pill {
     width: 100px;
   }
 }
@@ -10837,7 +10837,7 @@ body.compact-chat .dm-bubble {
     display: flex;
   }
 
-  .dm-mobile-back-btn {
+  .dm-chat-back-btn {
     display: inline-flex;
   }
 

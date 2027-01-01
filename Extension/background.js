@@ -1,6 +1,8 @@
 const JAMMING_ORIGINS = [
   "http://localhost:3000",
   "http://127.0.0.1:3000",
+  "https://cliko.cc",
+  "https://www.cliko.cc",
   "https://jamming-lsy7.onrender.com",
 ];
 
@@ -18,7 +20,13 @@ function isJammingAppUrl(url) {
     const parsed = new URL(url);
     if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return false;
     const host = parsed.hostname.toLowerCase();
-    if (host === "jamming-lsy7.onrender.com") return true;
+    if (
+      host === "cliko.cc" ||
+      host === "www.cliko.cc" ||
+      host === "jamming-lsy7.onrender.com"
+    ) {
+      return true;
+    }
     if (host === "localhost" || host === "127.0.0.1") return true;
     if (/^192\.168\.\d{1,3}\.\d{1,3}$/.test(host)) return true;
     return false;

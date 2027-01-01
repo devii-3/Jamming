@@ -37,6 +37,12 @@
                 <category android:name="android.intent.category.BROWSABLE" />
                 <data
                     android:scheme="https"
+                    android:host="cliko.cc" />
+                <data
+                    android:scheme="https"
+                    android:host="www.cliko.cc" />
+                <data
+                    android:scheme="https"
                     android:host="jamming-lsy7.onrender.com" />
             </intent-filter>
             <intent-filter>

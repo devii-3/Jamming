@@ -22,6 +22,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const VIEW_STATE_KEY = "jamming_last_view_state";
   let isRestoringViewState = true;
   let restoredRoomSnapshot = null;
+  let lastRestoredWatchQueueOpen = false;
   let viewStateProvider = null;
 
   function readSavedViewState() {
@@ -145,10 +146,10 @@ window.addEventListener("DOMContentLoaded", () => {
   // =========================================================================
   // REUSABLE FROSTED-GLASS LOADING OVERLAY CONTROLLER
   // =========================================================================
-  const loaderOverlayEl = document.getElementById("jamming-loader-overlay");
-  const loaderArcEl = document.getElementById("jamming-loader-arc");
-  const loaderPercentEl = document.getElementById("jamming-loader-percent");
-  const loaderCaptionEl = document.getElementById("jamming-loader-caption");
+  const loaderOverlayEl = document.getElementById("cliko-loader-overlay");
+  const loaderArcEl = document.getElementById("cliko-loader-arc");
+  const loaderPercentEl = document.getElementById("cliko-loader-percent");
+  const loaderCaptionEl = document.getElementById("cliko-loader-caption");
 
   const LOADER_RING_RADIUS = 54;
   const LOADER_RING_CIRCUMFERENCE = 2 * Math.PI * LOADER_RING_RADIUS;
@@ -637,7 +638,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const pvSaveBtn = document.getElementById("pv-save-btn");
   const pvFriendActionWrap = document.getElementById("pv-friend-action-wrap");
   const pvFriendBtn = document.getElementById("pv-friend-btn");
-  const jammingGlobalToast = document.getElementById("jamming-global-toast");
+  const jammingGlobalToast = document.getElementById("cliko-global-toast");
 
   const helpModal = document.getElementById("help-modal");
   const closeHelpModalBtn = document.getElementById("close-help-modal-btn");
@@ -2309,6 +2310,8 @@ window.addEventListener("DOMContentLoaded", () => {
 
   let authSessionSeq = 0;
   let proxySessionReadyPromise = null;
+  let initialAuthCheckInFlight = false;
+  let lastAuthSyncAt = 0;
 
   function persistCurrentUserLocally(userObj) {
     try {
@@ -2344,6 +2347,7 @@ window.addEventListener("DOMContentLoaded", () => {
       if (res.ok && serverUser) {
         const prevUserId = currentUser?.userId || "";
         proxySessionReadyPromise = Promise.resolve(true);
+        lastAuthSyncAt = Date.now();
         currentUser =
           prevUserId === serverUser.userId
             ? { ...currentUser, ...serverUser }
@@ -2394,6 +2398,7 @@ window.addEventListener("DOMContentLoaded", () => {
     authSessionSeq += 1;
     currentUser = userObj;
     proxySessionReadyPromise = userObj?.userId ? Promise.resolve(true) : null;
+    lastAuthSyncAt = userObj?.userId ? Date.now() : 0;
     persistCurrentUserLocally(userObj);
     currentSpotifyTrack = null;
     partnerSpotifyTrack = null;
@@ -2403,9 +2408,6 @@ window.addEventListener("DOMContentLoaded", () => {
     if (currentUser?.userId) {
       socket.disconnect();
       socket.connect();
-      if (!normalizeRoutePath(window.location.pathname).startsWith("/social")) {
-        loadDmConversations();
-      }
     }
     renderSpotifyAccountCard();
     returnToLoginView();
@@ -2465,16 +2467,7 @@ window.addEventListener("DOMContentLoaded", () => {
     setRoomAppsOpen(false);
     closeRoomAppStage();
     setRoomQueueOpen(false);
-    if (
-      activeRoomCode &&
-      lastRestoredWatchQueueOpen &&
-      !section2?.classList.contains("hub-mode")
-    ) {
-      lastRestoredWatchQueueOpen = false;
-      setRoomQueueOpen(true);
-    } else {
-      lastRestoredWatchQueueOpen = false;
-    }
+    lastRestoredWatchQueueOpen = false;
     stopDriftSyncLoop();
     roomQueue = [];
     queueAutoAdvanceInFlight = false;
@@ -7636,7 +7629,9 @@ window.addEventListener("DOMContentLoaded", () => {
   socket.on("connect", () => {
     if (currentUser?.userId) {
       socket.emit("register-user", { userId: currentUser.userId });
-      syncCurrentUserFromServer();
+      if (!initialAuthCheckInFlight && Date.now() - lastAuthSyncAt > 3000) {
+        syncCurrentUserFromServer();
+      }
     }
     if (activeRoomCode && currentUser) {
       if (hasLocalCallActive()) needsCallResync = true;
@@ -9279,6 +9274,80 @@ window.addEventListener("DOMContentLoaded", () => {
     return { type: "iframe", platform: "IFRAME", embedUrl: url, url };
   }
 
+  const externalScriptPromises = new Map();
+
+  function loadExternalScript(src, isReady) {
+    if (typeof isReady === "function" && isReady()) {
+      return Promise.resolve(true);
+    }
+    if (externalScriptPromises.has(src)) {
+      return externalScriptPromises.get(src);
+    }
+    const promise = new Promise((resolve) => {
+      const existing = Array.from(document.getElementsByTagName("script")).find(
+        (s) => s.src === src
+      );
+      if (existing) {
+        if (existing.dataset.loaded === "true" || (typeof isReady === "function" && isReady())) {
+          resolve(true);
+          return;
+        }
+        existing.addEventListener("load", () => resolve(true), { once: true });
+        existing.addEventListener(
+          "error",
+          () => {
+            externalScriptPromises.delete(src);
+            resolve(false);
+          },
+          { once: true }
+        );
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = src;
+      script.async = true;
+      script.onload = () => {
+        script.dataset.loaded = "true";
+        resolve(true);
+      };
+      script.onerror = () => {
+        script.remove();
+        externalScriptPromises.delete(src);
+        resolve(false);
+      };
+      document.head.appendChild(script);
+    });
+    externalScriptPromises.set(src, promise);
+    return promise;
+  }
+
+  function ensureYouTubeIframeApi(timeoutMs = 10000) {
+    if (window.YT?.Player) return Promise.resolve(true);
+    loadExternalScript("https://www.youtube.com/iframe_api", () => Boolean(window.YT?.Player));
+    return waitForYouTubePlayer(timeoutMs);
+  }
+
+  function ensureVimeoPlayerApi() {
+    return loadExternalScript(
+      "https://player.vimeo.com/api/player.js",
+      () => Boolean(window.Vimeo?.Player)
+    );
+  }
+
+  function ensureSoundCloudApi() {
+    return loadExternalScript(
+      "https://w.soundcloud.com/player/api.js",
+      () => Boolean(window.SC?.Widget)
+    );
+  }
+
+  function ensureHlsJs() {
+    return loadExternalScript(
+      "https://cdn.jsdelivr.net/npm/hls.js@latest",
+      () => Boolean(window.Hls)
+    );
+  }
+
   function waitForYouTubePlayer(timeoutMs = 10000) {
     if (window.YT?.Player) return Promise.resolve(true);
     return new Promise((resolve) => {
@@ -10147,7 +10216,16 @@ window.addEventListener("DOMContentLoaded", () => {
 
     let ytApiAvailable = false;
     if (parsed.platform === "YOUTUBE") {
-      ytApiAvailable = await waitForYouTubePlayer();
+      ytApiAvailable = await ensureYouTubeIframeApi();
+      if (seq !== mediaLoadSeq) return;
+    } else if (parsed.platform === "VIMEO") {
+      await ensureVimeoPlayerApi();
+      if (seq !== mediaLoadSeq) return;
+    } else if (parsed.platform === "SOUNDCLOUD") {
+      await ensureSoundCloudApi();
+      if (seq !== mediaLoadSeq) return;
+    } else if (parsed.type === "hls" || parsed.platform === "HLS") {
+      await ensureHlsJs();
       if (seq !== mediaLoadSeq) return;
     }
 
@@ -17157,6 +17235,7 @@ window.addEventListener("DOMContentLoaded", () => {
   async function verifyInitialAuthAndRoute() {
     const savedView = readSavedViewState();
     setAuthPendingState(true);
+    initialAuthCheckInFlight = true;
     try {
       const checkPromise = syncCurrentUserFromServer({ clearOnUnauthorized: true });
       proxySessionReadyPromise = checkPromise;
@@ -17165,6 +17244,7 @@ window.addEventListener("DOMContentLoaded", () => {
         proxySessionReadyPromise = null;
       }
     } finally {
+      initialAuthCheckInFlight = false;
       setAuthPendingState(false);
       if (currentUser) {
         loginSection?.classList.remove("active");
@@ -17201,14 +17281,6 @@ window.addEventListener("DOMContentLoaded", () => {
               settingsModalShell?.classList.add("is-detail-open");
             }
           }
-        }
-        if (
-          currentUser?.userId &&
-          !openedSettingsFromSpotifyCallback &&
-          normalizeRoutePath(window.location.pathname) !== "/social" &&
-          !normalizeRoutePath(window.location.pathname).startsWith("/social/")
-        ) {
-          loadDmConversations();
         }
       } else {
         const currentPath = normalizeRoutePath(window.location.pathname);
@@ -17390,7 +17462,6 @@ window.addEventListener("DOMContentLoaded", () => {
   let hubEditingTaskId = null;
   let hubCenterTasksDismissed = false;
   let hubLastFocusedPanel = null;
-  let lastRestoredWatchQueueOpen = false;
   const compactHubMql = window.matchMedia ? window.matchMedia("(max-width: 1024px)") : null;
   let wasCompactHubViewport = compactHubMql ? compactHubMql.matches : window.innerWidth <= 1024;
   const compactMovieOnlyMql = window.matchMedia ? window.matchMedia("(max-width: 424.98px)") : null;

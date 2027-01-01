@@ -4,7 +4,13 @@
 
   function isJammingPage() {
     const host = (window.location.hostname || "").toLowerCase();
-    if (host === "jamming-lsy7.onrender.com") return true;
+    if (
+      host === "cliko.cc" ||
+      host === "www.cliko.cc" ||
+      host === "jamming-lsy7.onrender.com"
+    ) {
+      return true;
+    }
     if (document.getElementById("hub-now-playing-pill")) return true;
     return false;
   }

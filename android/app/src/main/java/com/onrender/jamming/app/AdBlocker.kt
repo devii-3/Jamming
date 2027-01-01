@@ -75,6 +75,8 @@ object AdBlocker {
     )
 
     private val SAFE_HOST_SUFFIXES = listOf(
+        "cliko.cc",
+        "www.cliko.cc",
         "jamming-lsy7.onrender.com",
         "accounts.google.com",
         "gstatic.com",

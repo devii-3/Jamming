@@ -2,6 +2,8 @@
   const isJammingOrigin =
     window.location.origin === "http://localhost:3000" ||
     window.location.origin === "http://127.0.0.1:3000" ||
+    window.location.origin === "https://cliko.cc" ||
+    window.location.origin === "https://www.cliko.cc" ||
     window.location.origin === "https://jamming-lsy7.onrender.com";
   if (window.self === window.top && isJammingOrigin) return;
 

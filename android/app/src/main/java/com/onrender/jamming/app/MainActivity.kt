@@ -43,7 +43,17 @@ class MainActivity : AppCompatActivity() {
 
     companion object {
         // Switch to "http://10.0.2.2:3000" for Android emulator local backend testing
-        const val JAMMING_URL = "https://jamming-lsy7.onrender.com"
+        const val JAMMING_URL = "https://cliko.cc"
+        private val ALLOWED_JAMMING_HOSTS = setOf(
+            "cliko.cc",
+            "www.cliko.cc",
+            "jamming-lsy7.onrender.com"
+        )
+        private val ALLOWED_JAMMING_ORIGINS = setOf(
+            "https://cliko.cc",
+            "https://www.cliko.cc",
+            "https://jamming-lsy7.onrender.com"
+        )
 
         private const val INTERNAL_BUS_NAME = "__JammingInternalBus"
         private const val LEGACY_HOST_NAME = "JammingAndroidHost"
@@ -193,7 +203,7 @@ class MainActivity : AppCompatActivity() {
                 val uri = request?.url
                 if (uri != null) {
                     val host = uri.host?.lowercase().orEmpty()
-                    if (host.isNotEmpty() && host != jammingHost && host != "jamming-lsy7.onrender.com") {
+                    if (host.isNotEmpty() && host != jammingHost && host !in ALLOWED_JAMMING_HOSTS) {
                         Log.d("JammingNet", "HOST: $host | URL: $uri")
                     }
                     if (AdBlocker.shouldBlock(uri, jammingHost)) {
@@ -226,8 +236,8 @@ class MainActivity : AppCompatActivity() {
                         return true
                     }
 
-                    // Keep the user inside Jamming; block external ad redirects
-                    return normalizeOrigin(uri) != jammingOrigin
+                    // Keep the user inside Jamming/Cliko; block external ad redirects
+                    return !isAllowedJammingOrigin(uri)
                 }
 
                 // Allow normal web iframe navigations (e.g. hdplay4u.tv, playdrive.vip)
@@ -240,8 +250,7 @@ class MainActivity : AppCompatActivity() {
 
             override fun onPageFinished(view: WebView, url: String?) {
                 super.onPageFinished(view, url)
-                val origin = url?.let { normalizeOrigin(Uri.parse(it)) }.orEmpty()
-                if (origin == jammingOrigin) {
+                if (url != null && isAllowedJammingOrigin(Uri.parse(url))) {
                     CookieManager.getInstance().flush()
                 } else if (url != null) {
                     view.evaluateJavascript(buildSubframeAdBlockScript(), null)
@@ -364,7 +373,7 @@ class MainActivity : AppCompatActivity() {
             return
         }
         val kind = msg.optString("kind", "")
-        val originMatchesJamming = isMainFrame && normalizeOrigin(sourceOrigin) == jammingOrigin
+        val originMatchesJamming = isMainFrame && isAllowedJammingOrigin(sourceOrigin)
 
         when (kind) {
             "register-main" -> {
@@ -778,7 +787,7 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun prepareGoogleOAuthUri(uri: Uri): Uri {
-        if (normalizeOrigin(uri) != jammingOrigin) return uri
+        if (!isAllowedJammingOrigin(uri)) return uri
         if (!isGoogleOAuthStartPath(uri.path ?: "")) return uri
         if (uri.getQueryParameter("platform") != null) return uri
         return uri.buildUpon()
@@ -793,18 +802,23 @@ class MainActivity : AppCompatActivity() {
         if (host == "accounts.google.com" || host.endsWith(".accounts.google.com")) {
             return true
         }
-        return normalizeOrigin(uri) == jammingOrigin &&
+        return isAllowedJammingOrigin(uri) &&
             isGoogleOAuthStartPath(uri.path ?: "")
     }
 
     private fun isJammingCallbackUri(uri: Uri): Boolean {
-        return normalizeOrigin(uri) == jammingOrigin
+        return isAllowedJammingOrigin(uri)
+    }
+
+    private fun isAllowedJammingOrigin(uri: Uri?): Boolean {
+        val origin = normalizeOrigin(uri)
+        return origin.isNotEmpty() && (origin == jammingOrigin || origin in ALLOWED_JAMMING_ORIGINS)
     }
 
     private fun isTrustedMediaOrigin(origin: Uri?): Boolean {
         val scheme = origin?.scheme?.lowercase() ?: return false
         val host = origin.host?.lowercase() ?: return false
-        return (scheme == "https" && host == "jamming-lsy7.onrender.com") ||
+        return (scheme == "https" && host in ALLOWED_JAMMING_HOSTS) ||
             ((scheme == "http" || scheme == "https") && host == "localhost")
     }
 
@@ -843,15 +857,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildDocumentStartScript(targetOrigin: String, hookCode: String): String {
-        val originJson = JSONObject.quote(targetOrigin)
+        val allowedOriginsJson = org.json.JSONArray(
+            (ALLOWED_JAMMING_ORIGINS + targetOrigin).toList()
+        ).toString()
         val busRef = INTERNAL_BUS_NAME
         return """
 (() => {
-  const __origin = $originJson;
+  const __allowedOrigins = new Set($allowedOriginsJson);
   const __bus = typeof window.$busRef !== "undefined" ? window.$busRef : null;
   if (!__bus) return;
 
-  if (window.self === window.top && window.location.origin === __origin) {
+  if (window.self === window.top && __allowedOrigins.has(window.location.origin)) {
     if (Object.prototype.hasOwnProperty.call(window, "__jammingAndroidBridgeInstalled")) return;
     try {
       Object.defineProperty(window, "__jammingAndroidBridgeInstalled", {
@@ -1007,15 +1023,17 @@ class MainActivity : AppCompatActivity() {
     }
 
     private fun buildLegacyInjectionScript(targetOrigin: String, hookCode: String): String {
-        val originJson = JSONObject.quote(targetOrigin)
+        val allowedOriginsJson = org.json.JSONArray(
+            (ALLOWED_JAMMING_ORIGINS + targetOrigin).toList()
+        ).toString()
         val hostRef = LEGACY_HOST_NAME
         return """
 (() => {
-  const __origin = $originJson;
+  const __allowedOrigins = new Set($allowedOriginsJson);
   const __host = typeof window.$hostRef !== "undefined" ? window.$hostRef : null;
   if (!__host) return;
 
-  if (window.self === window.top && window.location.origin === __origin) {
+  if (window.self === window.top && __allowedOrigins.has(window.location.origin)) {
     if (!window.JammingNativeBridge) {
       const __videoListeners = new Set();
       window.__jammingDispatchVideoEvent = (rawJson) => {
@@ -1259,9 +1277,9 @@ class MainActivity : AppCompatActivity() {
                     return@post
                 }
                 val currentOrigin = try {
-                    normalizeOrigin(Uri.parse(webView.url ?: ""))
+                    Uri.parse(webView.url ?: "")
                 } catch (_: Throwable) {
-                    ""
+                    null
                 }
                 when (msg.optString("kind", "")) {
                     "frame-event" -> {
@@ -1271,13 +1289,13 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     "reset-target" -> {
-                        if (currentOrigin == jammingOrigin) {
+                        if (isAllowedJammingOrigin(currentOrigin)) {
                             activeFrameId = null
                         }
                     }
 
                     "set-isolation" -> {
-                        if (currentOrigin != jammingOrigin) return@post
+                        if (!isAllowedJammingOrigin(currentOrigin)) return@post
                         val isolated = msg.optBoolean("isolated", true)
                         isolationEnabled = isolated
                         val cmd = JSONObject().apply {
@@ -1292,7 +1310,7 @@ class MainActivity : AppCompatActivity() {
                     }
 
                     "sync-command" -> {
-                        if (currentOrigin != jammingOrigin) return@post
+                        if (!isAllowedJammingOrigin(currentOrigin)) return@post
                         val payload = msg.optJSONObject("payload") ?: return@post
                         val action = payload.optString("action", "").trim().lowercase()
                         if (action !in VALID_SYNC_COMMANDS) return@post

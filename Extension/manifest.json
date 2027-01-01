@@ -49,7 +49,9 @@
       "matches": [
         "http://localhost/*",
         "http://127.0.0.1/*",
-        "https://jamming-lsy7.onrender.com/*"
+        "https://jamming-lsy7.onrender.com/*",
+        "https://cliko.cc/*",
+        "https://www.cliko.cc/*"
       ],
       "run_at": "document_idle",
       "js": ["jamming-bridge.js"]

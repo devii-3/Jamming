@@ -14,6 +14,8 @@
       "initiatorDomains": [
         "localhost",
         "127.0.0.1",
+        "cliko.cc",
+        "www.cliko.cc",
         "jamming-lsy7.onrender.com"
       ],
       "resourceTypes": ["sub_frame"]

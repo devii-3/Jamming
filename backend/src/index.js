@@ -9,6 +9,7 @@
         import os from "os";
         import { fileURLToPath } from "url";
         import cors from "cors";
+        import compression from "compression";
         import { Server } from "socket.io";
         import ImageKit from "@imagekit/nodejs";
         import passport from "passport";
@@ -298,9 +299,8 @@
         async function buildEnrichedProfilePayload(user, { viewerId = "", onlineSet = null, isSelf = false } = {}) {
             const base = isSelf ? formatUserResponse(user) : formatPublicProfileResponse(user);
             const userId = user.userId;
-            const isSocketOnline = onlineSet
-                ? onlineSet.has(userId)
-                : (await io.in(`user:${userId}`).fetchSockets()).length > 0;
+            const userSockets = onlineSet ? null : await io.in(`user:${userId}`).fetchSockets();
+            const isSocketOnline = onlineSet ? onlineSet.has(userId) : userSockets.length > 0;
             const realPresence = normalizePresenceValue(user.presence);
             const showActivity = getUserShowActivity(user);
             const visibleOnline = Boolean(isSocketOnline && realPresence !== "ghosted");
@@ -308,7 +308,7 @@
 
             let activity = null;
             if (isSocketOnline && realPresence !== "ghosted" && showActivity) {
-                const rawActivity = await buildUserLiveActivity(userId);
+                const rawActivity = await buildUserLiveActivity(userId, null, userSockets);
                 activity = rawActivity ? await decorateActivityForViewer(rawActivity, viewerId) : null;
             }
 
@@ -2327,6 +2327,18 @@
         }
 
         app.use(
+        compression({
+            filter: (req, res) => {
+            if (req.headers["x-no-compression"]) return false;
+            const reqPath = req.path || "";
+            if (reqPath === "/api/media/proxy" || reqPath.startsWith("/socket.io")) {
+                return false;
+            }
+            return compression.filter(req, res);
+            },
+        })
+        );
+        app.use(
         cors({
             origin: isAllowedCorsOrigin,
             credentials: true,
@@ -2689,7 +2701,11 @@
         // 2c-0. Verify active session cookie and restore current user
         app.get("/api/auth/me", requireSessionUser, async (req, res) => {
         try {
-            const user = await User.findOne({ userId: req.authUserId });
+            const user = await User.findOne({ userId: req.authUserId })
+            .select(
+                "userId fullName profilePic bannerUrl username pronouns country status presence website socialLinks favoriteGenre bio spotifyRefreshToken spotifyAccessToken spotifyDisplayName spotify privacy email phone provider mfaEnabled passwordHash salt friends blockedUsers sentFriendRequests friendRequests createdAt"
+            )
+            .lean();
             if (!user) {
             return res.status(401).json({ error: "Authentication required." });
             }
@@ -3196,16 +3212,52 @@
         // --- SPOTIFY OAUTH 2.0 & CURRENTLY PLAYING ---
         const SPOTIFY_SCOPES = "user-read-currently-playing user-read-playback-state";
 
+        function getRequestAllowedOrigin(req) {
+        const host = req?.get?.("host");
+        if (!host) return "";
+        const proto = String(req.headers?.["x-forwarded-proto"] || req.protocol || "https")
+            .split(",")[0]
+            .trim()
+            .toLowerCase();
+        try {
+            const normalized = new URL(`${proto}://${host}`).origin;
+            if (
+            ALLOWED_CORS_ORIGINS.has(normalized) ||
+            isLocalOrLanHostname(extractHostnameFromHostHeader(host))
+            ) {
+            return normalized.replace(/\/$/, "");
+            }
+        } catch {}
+        return "";
+        }
+
+        function getOAuthCallbackUrl(req, callbackPath) {
+        const allowedOrigin = getRequestAllowedOrigin(req);
+        if (allowedOrigin) {
+            return `${allowedOrigin}${callbackPath}`;
+        }
+        const fallbackOrigin = (
+            process.env.BASE_URL ||
+            process.env.APP_URL ||
+            process.env.CLIENT_URL ||
+            process.env.RENDER_EXTERNAL_URL ||
+            (req ? `${req.protocol}://${req.get("host")}` : "")
+        ).replace(/\/$/, "");
+        return fallbackOrigin ? `${fallbackOrigin}${callbackPath}` : callbackPath;
+        }
+
         function getSpotifyConfig(req) {
         const clientId = (process.env.SPOTIFY_CLIENT_ID || "").trim();
         const clientSecret = (process.env.SPOTIFY_CLIENT_SECRET || "").trim();
-        const origin = (
+        const allowedReqOrigin = getRequestAllowedOrigin(req);
+        const fallbackOrigin = (
             APP_URL ||
             (req ? `${req.protocol}://${req.get("host")}` : "")
         ).replace(/\/$/, "");
-        const redirectUri =
-            (process.env.SPOTIFY_REDIRECT_URI || process.env.SPOTIFY_REDIRECT_URL || "").trim() ||
-            (origin ? `${origin}/auth/spotify/callback` : "");
+        const redirectUri = allowedReqOrigin
+            ? `${allowedReqOrigin}/auth/spotify/callback`
+            : (process.env.SPOTIFY_REDIRECT_URI || process.env.SPOTIFY_REDIRECT_URL || "").trim() ||
+            (fallbackOrigin ? `${fallbackOrigin}/auth/spotify/callback` : "");
         return { clientId, clientSecret, redirectUri };
         }
 
@@ -3542,28 +3594,9 @@
             res.status(500).json({ error: err.message });
         }
         });
-        const getGoogleRedirectUri = (req) => {
-        const host = req?.get?.("host");
-        if (host) {
-            const proto = String(req.headers?.["x-forwarded-proto"] || req.protocol || "https")
-            .split(",")[0]
-            .trim();
-            const reqOrigin = `${proto}://${host}`;
-            if (
-            ALLOWED_CORS_ORIGINS.has(reqOrigin) ||
-            isLocalOrLanHostname(extractHostnameFromHostHeader(host))
-            ) {
-            return `${reqOrigin.replace(/\/$/, "")}/api/auth/google/callback`;
-            }
-        }
-        const origin =
-            process.env.BASE_URL ||
-            process.env.APP_URL ||
-            process.env.CLIENT_URL ||
-            process.env.RENDER_EXTERNAL_URL ||
-            `${req.protocol}://${req.get("host")}`;
-        return `${origin.replace(/\/$/, "")}/api/auth/google/callback`;
-        };
+        const getGoogleRedirectUri = (req) => getOAuthCallbackUrl(req, "/api/auth/google/callback");
+        const getGitHubRedirectUri = (req) => getOAuthCallbackUrl(req, "/api/auth/github/callback");
+        const getAppleRedirectUri = (req) => getOAuthCallbackUrl(req, "/api/auth/apple/callback");
 
         function sendOAuthPopupResult(req, res, user) {
         setJammingSessionCookie(req, res, user.userId);
@@ -3795,19 +3828,32 @@
         if (!githubEnabled) {
             return res.status(501).send("Add GITHUB_CLIENT_ID and GITHUB_CLIENT_SECRET in backend/.env");
         }
-        passport.authenticate("github", { scope: ["user:email"], session: false })(req, res, next);
+        passport.authenticate("github", {
+            scope: ["user:email"],
+            session: false,
+            callbackURL: getGitHubRedirectUri(req),
+        })(req, res, next);
         });
 
-        app.get("/api/auth/github/callback", handleOAuthCallback("github", githubEnabled, "GitHub"));
+        app.get(
+        "/api/auth/github/callback",
+        handleOAuthCallback("github", githubEnabled, "GitHub", getGitHubRedirectUri)
+        );
 
         app.get("/api/auth/apple", (req, res, next) => {
         if (!appleEnabled) {
             return res.status(501).send("Add Apple OAuth credentials in backend/.env");
         }
-        passport.authenticate("apple", { session: false })(req, res, next);
+        passport.authenticate("apple", {
+            session: false,
+            callbackURL: getAppleRedirectUri(req),
+        })(req, res, next);
         });
 
-        app.post("/api/auth/apple/callback", handleOAuthCallback("apple", appleEnabled, "Apple"));
+        app.post(
+        "/api/auth/apple/callback",
+        handleOAuthCallback("apple", appleEnabled, "Apple", getAppleRedirectUri)
+        );
 
         // --- ROOM & MESSAGING ROUTES ---
 
@@ -3935,7 +3981,11 @@
             const rawQuery = typeof req.query?.q === "string" ? req.query.q.trim().slice(0, 60) : "";
             const queryLower = rawQuery.toLowerCase();
 
-            const allRooms = await Room.find({}).lean();
+            const allRooms = await Room.find({})
+                .select(
+                    "publicId roomCode roomName ownerId isLocked participants mediaUrl mediaType mediaTitle mediaThumbnail mediaMeta localFileName playback updatedAt"
+                )
+                .lean();
             const activeEntries = [];
 
             for (const room of allRooms) {
@@ -4028,25 +4078,14 @@
                         if (cachedMeta && Date.now() - cachedMeta.at < ROOM_MEDIA_META_CACHE_TTL_MS) {
                             mediaMeta = cachedMeta.meta;
                         } else if (!room.mediaMeta?.title || looksLikeRawUrlOrId(room.mediaMeta.title)) {
-                            mediaMeta = await resolveRoomMediaMeta({
-                                mediaUrl: room.mediaUrl || "",
+                            refreshRoomMediaMetaInBackground(
+                                room.roomCode,
+                                room.mediaUrl || "",
                                 mediaType,
-                                localFileName: room.localFileName || "",
-                                providedTitle: room.mediaTitle || "",
-                                providedPoster: room.mediaThumbnail || "",
-                            });
-                            if (mediaMeta?.title) {
-                                Room.updateOne(
-                                    { roomCode: room.roomCode, mediaUrl: room.mediaUrl || "" },
-                                    {
-                                        $set: {
-                                            mediaTitle: mediaMeta.title,
-                                            mediaThumbnail: mediaMeta.poster || "",
-                                            mediaMeta,
-                                        },
-                                    }
-                                ).catch(() => {});
-                            }
+                                room.localFileName || "",
+                                room.mediaTitle || "",
+                                room.mediaThumbnail || ""
+                            );
                         }
                     }
 
@@ -4806,7 +4845,9 @@
         try {
             const userId = req.authUserId;
 
-            const currentUser = await User.findOne({ userId }).lean();
+            const currentUser = await User.findOne({ userId })
+            .select("userId friends blockedUsers")
+            .lean();
             if (!currentUser) return res.status(404).json({ error: "User account not found." });
 
             const blockedSet = new Set(
