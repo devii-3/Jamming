@@ -568,6 +568,7 @@ function buildInjectedScript(hookCode, token, targetOrigin, dispatchKey) {
   };
   const chrome = {
     runtime: {
+      id: "jamming-desktop-hook",
       sendMessage: __sendToTop,
       onMessage: {
         addListener: (fn) => {

@@ -117,6 +117,14 @@
       return;
     }
 
+    if (event.data?.source === "JAMMING_SET_ISOLATION") {
+      safeSendMessage({
+        type: "JAMMING_SET_ISOLATION",
+        isolated: event.data.isolated !== false,
+      });
+      return;
+    }
+
     if (event.data?.source === "JAMMING_APP_SYNC") {
       safeSendMessage({
         type: "JAMMING_REMOTE_COMMAND",
@@ -130,11 +138,7 @@
       const url = typeof event.data.url === "string" ? event.data.url.trim() : "";
       if (!url) return;
       postToApp({ action: "tab-opening", externalTabOpen: true, pageUrl: url });
-      safeSendMessage({ type: "JAMMING_OPEN_EXTERNAL_TAB", url }, (resp) => {
-        if (resp?.ok) {
-          postToApp({ action: "tab-opened", externalTabOpen: true, pageUrl: url });
-        }
-      });
+      safeSendMessage({ type: "JAMMING_OPEN_EXTERNAL_TAB", url });
     }
   });
 

@@ -33,14 +33,48 @@
     return true;
   }
 
+  const discoveredShadowRoots = new Set();
+
+  function discoverShadowRootsInSubtree(node) {
+    if (!node || typeof node.querySelectorAll !== "function") {
+      if (node && node.shadowRoot && !discoveredShadowRoots.has(node.shadowRoot)) {
+        discoveredShadowRoots.add(node.shadowRoot);
+        observeRoot(node.shadowRoot);
+        discoverShadowRootsInSubtree(node.shadowRoot);
+      }
+      return;
+    }
+    if (node.shadowRoot && !discoveredShadowRoots.has(node.shadowRoot)) {
+      discoveredShadowRoots.add(node.shadowRoot);
+      observeRoot(node.shadowRoot);
+      discoverShadowRootsInSubtree(node.shadowRoot);
+    }
+    node.querySelectorAll("*").forEach((el) => {
+      if (el.shadowRoot && !discoveredShadowRoots.has(el.shadowRoot)) {
+        discoveredShadowRoots.add(el.shadowRoot);
+        observeRoot(el.shadowRoot);
+        discoverShadowRootsInSubtree(el.shadowRoot);
+      }
+    });
+  }
+
   function observeRoot(root) {
     if (!root || observedRoots.has(root)) return;
     observedRoots.add(root);
     let scanTimer = null;
     try {
       new MutationObserver((mutations) => {
-        if (!mutations.some((m) => m.addedNodes && m.addedNodes.length > 0)) return;
-        if (scanTimer) return;
+        let added = false;
+        for (const m of mutations) {
+          if (!m.addedNodes || m.addedNodes.length === 0) continue;
+          added = true;
+          for (const node of m.addedNodes) {
+            if (node.nodeType === 1) {
+              discoverShadowRootsInSubtree(node);
+            }
+          }
+        }
+        if (!added || scanTimer) return;
         scanTimer = setTimeout(() => {
           scanTimer = null;
           scanVideos(root);
@@ -55,12 +89,15 @@
   function collectAllVideos(root, result = []) {
     if (!root || typeof root.querySelectorAll !== "function") return result;
     root.querySelectorAll("video").forEach((v) => result.push(v));
-    root.querySelectorAll("*").forEach((el) => {
-      if (el.shadowRoot) {
-        observeRoot(el.shadowRoot);
-        collectAllVideos(el.shadowRoot, result);
+    if (root === document) {
+      for (const sr of Array.from(discoveredShadowRoots)) {
+        if (!sr?.host?.isConnected) {
+          discoveredShadowRoots.delete(sr);
+          continue;
+        }
+        sr.querySelectorAll("video").forEach((v) => result.push(v));
       }
-    });
+    }
     return result;
   }
 
@@ -308,12 +345,15 @@ video[${ISOLATED_ATTR}="true"] {
   function collectAllIframes(root, result = []) {
     if (!root || typeof root.querySelectorAll !== "function") return result;
     root.querySelectorAll("iframe").forEach((f) => result.push(f));
-    root.querySelectorAll("*").forEach((el) => {
-      if (el.shadowRoot) {
-        observeRoot(el.shadowRoot);
-        collectAllIframes(el.shadowRoot, result);
+    if (root === document) {
+      for (const sr of Array.from(discoveredShadowRoots)) {
+        if (!sr?.host?.isConnected) {
+          discoveredShadowRoots.delete(sr);
+          continue;
+        }
+        sr.querySelectorAll("iframe").forEach((f) => result.push(f));
       }
-    });
+    }
     return result;
   }
 
@@ -473,6 +513,7 @@ video[${ISOLATED_ATTR}="true"] {
   if (document.documentElement) {
     observeRoot(document.documentElement);
   }
+  discoverShadowRootsInSubtree(document);
   scanVideos(document);
   if (shouldRunIsolationHere) {
     updateIsolation();

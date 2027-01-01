@@ -11,7 +11,8 @@
         const popup = btn.querySelector(".notif-popup");
         if (!popup) return;
 
-        // Close any other open notification popup first
+        // Close any open profile dropdowns and other notification popups first
+        document.querySelectorAll(".logo.open").forEach((el) => el.classList.remove("open"));
         document.querySelectorAll(".notif-popup").forEach((p) => {
             if (p !== popup) p.classList.remove("show");
         });

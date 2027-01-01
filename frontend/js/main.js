@@ -776,6 +776,10 @@ window.addEventListener("DOMContentLoaded", () => {
   const roomMobNotifsPanel = document.getElementById("room-mob-notifs-panel");
   const roomMobNotifsList = document.getElementById("room-mob-notifs-list");
   const roomMobNotifsEmpty = document.getElementById("room-mob-notifs-empty");
+  const roomMobSocialBtn = document.getElementById("room-mob-social-btn");
+  const roomMobAccountBtn = document.getElementById("room-mob-account-btn");
+  const roomMobSettingsBtn = document.getElementById("room-mob-settings-btn");
+  const roomMobLogoutBtn = document.getElementById("room-mob-logout-btn");
   let isRoomMobileMenuOpen = false;
   let copyMobRoomCodeTimer = null;
   const roomParticipants = document.getElementById("room-participants");
@@ -824,6 +828,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let callStatusTimer = null;
   let autoplayUnlockBound = false;
   let needsCallResync = false;
+  let needsStudyResync = false;
   let remoteBubbleController = null;
   let localBubbleController = null;
 
@@ -1240,8 +1245,23 @@ window.addEventListener("DOMContentLoaded", () => {
     return pathname;
   }
 
+  function getRoomRoutePath(roomCode, mode = "hub") {
+    const base = `/room/${roomCode}`;
+    if (mode === "watch") return `${base}/watch`;
+    if (mode === "study") return `${base}/study`;
+    return base;
+  }
+
   function getBaseAppPath() {
-    if (activeRoomCode) return `/room/${activeRoomCode}`;
+    if (activeRoomCode) {
+      if (typeof isHubModeActive === "function" && !isHubModeActive()) {
+        return getRoomRoutePath(activeRoomCode, "watch");
+      }
+      if (window.__jammingRoomHub?.isStudyOpen?.()) {
+        return getRoomRoutePath(activeRoomCode, "study");
+      }
+      return getRoomRoutePath(activeRoomCode, "hub");
+    }
     if (activeSocialView) {
       return activeDmFriendId ? `/social/${encodeURIComponent(activeDmFriendId)}` : "/social";
     }
@@ -1374,12 +1394,13 @@ window.addEventListener("DOMContentLoaded", () => {
     try {
       const seq = ++routeNavSeq;
       const path = normalizeRoutePath(rawPath);
-      const roomMatch = path.match(/^\/room\/([^/]+)$/);
+      const roomMatch = path.match(/^\/room\/([^/]+)(?:\/(study|watch))?$/i);
+      const roomMode = roomMatch?.[2] ? roomMatch[2].toLowerCase() : "hub";
       const socialMatch = path.match(/^\/social(?:\/([^/]+))?$/);
 
       if ((path === "/account" || path === "/settings" || roomMatch || socialMatch) && !currentUser) {
         if (roomMatch && /^\d{6}$/.test(roomMatch[1])) {
-          pendingPostAuthRoute = `/room/${roomMatch[1]}`;
+          pendingPostAuthRoute = getRoomRoutePath(roomMatch[1], roomMode);
         } else if (socialMatch) {
           pendingPostAuthRoute = socialMatch[1] ? `/social/${socialMatch[1]}` : "/social";
         }
@@ -1553,13 +1574,20 @@ window.addEventListener("DOMContentLoaded", () => {
           return;
         }
 
+        const canonicalRoomPath = getRoomRoutePath(roomId, roomMode);
+        if (normalizeRoutePath(window.location.pathname) !== canonicalRoomPath) {
+          window.history.replaceState({}, "", canonicalRoomPath);
+        }
+
         if (activeRoomCode === roomId) {
           if (section1) section1.style.display = "none";
           if (section2) section2.style.display = "block";
+          applyRoomSubMode(roomMode);
           return;
         }
 
         await joinRoomByCode(roomId, null, {
+          targetMode: roomMode,
           shouldAbort: () => seq !== routeNavSeq,
           onError: (errMsg) => {
             if (seq !== routeNavSeq) return;
@@ -2363,7 +2391,7 @@ window.addEventListener("DOMContentLoaded", () => {
         updateProfileUI();
         renderNotificationsPopup();
         if (!prevUserId || prevUserId !== serverUser.userId) {
-          socket.emit("register-user");
+          socket.emit("register-user", { userId: serverUser.userId });
         }
         if (
           profileViewModal?.classList.contains("active") &&
@@ -2406,13 +2434,16 @@ window.addEventListener("DOMContentLoaded", () => {
     updateProfileUI();
     renderNotificationsPopup();
     if (currentUser?.userId) {
+      socket.auth = { userId: currentUser.userId };
       socket.disconnect();
       socket.connect();
     }
     renderSpotifyAccountCard();
     returnToLoginView();
     loginSection?.classList.remove("active");
-    applyRandomBackground(true);
+    if (!localStorage.getItem(CUSTOM_BG_STORAGE_KEY)) {
+      applyRandomBackground(true);
+    }
     stopSpotifyPolling();
     if (pendingPostAuthRoute) {
       const nextRoute = pendingPostAuthRoute;
@@ -2476,6 +2507,8 @@ window.addEventListener("DOMContentLoaded", () => {
     clearRoomTypingUsers();
     roomParticipantMicState.clear();
     roomActiveCallers.clear();
+    if (typeof syncRoomCallLiveIndicator === "function") syncRoomCallLiveIndicator();
+    if (typeof cleanupBookShareOnRoomExit === "function") cleanupBookShareOnRoomExit();
     hostPendingJoinRequests.clear();
     renderHostJoinRequestsStack();
     partnerUserId = null;
@@ -4584,8 +4617,15 @@ window.addEventListener("DOMContentLoaded", () => {
   clearLocalCacheBtn?.addEventListener("click", () => {
     localStorage.removeItem(SETTINGS_STORAGE_KEY);
     localStorage.removeItem("jamming_bg_index");
+    localStorage.removeItem(CUSTOM_BG_STORAGE_KEY);
+    localStorage.removeItem(CHAT_SETTINGS_STORAGE_KEY);
     appSettings = { ...DEFAULT_SETTINGS };
+    chatSettings = {
+      ...DEFAULT_CHAT_SETTINGS,
+      defaultWallpaper: { ...DEFAULT_CHAT_SETTINGS.defaultWallpaper },
+    };
     applyLivePreferences();
+    applyDefaultAppWallpaper();
     if (clearCacheStatus) {
       clearCacheStatus.textContent = "Cache cleared!";
       clearTimeout(clearCacheTimer);
@@ -4687,7 +4727,7 @@ window.addEventListener("DOMContentLoaded", () => {
   let perksTimer = null;
   explorePerksBtn?.addEventListener("click", () => {
     if (!premiumPerksStatus) return;
-    premiumPerksStatus.textContent = "Jamming Pro invites open soon!";
+    premiumPerksStatus.textContent = "Cliko Pro invites open soon!";
     clearTimeout(perksTimer);
     perksTimer = setTimeout(() => {
       premiumPerksStatus.textContent = "";
@@ -4959,9 +4999,6 @@ window.addEventListener("DOMContentLoaded", () => {
     const data = await res.json().catch(() => ({}));
     if (res.ok && data.user) {
       return { ok: true, user: { ...currentUser, ...data.user } };
-    }
-    if (res.status === 404) {
-      return { ok: true, user: { ...currentUser, ...fields } };
     }
     return { ok: false, error: data.error || "Could not update account." };
   }
@@ -5461,8 +5498,6 @@ window.addEventListener("DOMContentLoaded", () => {
 
         if (res.ok && data.user) {
           currentUser = { ...currentUser, ...data.user };
-        } else if (res.status === 404) {
-          currentUser = { ...currentUser, ...payload };
         } else {
           if (pvErrorMsg) pvErrorMsg.textContent = data.error || "Could not save profile.";
           return;
@@ -5476,13 +5511,7 @@ window.addEventListener("DOMContentLoaded", () => {
         populateProfileViewModal();
       });
     } catch (_) {
-      currentUser = { ...currentUser, ...payload };
-      localStorage.setItem("jamming_user", JSON.stringify(currentUser));
-      updateProfileUI();
-      populateAccountInfoTab();
-      renderConnectionsWebsiteRow();
-      initProfileViewDraft();
-      populateProfileViewModal();
+      if (pvErrorMsg) pvErrorMsg.textContent = "Could not save profile. Please try again.";
     } finally {
       pvSaveBtn.disabled = false;
     }
@@ -5582,11 +5611,19 @@ window.addEventListener("DOMContentLoaded", () => {
         closeProfileViewModal();
         resetRoomView(true);
         resetSocialState();
+        dmNotificationItems = [];
+        roomChatHasUnread = false;
+        seenFriendRequestIds.clear();
+        uaBlockedUsers = [];
+        renderBlockedUsersList();
+        socket.emit("unregister-user");
+        socket.auth = {};
 
         localStorage.clear();
         sessionStorage.clear();
         currentUser = null;
         resetMobileNavAvatar();
+        renderNotificationsPopup();
         pendingPostAuthRoute = null;
         createModal?.classList.remove("active");
         joinModal?.classList.remove("active");
@@ -6047,6 +6084,7 @@ window.addEventListener("DOMContentLoaded", () => {
       uaBlockedUsers = [];
       renderBlockedUsersList();
       socket.emit("unregister-user");
+      socket.auth = {};
       authSessionSeq += 1;
       proxySessionReadyPromise = null;
       fetch("/api/auth/logout", { method: "POST", credentials: "include" }).catch(() => {});
@@ -7269,6 +7307,26 @@ window.addEventListener("DOMContentLoaded", () => {
     setRoomMobileMenuSubpanel(isOpen ? null : "notifs");
   });
 
+  roomMobSocialBtn?.addEventListener("click", () => {
+    setRoomMobileMenuOpen(false);
+    openRoomSocialPopup();
+  });
+
+  roomMobAccountBtn?.addEventListener("click", () => {
+    setRoomMobileMenuOpen(false);
+    navigateTo("/account");
+  });
+
+  roomMobSettingsBtn?.addEventListener("click", () => {
+    setRoomMobileMenuOpen(false);
+    navigateTo("/settings");
+  });
+
+  roomMobLogoutBtn?.addEventListener("click", () => {
+    setRoomMobileMenuOpen(false);
+    document.querySelector(".logout-trigger")?.click();
+  });
+
   roomUsersBtn?.addEventListener("click", (e) => {
     e.stopPropagation();
     setRoomMobileMenuOpen(false);
@@ -7502,7 +7560,68 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  async function enterRoom(room) {
+  function stopLocalWatchMediaSilently() {
+    stopDriftSyncLoop();
+    mediaLoadSeq++;
+    pendingSyncState = null;
+    partnerLocalFile = null;
+    pickingForPartnerPrompt = false;
+    extensionExternalTabOpen = false;
+    updateSyncedTabBadge();
+    hideLocalFileBanner();
+    destroyActivePlayer();
+  }
+
+  function applyRoomSubMode(mode, { forceSync = true } = {}) {
+    if (!activeRoomCode) return;
+    const nextMode = mode === "watch" || mode === "study" ? mode : "hub";
+    if (nextMode === "watch" || isCompactMovieOnlyViewport()) {
+      const wasWatch = !isHubModeActive();
+      if (typeof setHubStudyOpen === "function") {
+        setHubStudyOpen(false, {
+          preserveSession: true,
+          skipCloseOthers: true,
+          skipPersist: true,
+        });
+      }
+      if (typeof setHubLeftDrawer === "function") {
+        setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+      }
+      if (typeof setHubChatOpen === "function") {
+        setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+      }
+      if (typeof setHubSoundPopoverOpen === "function") setHubSoundPopoverOpen(false);
+      section2?.classList.remove("hub-mode");
+      if (typeof updateHubNowPlayingPill === "function") updateHubNowPlayingPill();
+      syncChatTopOffset();
+      startDriftSyncLoop();
+      if (forceSync && (!wasWatch || !activePlayer) && activeRoomCode) {
+        socket.emit("request-video-sync", { roomCode: activeRoomCode });
+      }
+      return;
+    }
+
+    const wasWatch = !isHubModeActive();
+    if (wasWatch || activePlayer || currentMediaUrl) {
+      stopLocalWatchMediaSilently();
+    }
+    section2?.classList.add("hub-mode");
+    if (typeof setHubSoundPopoverOpen === "function") setHubSoundPopoverOpen(false);
+    if (typeof setHubStudyOpen === "function") {
+      setHubStudyOpen(nextMode === "study", {
+        preserveSession: nextMode !== "study" ? isCompactHubViewport() : false,
+        skipPersist: true,
+      });
+    }
+    if (typeof updateHubNowPlayingPill === "function") updateHubNowPlayingPill();
+    if (typeof syncHubCallDrawerUI === "function" && hubActiveLeftDrawer === "call") {
+      syncHubCallDrawerUI();
+    }
+  }
+
+  async function enterRoom(room, targetMode = "hub") {
+    const requestedMode =
+      targetMode === "watch" || targetMode === "study" ? targetMode : "hub";
     const previousRoomCode = activeRoomCode;
     if (previousRoomCode && previousRoomCode !== room.roomCode) {
       extensionExternalTabOpen = false;
@@ -7539,9 +7658,13 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (section1) section1.style.display = "none";
     if (section2) section2.style.display = "block";
-    if (typeof enterRoomHubMode === "function") enterRoomHubMode(room);
+    if (typeof enterRoomHubMode === "function") enterRoomHubMode(room, requestedMode);
+    const isWatchActive = !section2?.classList.contains("hub-mode");
     updateMobileBottomNav();
-    const targetRoomPath = `/room/${room.roomCode}`;
+    const targetRoomPath = getRoomRoutePath(
+      room.roomCode,
+      isWatchActive ? "watch" : requestedMode
+    );
     if (normalizeRoutePath(window.location.pathname) !== targetRoomPath) {
       window.history.pushState({}, "", targetRoomPath);
     }
@@ -7550,6 +7673,7 @@ window.addEventListener("DOMContentLoaded", () => {
     clearRoomTypingUsers();
     roomParticipantMicState.clear();
     roomActiveCallers.clear();
+    if (typeof syncRoomCallLiveIndicator === "function") syncRoomCallLiveIndicator();
     hostPendingJoinRequests.clear();
     renderHostJoinRequestsStack();
     pinnedUserId = null;
@@ -7558,11 +7682,7 @@ window.addEventListener("DOMContentLoaded", () => {
     setRoomAppsOpen(false);
     closeRoomAppStage();
     setRoomQueueOpen(false);
-    if (
-      activeRoomCode &&
-      lastRestoredWatchQueueOpen &&
-      !section2?.classList.contains("hub-mode")
-    ) {
+    if (activeRoomCode && lastRestoredWatchQueueOpen && isWatchActive) {
       lastRestoredWatchQueueOpen = false;
       setRoomQueueOpen(true);
     } else {
@@ -7572,7 +7692,11 @@ window.addEventListener("DOMContentLoaded", () => {
     queueAutoAdvanceInFlight = false;
     clearTimeout(queueAutoAdvanceResetTimer);
     renderRoomQueue();
-    startDriftSyncLoop();
+    if (isWatchActive) {
+      startDriftSyncLoop();
+    } else {
+      stopDriftSyncLoop();
+    }
     if (searchInput) searchInput.value = "";
     renderedMessageIds.clear();
     renderedRoomMessages.clear();
@@ -7607,22 +7731,24 @@ window.addEventListener("DOMContentLoaded", () => {
       isMicMuted: !isMicOn,
     });
 
-    if (room.mediaUrl) {
-      const cleanMediaUrl = String(room.mediaUrl).trim();
-      const roomMediaType = typeof room.mediaType === "string" ? room.mediaType.trim() : null;
-      currentMediaUrl = sanitizeMediaHttpUrl(cleanMediaUrl) || cleanMediaUrl;
-      if (searchInput) searchInput.value = cleanMediaUrl;
-      const playbackState = room.playback ? makePlaybackSnapshot(room.playback) : null;
-      loadMediaEmbed(cleanMediaUrl, false, playbackState, roomMediaType);
-    } else if (room.mediaType === "local" && room.localFileName) {
-      partnerLocalFile = {
-        fileName: String(room.localFileName).trim(),
-        userName: String(room.localFileBy || "Partner").trim() || "Partner",
-      };
-      if (room.playback) {
-        pendingSyncState = makePlaybackSnapshot(room.playback);
+    if (isWatchActive && !section2?.classList.contains("hub-mode")) {
+      if (room.mediaUrl) {
+        const cleanMediaUrl = String(room.mediaUrl).trim();
+        const roomMediaType = typeof room.mediaType === "string" ? room.mediaType.trim() : null;
+        currentMediaUrl = sanitizeMediaHttpUrl(cleanMediaUrl) || cleanMediaUrl;
+        if (searchInput) searchInput.value = cleanMediaUrl;
+        const playbackState = room.playback ? makePlaybackSnapshot(room.playback) : null;
+        loadMediaEmbed(cleanMediaUrl, false, playbackState, roomMediaType);
+      } else if (room.mediaType === "local" && room.localFileName) {
+        partnerLocalFile = {
+          fileName: String(room.localFileName).trim(),
+          userName: String(room.localFileBy || "Partner").trim() || "Partner",
+        };
+        if (room.playback) {
+          pendingSyncState = makePlaybackSnapshot(room.playback);
+        }
+        showLocalFileBanner(partnerLocalFile.fileName, partnerLocalFile.userName);
       }
-      showLocalFileBanner(partnerLocalFile.fileName, partnerLocalFile.userName);
     }
   }
 
@@ -7634,11 +7760,14 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     }
     if (activeRoomCode && currentUser) {
-      if (hasLocalCallActive()) needsCallResync = true;
+      const localCallLive = hasLocalCallActive();
+      if (localCallLive) needsCallResync = true;
+      if (studyCamOn || studyMicOn) needsStudyResync = true;
       socket.emit("join-room", {
         roomCode: activeRoomCode,
         user: currentUser,
         isMicMuted: !isMicOn,
+        inCall: localCallLive,
       });
     }
   });
@@ -7936,7 +8065,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   // Renewed Active Rooms Discovery & Host Approval Flow
   async function joinRoomByCode(code, errorEl = joinErrorMsg, options = {}) {
-    const { shouldAbort, onError } = options;
+    const { shouldAbort, onError, targetMode = "hub" } = options;
     if (!currentUser) return false;
     if (errorEl) errorEl.textContent = "";
     try {
@@ -7960,7 +8089,7 @@ window.addEventListener("DOMContentLoaded", () => {
           onError?.(errMsg);
           return false;
         }
-        await enterRoom(data);
+        await enterRoom(data, targetMode);
         emitSpotifyStatusToRoom();
         return true;
       });
@@ -8502,7 +8631,14 @@ window.addEventListener("DOMContentLoaded", () => {
         roomCode: activeRoomCode,
         from: currentUser.userId,
         fromSocketId: socket.id,
+        callType: isVideoOn ? "video" : "voice",
       });
+      syncAllRoomPeerOffers();
+    }
+    if (needsStudyResync && (studyCamOn || studyMicOn) && currentUser) {
+      needsStudyResync = false;
+      emitStudyMediaState();
+      syncStudyOutgoingTracksToPeers();
     }
   });
 
@@ -9225,6 +9361,16 @@ window.addEventListener("DOMContentLoaded", () => {
       };
     }
 
+    const archiveMatch = url.match(/^https?:\/\/(?:www\.)?archive\.org\/details\/([^/?#]+)/i);
+    if (archiveMatch) {
+      return {
+        type: "archive",
+        platform: "ARCHIVE",
+        embedUrl: `https://archive.org/embed/${encodeURIComponent(archiveMatch[1])}`,
+        url,
+      };
+    }
+
     if (
       (parsedUrl.hostname === "soundcloud.com" || parsedUrl.hostname.endsWith(".soundcloud.com")) &&
       parsedUrl.pathname.length > 1
@@ -9619,28 +9765,30 @@ window.addEventListener("DOMContentLoaded", () => {
     lastKnownScPosSec = null;
     currentLocalFileName = "";
     setIframeSyncHintVisible(false);
-    if (activePlatform === "YOUTUBE" && activePlayer?.destroy) {
-      try { activePlayer.destroy(); } catch (_) {}
-    }
-    if (activePlayer?._hls) {
-      try { activePlayer._hls.destroy(); } catch (_) {}
-    }
-    if (activePlayer instanceof HTMLVideoElement) {
-      try {
-        activePlayer.pause();
-        activePlayer.removeAttribute("src");
-        activePlayer.load();
-      } catch (_) {}
-    }
-    if (activePlayer instanceof HTMLIFrameElement) {
-      try {
-        activePlayer.src = "about:blank";
-      } catch (_) {}
-    }
-    revokeActiveObjectUrl();
+    const playerToDestroy = activePlayer;
+    const platformToDestroy = activePlatform;
     activePlayer = null;
     activePlatform = null;
     activeMediaType = null;
+    if (platformToDestroy === "YOUTUBE" && playerToDestroy?.destroy) {
+      try { playerToDestroy.destroy(); } catch (_) {}
+    }
+    if (playerToDestroy?._hls) {
+      try { playerToDestroy._hls.destroy(); } catch (_) {}
+    }
+    if (playerToDestroy instanceof HTMLVideoElement) {
+      try {
+        playerToDestroy.pause();
+        playerToDestroy.removeAttribute("src");
+        playerToDestroy.load();
+      } catch (_) {}
+    }
+    if (playerToDestroy instanceof HTMLIFrameElement) {
+      try {
+        playerToDestroy.src = "about:blank";
+      } catch (_) {}
+    }
+    revokeActiveObjectUrl();
   }
 
   const PLAY_ICON_SVG =
@@ -10978,6 +11126,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const rawAction =
       typeof event.data.action === "string" ? event.data.action.trim().toLowerCase() : "";
     if (rawAction === "pong") {
+      if (typeof showIsolateToggleIfAvailable === "function") showIsolateToggleIfAvailable();
       return;
     }
     if (
@@ -11097,26 +11246,41 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   });
 
-  // --- OPTIONAL ELECTRON DESKTOP / ANDROID BRIDGE ---
-  if (window.JammingNativeBridge) {
-    extensionDetected = true;
-    let isPlayerIsolated = true;
-    if (toggleIsolateBtn && typeof window.JammingNativeBridge.setIsolation === "function") {
-      const renderIsolateBtn = () => {
-        toggleIsolateBtn.textContent = isPlayerIsolated ? "Full Page" : "Isolate";
-        toggleIsolateBtn.title = isPlayerIsolated
-          ? "Unhide full webpage (pick episode / switch server)"
-          : "Isolate video player edge-to-edge";
-        toggleIsolateBtn.setAttribute("aria-pressed", isPlayerIsolated ? "true" : "false");
-        toggleIsolateBtn.classList.toggle("active", !isPlayerIsolated);
-      };
-      toggleIsolateBtn.hidden = false;
-      renderIsolateBtn();
+  // --- FULL PAGE / ISOLATION TOGGLE (Desktop Bridge + Chrome Extension) ---
+  let isPlayerIsolated = true;
+  let isolateToggleBound = false;
+  function renderIsolateBtn() {
+    if (!toggleIsolateBtn) return;
+    toggleIsolateBtn.textContent = isPlayerIsolated ? "Full Page" : "Isolate";
+    toggleIsolateBtn.title = isPlayerIsolated
+      ? "Unhide full webpage (pick episode / switch server)"
+      : "Isolate video player edge-to-edge";
+    toggleIsolateBtn.setAttribute("aria-pressed", isPlayerIsolated ? "true" : "false");
+    toggleIsolateBtn.classList.toggle("active", !isPlayerIsolated);
+  }
+  function showIsolateToggleIfAvailable() {
+    if (!toggleIsolateBtn) return;
+    if (!isolateToggleBound) {
+      isolateToggleBound = true;
       toggleIsolateBtn.addEventListener("click", () => {
         isPlayerIsolated = !isPlayerIsolated;
         renderIsolateBtn();
-        window.JammingNativeBridge.setIsolation?.(isPlayerIsolated);
+        window.postMessage(
+          { source: "JAMMING_SET_ISOLATION", isolated: isPlayerIsolated },
+          window.location.origin
+        );
+        window.JammingNativeBridge?.setIsolation?.(isPlayerIsolated);
       });
+    }
+    toggleIsolateBtn.hidden = false;
+    renderIsolateBtn();
+  }
+
+  // --- OPTIONAL ELECTRON DESKTOP / ANDROID BRIDGE ---
+  if (window.JammingNativeBridge) {
+    extensionDetected = true;
+    if (typeof window.JammingNativeBridge.setIsolation === "function") {
+      showIsolateToggleIfAvailable();
     }
     window.JammingNativeBridge.onVideoEvent?.((payload) => {
       if (!payload || typeof payload !== "object") return;
@@ -11164,6 +11328,28 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   socket.on("video-synced", async ({ action, url, type, mediaType, currentTime, isPlaying, updatedAt, serverTime } = {}) => {
+    if (isHubModeActive()) {
+      if (action === "load" && url) {
+        if (typeof isPlaying === "boolean" || typeof currentTime === "number") {
+          pendingSyncState = makePlaybackSnapshot({ isPlaying, currentTime, updatedAt, serverTime });
+        }
+        return;
+      }
+      if (action === "play" || action === "pause" || action === "seek") {
+        let nextTime = currentTime;
+        if (
+          action === "play" &&
+          typeof currentTime === "number" &&
+          typeof serverTime === "number" &&
+          typeof updatedAt === "number"
+        ) {
+          nextTime = currentTime + Math.max(0, (serverTime - updatedAt) / 1000);
+        }
+        updatePendingSyncState(action, nextTime);
+      }
+      return;
+    }
+
     if (action === "load" && url) {
       const incomingType = typeof (type || mediaType) === "string" ? (type || mediaType).trim() : null;
       const loadSnap =
@@ -11240,6 +11426,11 @@ window.addEventListener("DOMContentLoaded", () => {
       clearTimeout(queueAutoAdvanceResetTimer);
       roomQueue = queue;
       renderRoomQueue();
+    }
+
+    if (isHubModeActive()) {
+      pendingSyncState = makePlaybackSnapshot(playback);
+      return;
     }
 
     const cleanUrl = typeof mediaUrl === "string" ? mediaUrl.trim() : "";
@@ -11468,6 +11659,7 @@ window.addEventListener("DOMContentLoaded", () => {
   const roomCallRingJoinBtn = document.getElementById("room-call-ring-join-btn");
   const roomCallRingDismissBtn = document.getElementById("room-call-ring-dismiss-btn");
   let activeRoomCallRing = null;
+  let roomCallRingTimeout = null;
   let lastIncomingCallChimeAt = 0;
 
   function applyVideoNaturalAspectRatio(videoEl, containerEl, fallback = "4 / 3") {
@@ -11513,6 +11705,10 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function hideRoomCallRingBanner() {
+    if (roomCallRingTimeout) {
+      clearTimeout(roomCallRingTimeout);
+      roomCallRingTimeout = null;
+    }
     activeRoomCallRing = null;
     if (roomCallRingBanner) roomCallRingBanner.hidden = true;
   }
@@ -11523,6 +11719,10 @@ window.addEventListener("DOMContentLoaded", () => {
     if (callerId && currentUser?.userId && callerId === currentUser.userId) return;
     if (typeof hasLocalCallActive === "function" && hasLocalCallActive()) return;
 
+    if (roomCallRingTimeout) {
+      clearTimeout(roomCallRingTimeout);
+      roomCallRingTimeout = null;
+    }
     const safeName = String(callerName || "Someone").trim() || "Someone";
     const safeType = callType === "video" ? "video" : "voice";
     activeRoomCallRing = { roomId: roomId || activeRoomCode, callerId, callerName: safeName, callType: safeType };
@@ -11533,6 +11733,9 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     roomCallRingBanner.hidden = false;
     playIncomingRingChimeOnce();
+    roomCallRingTimeout = setTimeout(() => {
+      hideRoomCallRingBanner();
+    }, 45000);
   }
 
   roomCallRingDismissBtn?.addEventListener("click", () => {
@@ -11718,6 +11921,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
     syncRemoteAudioSettings();
     syncChatTopOffset();
+    if (typeof syncRoomCallLiveIndicator === "function") syncRoomCallLiveIndicator();
     if (typeof syncHubCallDrawerUI === "function") syncHubCallDrawerUI();
   }
 
@@ -11801,6 +12005,10 @@ window.addEventListener("DOMContentLoaded", () => {
     const entry = roomPeerConnections.get(remoteUserId);
     if (!entry) return;
     roomPeerConnections.delete(remoteUserId);
+    if (entry.iceRestartTimer) {
+      clearTimeout(entry.iceRestartTimer);
+      entry.iceRestartTimer = null;
+    }
     if (entry.pc) {
       entry.pc.onicecandidate = null;
       entry.pc.onnegotiationneeded = null;
@@ -11841,6 +12049,54 @@ window.addEventListener("DOMContentLoaded", () => {
     pendingIceCandidates = [];
   }
 
+  function triggerRoomPeerIceRestart(entry) {
+    const pc = entry?.pc;
+    if (
+      !pc ||
+      !activeRoomCode ||
+      roomPeerConnections.get(entry.remoteUserId) !== entry ||
+      pc.signalingState === "closed"
+    ) {
+      return;
+    }
+    const now = Date.now();
+    if (entry.lastIceRestartAt && now - entry.lastIceRestartAt < 3000) return;
+    if (!hasLocalCallActive() && !roomActiveCallers.has(entry.remoteUserId)) return;
+    entry.lastIceRestartAt = now;
+    enqueueRtcSignal(entry, async () => {
+      if (pc.signalingState === "closed") return;
+      if (pc.signalingState !== "stable") {
+        entry.pendingRenegotiation = true;
+        return;
+      }
+      try {
+        entry.makingOffer = true;
+        if (typeof pc.restartIce === "function") {
+          try { pc.restartIce(); } catch (_) {}
+        }
+        const offer = await pc.createOffer({ iceRestart: true });
+        if (roomPeerConnections.get(entry.remoteUserId) !== entry || pc.signalingState !== "stable") {
+          entry.pendingRenegotiation = true;
+          return;
+        }
+        await pc.setLocalDescription(offer);
+        socket.emit("webrtc-offer", {
+          roomCode: activeRoomCode,
+          offer: pc.localDescription,
+          from: currentUser?.userId || "",
+          fromSocketId: socket.id,
+          toUserId: entry.remoteUserId,
+          toSocketId: entry.remoteSocketId || undefined,
+        });
+      } catch (err) {
+        console.error("WebRTC ICE restart error:", err);
+      } finally {
+        entry.makingOffer = false;
+        runPendingNegotiation(entry);
+      }
+    });
+  }
+
   function ensureRoomPeerEntry(remoteUserId, remoteSocketId = "") {
     if (!remoteUserId || remoteUserId === currentUser?.userId) return null;
     let entry = roomPeerConnections.get(remoteUserId);
@@ -11864,6 +12120,8 @@ window.addEventListener("DOMContentLoaded", () => {
       ignoreOffer: false,
       pendingRenegotiation: false,
       pendingIceCandidates: [],
+      iceRestartTimer: null,
+      lastIceRestartAt: 0,
       _sigQueue: Promise.resolve(),
     };
     roomPeerConnections.set(remoteUserId, entry);
@@ -11928,6 +12186,11 @@ window.addEventListener("DOMContentLoaded", () => {
         }
       }
       if (entry.stream) {
+        entry.stream.onaddtrack = () => {
+          syncAllRoomPeerMedia();
+          if (currentRoomState) renderRoomParticipantsPopover(currentRoomState);
+          updateCallUI();
+        };
         entry.stream.onremovetrack = () => {
           syncAllRoomPeerMedia();
           if (currentRoomState) renderRoomParticipantsPopover(currentRoomState);
@@ -11938,11 +12201,22 @@ window.addEventListener("DOMContentLoaded", () => {
         event.track.onunmute = () => {
           if (event.track.kind === "video" && !pinnedUserId && currentRoomState) {
             updateParticipantsBar(currentRoomState);
-            return;
+          } else {
+            syncAllRoomPeerMedia();
+            if (currentRoomState) renderRoomParticipantsPopover(currentRoomState);
+            updateCallUI();
           }
-          syncAllRoomPeerMedia();
-          if (currentRoomState) renderRoomParticipantsPopover(currentRoomState);
-          updateCallUI();
+          if (remoteUserId === partnerUserId && entry.stream) {
+            [remoteVideo, cinemaRemoteVideo].filter(Boolean).forEach((vid) => {
+              if (vid.srcObject !== entry.stream || (event.track.kind === "video" && !vid.videoWidth)) {
+                vid.srcObject = entry.stream;
+              }
+              vid.play?.().catch(() => {});
+            });
+          } else if (entry.audioEl && entry.stream) {
+            if (entry.audioEl.srcObject !== entry.stream) entry.audioEl.srcObject = entry.stream;
+            entry.audioEl.play?.().catch(() => {});
+          }
         };
         event.track.onmute = () => {
           if (currentRoomState) renderRoomParticipantsPopover(currentRoomState);
@@ -11965,14 +12239,46 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     };
 
+    pc.oniceconnectionstatechange = () => {
+      if (roomPeerConnections.get(remoteUserId) !== entry) return;
+      const state = pc.iceConnectionState;
+      if (state === "connected" || state === "completed") {
+        if (entry.iceRestartTimer) {
+          clearTimeout(entry.iceRestartTimer);
+          entry.iceRestartTimer = null;
+        }
+        wasPeerConnected = true;
+      } else if (state === "disconnected") {
+        if (!entry.iceRestartTimer) {
+          entry.iceRestartTimer = setTimeout(() => {
+            entry.iceRestartTimer = null;
+            if (
+              roomPeerConnections.get(remoteUserId) === entry &&
+              (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed")
+            ) {
+              triggerRoomPeerIceRestart(entry);
+            }
+          }, 2500);
+        }
+      } else if (state === "failed") {
+        if (entry.iceRestartTimer) {
+          clearTimeout(entry.iceRestartTimer);
+          entry.iceRestartTimer = null;
+        }
+        triggerRoomPeerIceRestart(entry);
+      }
+    };
+
     pc.onconnectionstatechange = () => {
       if (roomPeerConnections.get(remoteUserId) !== entry) return;
       if (pc.connectionState === "connected") {
         wasPeerConnected = true;
-      } else if (pc.connectionState === "failed" && hasLocalCallActive() && typeof pc.restartIce === "function") {
-        try {
-          pc.restartIce();
-        } catch (_) {}
+        if (entry.iceRestartTimer) {
+          clearTimeout(entry.iceRestartTimer);
+          entry.iceRestartTimer = null;
+        }
+      } else if (pc.connectionState === "failed") {
+        triggerRoomPeerIceRestart(entry);
       }
     };
 
@@ -12419,12 +12725,14 @@ window.addEventListener("DOMContentLoaded", () => {
   socket.on("webrtc-call-start", ({ from, fromSocketId, user } = {}) => {
     if (!activeRoomCode) return;
     if (!from || from === currentUser?.userId) return;
+    const prevCaller = roomActiveCallers.get(from);
     const wasEmpty = roomActiveCallers.size === 0;
-    const alreadyKnown = roomActiveCallers.has(from);
+    const alreadyKnown = Boolean(prevCaller);
+    const socketChanged = Boolean(fromSocketId && prevCaller?.socketId && prevCaller.socketId !== fromSocketId);
     roomActiveCallers.set(from, {
       userId: from,
-      socketId: fromSocketId || roomActiveCallers.get(from)?.socketId || "",
-      user: user || null,
+      socketId: fromSocketId || prevCaller?.socketId || "",
+      user: user || prevCaller?.user || null,
     });
     if (!alreadyKnown && wasEmpty) {
       playIncomingRingChimeOnce();
@@ -12433,12 +12741,27 @@ window.addEventListener("DOMContentLoaded", () => {
       if (fromSocketId) partnerSocketId = fromSocketId;
       partnerInCall = true;
     }
+    const existingEntry = roomPeerConnections.get(from);
+    if (existingEntry && fromSocketId) {
+      existingEntry.remoteSocketId = fromSocketId;
+    }
     showCallStatus("");
     if (currentRoomState) updateParticipantsBar(currentRoomState);
     else updateCallUI();
+    if (typeof syncRoomCallLiveIndicator === "function") syncRoomCallLiveIndicator();
     if (hasLocalCallActive() && localStream) {
       const entry = ensureRoomPeerEntry(from, fromSocketId);
-      if (entry) addLocalTracksToPeerEntry(entry);
+      if (entry) {
+        addLocalTracksToPeerEntry(entry);
+        if (
+          socketChanged ||
+          entry.pc.iceConnectionState === "disconnected" ||
+          entry.pc.iceConnectionState === "failed" ||
+          entry.pc.connectionState === "failed"
+        ) {
+          triggerRoomPeerIceRestart(entry);
+        }
+      }
     }
   });
 
@@ -12501,7 +12824,10 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!activeRoomCode || !answer || !from) return;
     const entry = roomPeerConnections.get(from);
     if (!entry?.pc) return;
-    if (fromSocketId) entry.remoteSocketId = fromSocketId;
+    if (fromSocketId) {
+      entry.remoteSocketId = fromSocketId;
+      if (from === partnerUserId) partnerSocketId = fromSocketId;
+    }
     const pc = entry.pc;
     enqueueRtcSignal(entry, async () => {
       if (pc.signalingState !== "have-local-offer") return;
@@ -12521,6 +12847,10 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!activeRoomCode || !candidate || !from || from === currentUser?.userId) return;
     const entry = ensureRoomPeerEntry(from, fromSocketId);
     if (!entry?.pc) return;
+    if (fromSocketId) {
+      entry.remoteSocketId = fromSocketId;
+      if (from === partnerUserId) partnerSocketId = fromSocketId;
+    }
     const pc = entry.pc;
     enqueueRtcSignal(entry, async () => {
       try {
@@ -12535,9 +12865,16 @@ window.addEventListener("DOMContentLoaded", () => {
     });
   });
 
-  socket.on("webrtc-call-end", ({ from, reason } = {}) => {
+  socket.on("webrtc-call-end", ({ from, fromSocketId, reason } = {}) => {
     if (!activeRoomCode) return;
     if (from && from !== currentUser?.userId) {
+      const knownSocketId =
+        roomActiveCallers.get(from)?.socketId ||
+        roomPeerConnections.get(from)?.remoteSocketId ||
+        "";
+      if (reason === "left" && fromSocketId && knownSocketId && fromSocketId !== knownSocketId) {
+        return;
+      }
       roomActiveCallers.delete(from);
       if (reason === "left") {
         roomParticipantMicState.delete(from);
@@ -12565,6 +12902,7 @@ window.addEventListener("DOMContentLoaded", () => {
         syncAllRoomPeerMedia();
         updateCallUI();
       }
+      if (typeof syncRoomCallLiveIndicator === "function") syncRoomCallLiveIndicator();
       return;
     }
     if (!partnerInCall && !remoteStream && roomPeerConnections.size === 0) return;
@@ -12573,6 +12911,7 @@ window.addEventListener("DOMContentLoaded", () => {
       closePeerConnectionOnly();
     }
     updateCallUI();
+    if (typeof syncRoomCallLiveIndicator === "function") syncRoomCallLiveIndicator();
   });
 
   socket.on("partner-spotify-status", ({ userId, track } = {}) => {
@@ -12597,11 +12936,17 @@ window.addEventListener("DOMContentLoaded", () => {
   socket.on("room-call-ended", ({ roomId } = {}) => {
     if (roomId && activeRoomCode && roomId !== activeRoomCode) return;
     hideRoomCallRingBanner();
+    if (!hasLocalCallActive()) {
+      roomActiveCallers.clear();
+    }
+    updateCallUI();
+    if (typeof syncRoomCallLiveIndicator === "function") syncRoomCallLiveIndicator();
   });
 
   socket.on("room-closed", ({ roomCode } = {}) => {
     if (!activeRoomCode || (roomCode && roomCode !== activeRoomCode)) return;
     hideRoomCallRingBanner();
+    if (typeof cleanupBookShareOnRoomExit === "function") cleanupBookShareOnRoomExit();
     partnerSpotifyTrack = null;
     renderSpotifyPresenceIndicators();
     resetRoomView(false, true);
@@ -12869,6 +13214,9 @@ window.addEventListener("DOMContentLoaded", () => {
   let dmCallStartedAt = 0;
   let dmPendingIce = [];
   let dmIncomingOffer = null;
+  let dmIncomingCallTimeout = null;
+  let dmIceRestartTimer = null;
+  let dmIceRestartAttempts = 0;
 
   const DM_MIC_ON_SVG =
     '<path d="M12 1a3 3 0 0 0-3 3v8a3 3 0 0 0 6 0V4a3 3 0 0 0-3-3z"></path><path d="M19 10v2a7 7 0 0 1-14 0v-2"></path><line x1="12" y1="19" x2="12" y2="23"></line><line x1="8" y1="23" x2="16" y2="23"></line>';
@@ -14861,6 +15209,15 @@ window.addEventListener("DOMContentLoaded", () => {
     if (hasCached) {
       dmActiveFriend = cachedEntry.friend || resolved || dmActiveFriend;
       dmMessages = cachedEntry.messages.slice();
+      if (dmActiveFriend?.friendId) {
+        markDmNotificationsRead({ senderId: dmActiveFriend.friendId });
+        if (dmActiveFriend.isSavedMessages && dmSavedConversation) {
+          dmSavedConversation.unreadCount = 0;
+        } else {
+          const match = dmConversations.find((c) => c.friendId === dmActiveFriend.friendId);
+          if (match) match.unreadCount = 0;
+        }
+      }
       renderDmHeader();
       renderDmConversationList();
       renderDmMessages();
@@ -15470,6 +15827,10 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function hideIncomingDmCallBanner() {
+    if (dmIncomingCallTimeout) {
+      clearTimeout(dmIncomingCallTimeout);
+      dmIncomingCallTimeout = null;
+    }
     dmIncomingOffer = null;
     dmPendingIce = [];
     if (dmIncomingCallBanner) dmIncomingCallBanner.hidden = true;
@@ -15604,6 +15965,11 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function endDmVoiceCall(notifyPeer = true) {
     stopDmCallTimer();
+    if (dmIceRestartTimer) {
+      clearTimeout(dmIceRestartTimer);
+      dmIceRestartTimer = null;
+    }
+    dmIceRestartAttempts = 0;
     const peerId = dmCallPeerId;
     if (notifyPeer && peerId) {
       socket.emit("dm-call-end", { toUserId: peerId });
@@ -15612,6 +15978,7 @@ window.addEventListener("DOMContentLoaded", () => {
       dmCallPc.onicecandidate = null;
       dmCallPc.ontrack = null;
       dmCallPc.onconnectionstatechange = null;
+      dmCallPc.oniceconnectionstatechange = null;
       try { dmCallPc.close(); } catch (_) {}
       dmCallPc = null;
     }
@@ -15643,10 +16010,39 @@ window.addEventListener("DOMContentLoaded", () => {
     updateDmCallBanner("");
   }
 
+  async function attemptDmIceRestart(pc) {
+    if (!pc || dmCallPc !== pc || !dmCallPeerId || pc.signalingState === "closed") return;
+    if (dmIceRestartAttempts >= 3) {
+      endDmVoiceCall(false);
+      return;
+    }
+    if (pc.signalingState !== "stable") return;
+    dmIceRestartAttempts += 1;
+    try {
+      if (typeof pc.restartIce === "function") {
+        try { pc.restartIce(); } catch (_) {}
+      }
+      const offer = await pc.createOffer({ iceRestart: true });
+      if (dmCallPc !== pc || pc.signalingState !== "stable") return;
+      await pc.setLocalDescription(offer);
+      socket.emit("dm-call-offer", {
+        toUserId: dmCallPeerId,
+        offer: pc.localDescription,
+        withVideo: dmCallWithVideo,
+        renegotiate: true,
+      });
+    } catch (_) {}
+  }
+
   function createDmPeerConnection(stream, withVideo) {
     const pc = new RTCPeerConnection(RTC_CONFIG);
     dmCallPc = pc;
     dmVideoSender = null;
+    dmIceRestartAttempts = 0;
+    if (dmIceRestartTimer) {
+      clearTimeout(dmIceRestartTimer);
+      dmIceRestartTimer = null;
+    }
     stream.getTracks().forEach((track) => {
       const sender = pc.addTrack(track, stream);
       if (track.kind === "video") dmVideoSender = sender;
@@ -15658,21 +16054,43 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     };
     pc.ontrack = (event) => {
-      const remoteStream = event.streams?.[0];
+      if (dmCallPc !== pc) return;
+      let remoteStream = event.streams?.[0];
+      if (!remoteStream && event.track) {
+        remoteStream = new MediaStream([event.track]);
+      }
       if (!remoteStream) return;
       if (dmRemoteAudio) {
-        dmRemoteAudio.srcObject = remoteStream;
+        if (dmRemoteAudio.srcObject !== remoteStream) {
+          dmRemoteAudio.srcObject = remoteStream;
+        }
         dmRemoteAudio.play?.().catch(() => {});
+      }
+      if (event.track?.kind === "audio") {
+        event.track.onunmute = () => {
+          if (dmRemoteAudio) {
+            if (dmRemoteAudio.srcObject !== remoteStream) dmRemoteAudio.srcObject = remoteStream;
+            dmRemoteAudio.play?.().catch(() => {});
+          }
+        };
       }
       if (event.track?.kind === "video" || remoteStream.getVideoTracks().length > 0) {
         dmCallRemoteHasVideo = true;
         if (dmRemoteVideo) {
-          dmRemoteVideo.srcObject = remoteStream;
+          if (dmRemoteVideo.srcObject !== remoteStream || !dmRemoteVideo.videoWidth) {
+            dmRemoteVideo.srcObject = remoteStream;
+          }
           dmRemoteVideo.play?.().catch(() => {});
         }
         if (event.track?.kind === "video") {
           event.track.onunmute = () => {
             dmCallRemoteHasVideo = true;
+            if (dmRemoteVideo) {
+              if (dmRemoteVideo.srcObject !== remoteStream || !dmRemoteVideo.videoWidth) {
+                dmRemoteVideo.srcObject = remoteStream;
+              }
+              dmRemoteVideo.play?.().catch(() => {});
+            }
             updateDmCallBanner();
           };
           event.track.onmute = () => {
@@ -15688,11 +16106,50 @@ window.addEventListener("DOMContentLoaded", () => {
         updateDmCallBanner();
       }
     };
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "connected") {
+    pc.oniceconnectionstatechange = () => {
+      if (dmCallPc !== pc) return;
+      const state = pc.iceConnectionState;
+      if (state === "connected" || state === "completed") {
+        if (dmIceRestartTimer) {
+          clearTimeout(dmIceRestartTimer);
+          dmIceRestartTimer = null;
+        }
+        dmIceRestartAttempts = 0;
         startDmCallTimer();
         updateDmCallBanner(`Connected with ${dmCallPeerName}`);
-      } else if (pc.connectionState === "failed" || pc.connectionState === "closed") {
+      } else if (state === "disconnected") {
+        if (!dmIceRestartTimer) {
+          dmIceRestartTimer = setTimeout(() => {
+            dmIceRestartTimer = null;
+            if (
+              dmCallPc === pc &&
+              (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed")
+            ) {
+              attemptDmIceRestart(pc);
+            }
+          }, 2500);
+        }
+      } else if (state === "failed") {
+        if (dmIceRestartTimer) {
+          clearTimeout(dmIceRestartTimer);
+          dmIceRestartTimer = null;
+        }
+        attemptDmIceRestart(pc);
+      }
+    };
+    pc.onconnectionstatechange = () => {
+      if (dmCallPc !== pc) return;
+      if (pc.connectionState === "connected") {
+        if (dmIceRestartTimer) {
+          clearTimeout(dmIceRestartTimer);
+          dmIceRestartTimer = null;
+        }
+        dmIceRestartAttempts = 0;
+        startDmCallTimer();
+        updateDmCallBanner(`Connected with ${dmCallPeerName}`);
+      } else if (pc.connectionState === "failed") {
+        attemptDmIceRestart(pc);
+      } else if (pc.connectionState === "closed") {
         endDmVoiceCall(false);
       }
     };
@@ -17106,7 +17563,15 @@ window.addEventListener("DOMContentLoaded", () => {
     if (!fromUserId || !offer) return;
     if (renegotiate && dmCallPc && dmCallPeerId === fromUserId) {
       try {
+        if (dmCallPc.signalingState === "have-local-offer") {
+          const polite = String(currentUser?.userId || "") < String(fromUserId);
+          if (!polite) return;
+          await dmCallPc.setLocalDescription({ type: "rollback" });
+        }
         await dmCallPc.setRemoteDescription(new RTCSessionDescription(offer));
+        while (dmPendingIce.length > 0) {
+          await dmCallPc.addIceCandidate(new RTCIceCandidate(dmPendingIce.shift())).catch(() => {});
+        }
         const answer = await dmCallPc.createAnswer();
         await dmCallPc.setLocalDescription(answer);
         if (withVideo) dmCallRemoteHasVideo = true;
@@ -17115,6 +17580,8 @@ window.addEventListener("DOMContentLoaded", () => {
           answer: dmCallPc.localDescription,
           withVideo: Boolean(withVideo),
         });
+        dmRemoteVideo?.play?.().catch(() => {});
+        dmRemoteAudio?.play?.().catch(() => {});
         updateDmCallBanner();
       } catch (_) {}
       return;
@@ -17122,6 +17589,10 @@ window.addEventListener("DOMContentLoaded", () => {
     if (dmCallPc) {
       socket.emit("dm-call-decline", { toUserId: fromUserId });
       return;
+    }
+    if (dmIncomingCallTimeout) {
+      clearTimeout(dmIncomingCallTimeout);
+      dmIncomingCallTimeout = null;
     }
     dmIncomingOffer = { fromUserId, fromName, fromProfilePic, offer, withVideo: Boolean(withVideo) };
     dmPendingIce = [];
@@ -17133,10 +17604,13 @@ window.addEventListener("DOMContentLoaded", () => {
       dmIncomingCallAvatar.src = resolveAssetSrc(fromProfilePic, "img/dev.jpg");
     }
     if (dmIncomingCallBanner) dmIncomingCallBanner.hidden = false;
+    dmIncomingCallTimeout = setTimeout(() => {
+      hideIncomingDmCallBanner();
+    }, 45000);
     if (
       !isDmFriendMuted(fromUserId) &&
       !isDndActive() &&
-      appSettings.incomingCallSound &&
+      appSettings.incomingCallSound !== false &&
       !appSettings.muteAllSounds
     ) {
       playNotificationSound("call");
@@ -17145,6 +17619,7 @@ window.addEventListener("DOMContentLoaded", () => {
 
   socket.on("dm-call-answer", async ({ fromUserId, answer, withVideo } = {}) => {
     if (!dmCallPc || dmCallPeerId !== fromUserId || !answer) return;
+    if (dmCallPc.signalingState !== "have-local-offer") return;
     try {
       await dmCallPc.setRemoteDescription(new RTCSessionDescription(answer));
       while (dmPendingIce.length > 0) {
@@ -17174,7 +17649,7 @@ window.addEventListener("DOMContentLoaded", () => {
   });
 
   socket.on("dm-call-end", ({ fromUserId } = {}) => {
-    if (dmIncomingOffer?.fromUserId === fromUserId) hideIncomingDmCallBanner();
+    if (!fromUserId || dmIncomingOffer?.fromUserId === fromUserId) hideIncomingDmCallBanner();
     if (dmCallPeerId === fromUserId) {
       endDmVoiceCall(false);
       showGlobalToast("Call ended.");
@@ -17257,13 +17732,13 @@ window.addEventListener("DOMContentLoaded", () => {
             initialPath === "/" &&
             savedView?.path &&
             savedView.path !== "/" &&
-            /^\/(?:social(?:\/[^/]+)?|account|settings|room\/\d{6})$/.test(savedView.path)
+            /^\/(?:social(?:\/[^/]+)?|account|settings|room\/\d{6}(?:\/(?:study|watch))?)$/i.test(savedView.path)
           ) {
             targetPath = savedView.path;
             window.history.replaceState({}, "", targetPath);
           }
           const normalizedTarget = normalizeRoutePath(targetPath);
-          const roomMatch = normalizedTarget.match(/^\/room\/(\d{6})$/);
+          const roomMatch = normalizedTarget.match(/^\/room\/(\d{6})(?:\/(study|watch))?$/i);
           if (roomMatch && savedView?.roomCode === roomMatch[1]) {
             restoredRoomSnapshot = savedView;
           }
@@ -17425,6 +17900,13 @@ window.addEventListener("DOMContentLoaded", () => {
   const hubDockAudioBtn = document.getElementById("hub-dock-audio-btn");
   const hubDockSoundBtn = document.getElementById("hub-dock-sound-btn");
   const hubDockCallBtn = document.getElementById("hub-dock-call-btn");
+  const hubCallLiveDot = document.getElementById("hub-call-live-dot");
+
+  function syncRoomCallLiveIndicator() {
+    const live = Boolean(activeRoomCode && (hasLocalCallActive() || roomActiveCallers.size > 0));
+    hubDockCallBtn?.classList.toggle("has-live-call", live);
+    if (hubCallLiveDot) hubCallLiveDot.hidden = !live;
+  }
   const hubDockWatchBtn = document.getElementById("hub-dock-watch-btn");
   const hubDockStudyBtn = document.getElementById("hub-dock-study-btn");
   const hubDockChatBtn = document.getElementById("hub-dock-chat-btn");
@@ -19387,6 +19869,7 @@ window.addEventListener("DOMContentLoaded", () => {
     hubDockAudioBtn?.setAttribute("aria-pressed", String(next === "audio"));
     hubDockCallBtn?.classList.toggle("is-active", next === "call" || hasLocalCallActive());
     hubDockCallBtn?.setAttribute("aria-pressed", String(next === "call"));
+    syncRoomCallLiveIndicator();
     hubDockSettingsBtn?.classList.toggle("is-active", next === "settings");
     hubDockSettingsBtn?.setAttribute("aria-pressed", String(next === "settings"));
     if (next === "call") syncHubCallDrawerUI();
@@ -20732,6 +21215,7 @@ window.addEventListener("DOMContentLoaded", () => {
     hubCallScreenBtn?.setAttribute("title", hubIsScreenSharing ? "Stop Sharing" : "Share Screen");
 
     hubDockCallBtn?.classList.toggle("is-active", hubActiveLeftDrawer === "call" || hasLocalCallActive());
+    syncRoomCallLiveIndicator();
 
     const activeCount = (hasLocalCallActive() ? 1 : 0) + roomActiveCallers.size;
     if (hubCallStatus) {
@@ -20834,7 +21318,7 @@ window.addEventListener("DOMContentLoaded", () => {
     }
   }
 
-  function enterRoomHubMode(room) {
+  function enterRoomHubMode(room, targetMode = null) {
     const compact = isCompactHubViewport();
     const isDesktop = window.innerWidth > 925 && !compact;
     const snap =
@@ -20842,6 +21326,11 @@ window.addEventListener("DOMContentLoaded", () => {
         ? restoredRoomSnapshot
         : null;
     restoredRoomSnapshot = null;
+    const explicitMode =
+      targetMode === "watch" || targetMode === "study" || targetMode === "hub"
+        ? targetMode
+        : null;
+    const resolvedMode = explicitMode || (snap?.roomMode === "watch" ? "watch" : snap?.hubOpenPanels?.studyOpen ? "study" : "hub");
 
     setHubSoundPopoverOpen(false);
     hideReportsWeekTooltip();
@@ -20860,14 +21349,14 @@ window.addEventListener("DOMContentLoaded", () => {
     hubChatUnreadCount = 0;
     hubCenterTasksDismissed = Boolean(snap?.hubOpenPanels?.centerTasksHidden);
     hubLastFocusedPanel = null;
-    lastRestoredWatchQueueOpen = Boolean(snap?.roomMode === "watch" && snap?.watchQueueOpen);
+    lastRestoredWatchQueueOpen = Boolean(resolvedMode === "watch" && snap?.watchQueueOpen);
     updateHubChatBadge();
     startHubClock();
     applyHubVolumeState();
     loadHubTasks();
     renderHubAudioList();
 
-    if (isCompactMovieOnlyViewport() || snap?.roomMode === "watch") {
+    if (isCompactMovieOnlyViewport() || resolvedMode === "watch") {
       section2?.classList.remove("hub-mode");
       setHubStudyOpen(false, { skipCloseOthers: true, skipPersist: true });
       setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
@@ -20884,13 +21373,18 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
     updateHubNowPlayingPill();
 
+    const wantStudyOpen = resolvedMode === "study";
     if (snap?.hubOpenPanels) {
       const p = snap.hubOpenPanels;
       if (compact) {
         setHubStudyOpen(false, { skipCloseOthers: true, skipPersist: true });
         setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
         setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
-        const focusPanel = p.lastFocusedPanel || null;
+        const focusPanel = wantStudyOpen
+          ? "study"
+          : p.lastFocusedPanel && p.lastFocusedPanel !== "study"
+          ? p.lastFocusedPanel
+          : null;
         if (focusPanel === "study") {
           setHubStudyOpen(true, { skipAutoOpen: true, skipPersist: true });
         } else if (focusPanel === "chat") {
@@ -20907,8 +21401,8 @@ window.addEventListener("DOMContentLoaded", () => {
           skipPersist: true,
         });
         setHubChatOpen(Boolean(p.chatOpen), { skipCloseOthers: true, skipPersist: true });
-        setHubStudyOpen(Boolean(p.studyOpen), {
-          skipAutoOpen: true,
+        setHubStudyOpen(wantStudyOpen, {
+          skipAutoOpen: !wantStudyOpen || Boolean(p.studyOpen),
           skipCloseOthers: true,
           skipPersist: true,
         });
@@ -20923,6 +21417,20 @@ window.addEventListener("DOMContentLoaded", () => {
           },
         })
       );
+      updateHubCenterTasksVisibility();
+      return;
+    }
+
+    if (wantStudyOpen) {
+      if (isDesktop) {
+        setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+        setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+        setHubStudyOpen(true, { skipCloseOthers: true, skipPersist: true });
+      } else {
+        setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
+        setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
+        setHubStudyOpen(true, { skipAutoOpen: true, skipCloseOthers: true, skipPersist: true });
+      }
       updateHubCenterTasksVisibility();
       return;
     }
@@ -20997,23 +21505,20 @@ window.addEventListener("DOMContentLoaded", () => {
   });
   hubDockStudyBtn?.addEventListener("click", () => {
     setHubSoundPopoverOpen(false);
-    setHubStudyOpen(!hubIsStudyOpen, { preserveSession: isCompactHubViewport() });
+    if (!activeRoomCode) {
+      setHubStudyOpen(!hubIsStudyOpen, { preserveSession: isCompactHubViewport() });
+      return;
+    }
+    const nextOpen = !hubIsStudyOpen;
+    navigateTo(getRoomRoutePath(activeRoomCode, nextOpen ? "study" : "hub"));
   });
   hubDockWatchBtn?.addEventListener("click", () => {
-    setHubLeftDrawer(null, false, { skipCloseOthers: true, skipPersist: true });
-    setHubChatOpen(false, { skipCloseOthers: true, skipPersist: true });
-    setHubSoundPopoverOpen(false);
-    section2?.classList.remove("hub-mode");
-    updateHubNowPlayingPill();
-    syncChatTopOffset();
-    saveViewState({ roomMode: "watch" });
+    if (!activeRoomCode) return;
+    navigateTo(getRoomRoutePath(activeRoomCode, "watch"));
   });
   hubReturnBtn?.addEventListener("click", () => {
     if (!activeRoomCode || isCompactMovieOnlyViewport()) return;
-    section2?.classList.add("hub-mode");
-    updateHubNowPlayingPill();
-    if (hubActiveLeftDrawer === "call") syncHubCallDrawerUI();
-    saveViewState({ roomMode: "hub" });
+    navigateTo(getRoomRoutePath(activeRoomCode, "hub"));
   });
 
   // Exit Room Hub cleanly into Movie section if viewport shrinks below 425px
@@ -21734,6 +22239,7 @@ window.addEventListener("DOMContentLoaded", () => {
       fetchHubStudyReports();
     },
     isHubMode: () => isHubModeActive(),
+    isStudyOpen: () => hubIsStudyOpen,
     getActiveRoomCode: () => activeRoomCode,
     getStudyHookElement: () => roomHubStudyHook,
   };
@@ -21787,6 +22293,22 @@ window.addEventListener("DOMContentLoaded", () => {
   const studyPdfZoomInBtn = document.getElementById("study-pdf-zoom-in");
   const studyPdfZoomLabel = document.getElementById("study-pdf-zoom-label");
   const studyPdfExpandBtn = document.getElementById("study-pdf-expand-btn");
+  const studyPdfShareBtn = document.getElementById("study-pdf-share-btn");
+  const studyPdfShareAnchor = document.getElementById("study-pdf-share-anchor");
+  const studyPdfSharePopover = document.getElementById("study-pdf-share-popover");
+  const studyPdfSharePill = document.getElementById("study-pdf-share-pill");
+  const studyPdfMarkerBtn = document.getElementById("study-pdf-marker-btn");
+  const studyPdfMarkerTools = document.getElementById("study-pdf-marker-tools");
+  const studyPdfUndoBtn = document.getElementById("study-pdf-undo-btn");
+  const studyPdfClearBtn = document.getElementById("study-pdf-clear-btn");
+  const studyPdfPageLayer = document.getElementById("study-pdf-page-layer");
+  const studyPdfAnnotCanvas = document.getElementById("study-pdf-annot-canvas");
+  const bookShareReqBanner = document.getElementById("book-share-request-banner");
+  const bookShareReqAvatar = document.getElementById("book-share-req-avatar");
+  const bookShareReqTitle = document.getElementById("book-share-req-title");
+  const bookShareReqFile = document.getElementById("book-share-req-file");
+  const bookShareReqAcceptBtn = document.getElementById("book-share-req-accept-btn");
+  const bookShareReqDeclineBtn = document.getElementById("book-share-req-decline-btn");
   let studyPdfIframe = document.getElementById("study-pdf-iframe");
   let studyPdfEmbed = document.getElementById("study-pdf-embed");
   const studyPdfCanvasWrap = document.getElementById("study-pdf-canvas-wrap");
@@ -22048,6 +22570,15 @@ window.addEventListener("DOMContentLoaded", () => {
   let studyPdfFeedbackTimer = null;
   let studyPdfUseEmbedFallback = false;
   let studyPdfJsRenderTask = null;
+  let studyPdfJsLoadPromise = null;
+  let studyPdfJsRenderSeq = 0;
+  let studyPdfMarkerOn = false;
+  let studyPdfMarkerColor = "#facc15";
+  let studyPdfActiveStroke = null;
+  let pendingOutgoingBookShare = null;
+  let incomingBookShareRequest = null;
+  let bookShareReqTimeout = null;
+  let activeSharedBook = null;
   let studyGroupVisible = true;
   let studyFeaturesOpen = false;
   let studyMoreMenuOpen = false;
@@ -22437,7 +22968,14 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function revokeStudyPdfEntry(entry) {
-    if (!entry?.url) return;
+    if (!entry) return;
+    if (entry.pdfDoc?.destroy) {
+      try { entry.pdfDoc.destroy(); } catch (_) {}
+      entry.pdfDoc = null;
+    }
+    if (entry.markersByPage) entry.markersByPage.clear();
+    entry.fileBlob = null;
+    if (!entry.url) return;
     try {
       URL.revokeObjectURL(entry.url);
     } catch (_) {}
@@ -22445,6 +22983,7 @@ window.addEventListener("DOMContentLoaded", () => {
   }
 
   function revokeAllStudyPdfUrls() {
+    exitSharedBookMode({ emitStop: false });
     studyPdfItems.forEach((entry) => revokeStudyPdfEntry(entry));
     studyPdfItems = [];
     studyActivePdfId = null;
@@ -22454,67 +22993,386 @@ window.addEventListener("DOMContentLoaded", () => {
     return studyPdfItems.find((item) => item.id === studyActivePdfId) || null;
   }
 
+  function ensureStudyPdfJsLoaded() {
+    if (window.pdfjsLib) return Promise.resolve(true);
+    if (studyPdfJsLoadPromise) return studyPdfJsLoadPromise;
+    studyPdfJsLoadPromise = new Promise((resolve) => {
+      const existing = document.querySelector('script[data-pdfjs-cdn="1"]');
+      if (existing) {
+        existing.addEventListener("load", () => {
+          if (window.pdfjsLib?.GlobalWorkerOptions) {
+            window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+              "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+          }
+          resolve(Boolean(window.pdfjsLib));
+        });
+        existing.addEventListener("error", () => {
+          studyPdfJsLoadPromise = null;
+          resolve(false);
+        });
+        return;
+      }
+      const script = document.createElement("script");
+      script.src = "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js";
+      script.async = true;
+      script.crossOrigin = "anonymous";
+      script.dataset.pdfjsCdn = "1";
+      script.onload = () => {
+        if (window.pdfjsLib?.GlobalWorkerOptions) {
+          window.pdfjsLib.GlobalWorkerOptions.workerSrc =
+            "https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js";
+        }
+        resolve(Boolean(window.pdfjsLib));
+      };
+      script.onerror = () => {
+        studyPdfJsLoadPromise = null;
+        resolve(false);
+      };
+      document.head.appendChild(script);
+    });
+    return studyPdfJsLoadPromise;
+  }
+
+  function getEntryPageMarkers(entry, pageNum) {
+    if (!entry) return [];
+    if (!(entry.markersByPage instanceof Map)) entry.markersByPage = new Map();
+    const p = Math.max(1, Math.floor(Number(pageNum) || 1));
+    let list = entry.markersByPage.get(p);
+    if (!list) {
+      list = [];
+      entry.markersByPage.set(p, list);
+    }
+    return list;
+  }
+
+  function hydrateEntryMarkers(entry, rawMarkersObj) {
+    if (!entry) return;
+    entry.markersByPage = new Map();
+    if (!rawMarkersObj || typeof rawMarkersObj !== "object") return;
+    Object.entries(rawMarkersObj).forEach(([pageKey, list]) => {
+      const p = Math.max(1, Math.floor(Number(pageKey) || 1));
+      if (Array.isArray(list) && list.length > 0) {
+        entry.markersByPage.set(p, list.slice());
+      }
+    });
+  }
+
+  function drawSinglePdfStroke(ctx, width, height, stroke) {
+    if (!ctx || !stroke || !Array.isArray(stroke.points) || stroke.points.length === 0) return;
+    const lineW = Math.max(4, (Number(stroke.widthRatio) || 0.022) * width);
+    ctx.save();
+    ctx.globalAlpha = 0.35;
+    ctx.strokeStyle = stroke.color || "#facc15";
+    ctx.fillStyle = stroke.color || "#facc15";
+    ctx.lineWidth = lineW;
+    ctx.lineCap = "round";
+    ctx.lineJoin = "round";
+    if (stroke.points.length === 1) {
+      const p0 = stroke.points[0];
+      ctx.beginPath();
+      ctx.arc(p0.x * width, p0.y * height, lineW / 2, 0, Math.PI * 2);
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      ctx.moveTo(stroke.points[0].x * width, stroke.points[0].y * height);
+      for (let i = 1; i < stroke.points.length; i++) {
+        ctx.lineTo(stroke.points[i].x * width, stroke.points[i].y * height);
+      }
+      ctx.stroke();
+    }
+    ctx.restore();
+  }
+
+  function redrawStudyPdfAnnotations() {
+    if (!studyPdfAnnotCanvas || !studyPdfCanvas) return;
+    const w = studyPdfCanvas.width || 0;
+    const h = studyPdfCanvas.height || 0;
+    if (w > 0 && h > 0 && (studyPdfAnnotCanvas.width !== w || studyPdfAnnotCanvas.height !== h)) {
+      studyPdfAnnotCanvas.width = w;
+      studyPdfAnnotCanvas.height = h;
+    }
+    const ctx = studyPdfAnnotCanvas.getContext("2d");
+    if (!ctx) return;
+    ctx.clearRect(0, 0, studyPdfAnnotCanvas.width, studyPdfAnnotCanvas.height);
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    const list = getEntryPageMarkers(active, active.page);
+    for (const stroke of list) {
+      drawSinglePdfStroke(ctx, studyPdfAnnotCanvas.width, studyPdfAnnotCanvas.height, stroke);
+    }
+    if (studyPdfActiveStroke) {
+      drawSinglePdfStroke(ctx, studyPdfAnnotCanvas.width, studyPdfAnnotCanvas.height, studyPdfActiveStroke);
+    }
+  }
+
+  function syncStudyPdfMarkerUI() {
+    studyPdfMarkerBtn?.classList.toggle("is-active", studyPdfMarkerOn);
+    studyPdfMarkerBtn?.setAttribute("aria-pressed", String(studyPdfMarkerOn));
+    if (studyPdfMarkerTools) studyPdfMarkerTools.hidden = !studyPdfMarkerOn;
+    studyPdfAnnotCanvas?.classList.toggle("is-drawing-enabled", studyPdfMarkerOn);
+    studyPdfMarkerTools?.querySelectorAll("[data-marker-color]").forEach((btn) => {
+      btn.classList.toggle("is-active", btn.dataset.markerColor === studyPdfMarkerColor);
+    });
+  }
+
+  function hideBookShareRequestBanner() {
+    if (bookShareReqTimeout) {
+      clearTimeout(bookShareReqTimeout);
+      bookShareReqTimeout = null;
+    }
+    incomingBookShareRequest = null;
+    if (bookShareReqBanner) bookShareReqBanner.hidden = true;
+  }
+
+  function showBookShareRequestBanner(req) {
+    if (!bookShareReqBanner || !req?.requestId) return;
+    if (req.roomCode && activeRoomCode && req.roomCode !== activeRoomCode) return;
+    if (bookShareReqTimeout) {
+      clearTimeout(bookShareReqTimeout);
+      bookShareReqTimeout = null;
+    }
+    incomingBookShareRequest = req;
+    if (bookShareReqAvatar) bookShareReqAvatar.src = resolveAssetSrc(req.fromAvatar, "img/dev.jpg");
+    if (bookShareReqTitle) {
+      bookShareReqTitle.textContent = `${req.fromName || "Someone"} wants to share a PDF`;
+    }
+    if (bookShareReqFile) {
+      bookShareReqFile.textContent = req.bookName || "document.pdf";
+    }
+    bookShareReqBanner.hidden = false;
+    if (!isDndActive() && !appSettings.muteAllSounds && appSettings.newMessageSound !== false) {
+      try {
+        playNotificationSound("message");
+      } catch (_) {}
+    }
+    bookShareReqTimeout = setTimeout(() => {
+      hideBookShareRequestBanner();
+    }, 60000);
+  }
+
+  function closeBookSharePopover() {
+    if (studyPdfSharePopover) studyPdfSharePopover.hidden = true;
+  }
+
+  function syncBookShareUI() {
+    if (!studyPdfShareBtn) return;
+    if (activeSharedBook) {
+      const otherName = activeSharedBook.isOwner
+        ? activeSharedBook.partnerName || "Partner"
+        : activeSharedBook.ownerName || "Partner";
+      studyPdfShareBtn.textContent = "Stop Sharing";
+      studyPdfShareBtn.classList.add("is-sharing");
+      studyPdfShareBtn.classList.remove("is-pending");
+      studyPdfShareBtn.title = `Stop sharing with ${otherName}`;
+      if (studyPdfSharePill) {
+        studyPdfSharePill.textContent = `Sharing with ${otherName}`;
+        studyPdfSharePill.hidden = false;
+      }
+      return;
+    }
+    if (pendingOutgoingBookShare) {
+      studyPdfShareBtn.textContent = "Requested... (Cancel)";
+      studyPdfShareBtn.classList.add("is-pending");
+      studyPdfShareBtn.classList.remove("is-sharing");
+      studyPdfShareBtn.title = "Cancel PDF share request";
+      if (studyPdfSharePill) studyPdfSharePill.hidden = true;
+      return;
+    }
+    studyPdfShareBtn.textContent = "Share";
+    studyPdfShareBtn.classList.remove("is-pending", "is-sharing");
+    studyPdfShareBtn.title = "Share PDF with room member";
+    if (studyPdfSharePill) studyPdfSharePill.hidden = true;
+  }
+
+  function mountStudyPdfViewerToHub() {
+    const roomHubContainer = document.getElementById("room-hub");
+    if (!studyPdfViewerShell || !roomHubContainer) return;
+    if (studyPdfViewerShell.parentNode !== roomHubContainer) {
+      studyPdfHomeParent = studyPdfViewerShell.parentNode;
+      studyPdfHomeNextSibling = studyPdfViewerShell.nextSibling;
+      roomHubContainer.appendChild(studyPdfViewerShell);
+    }
+    if (studyPdfModalBackdrop) studyPdfModalBackdrop.hidden = false;
+  }
+
+  function restoreStudyPdfViewerHome() {
+    if (!studyPdfViewerShell) return;
+    if (studyPdfModalBackdrop) studyPdfModalBackdrop.hidden = true;
+    if (studyPdfHomeParent && studyPdfViewerShell.parentNode !== studyPdfHomeParent) {
+      if (studyPdfHomeNextSibling && studyPdfHomeNextSibling.parentNode === studyPdfHomeParent) {
+        studyPdfHomeParent.insertBefore(studyPdfViewerShell, studyPdfHomeNextSibling);
+      } else {
+        studyPdfHomeParent.appendChild(studyPdfViewerShell);
+      }
+    }
+  }
+
+  function setStudyPdfSharedExpanded(expanded) {
+    if (!studyPdfViewerShell) return;
+    const next = Boolean(expanded && activeSharedBook && getActiveStudyPdf());
+    if (next) {
+      studyPdfExpanded = false;
+      studyPdfViewerShell.classList.remove("is-expanded");
+      mountStudyPdfViewerToHub();
+      studyPdfViewerShell.classList.add("is-pdf-shared-expanded");
+      if (studyPdfExpandBtn) studyPdfExpandBtn.textContent = "Close";
+    } else {
+      studyPdfViewerShell.classList.remove("is-pdf-shared-expanded");
+      if (!studyPdfExpanded) {
+        restoreStudyPdfViewerHome();
+        if (studyPdfExpandBtn) studyPdfExpandBtn.textContent = "Expand";
+      }
+    }
+  }
+
+  function exitSharedBookMode({ emitStop = false } = {}) {
+    closeBookSharePopover();
+    const prevShare = activeSharedBook;
+    activeSharedBook = null;
+    studyPdfActiveStroke = null;
+    if (emitStop && prevShare?.roomCode && prevShare?.shareId) {
+      socket.emit("book-share-stop", {
+        roomCode: prevShare.roomCode,
+        shareId: prevShare.shareId,
+      });
+    }
+    setStudyPdfSharedExpanded(false);
+    syncBookShareUI();
+  }
+
+  function cleanupBookShareOnRoomExit() {
+    hideBookShareRequestBanner();
+    closeBookSharePopover();
+    pendingOutgoingBookShare = null;
+    exitSharedBookMode({ emitStop: false });
+  }
+
+  function sendBookShareRequestTo(targetMember) {
+    const active = getActiveStudyPdf();
+    if (!active || !activeRoomCode || !targetMember?.userId) return;
+    closeBookSharePopover();
+    socket.emit(
+      "book-share-request",
+      {
+        roomCode: activeRoomCode,
+        targetUserId: targetMember.userId,
+        bookName: active.name,
+        fileSize: active.size || 0,
+      },
+      (ack) => {
+        if (!ack?.ok) {
+          showGlobalToast(ack?.error || "Could not send share request.", 3000);
+          return;
+        }
+        pendingOutgoingBookShare = {
+          requestId: ack.requestId,
+          targetUserId: targetMember.userId,
+          targetName: targetMember.fullName || "Partner",
+          pdfId: active.id,
+        };
+        syncBookShareUI();
+      }
+    );
+  }
+
   function setStudyPdfExpanded(expanded) {
     if (!studyPdfViewerShell) return;
+    if (activeSharedBook) {
+      if (!expanded) {
+        exitSharedBookMode({ emitStop: true });
+      }
+      return;
+    }
     const next = Boolean(expanded && getActiveStudyPdf());
     if (next === studyPdfExpanded) return;
     studyPdfExpanded = next;
-    const roomHubContainer = document.getElementById("room-hub");
     if (studyPdfExpanded) {
-      studyPdfHomeParent = studyPdfViewerShell.parentNode;
-      studyPdfHomeNextSibling = studyPdfViewerShell.nextSibling;
-      if (studyPdfModalBackdrop) studyPdfModalBackdrop.hidden = false;
-      if (roomHubContainer) roomHubContainer.appendChild(studyPdfViewerShell);
+      mountStudyPdfViewerToHub();
       studyPdfViewerShell.classList.add("is-expanded");
       if (studyPdfExpandBtn) studyPdfExpandBtn.textContent = "Close";
     } else {
       studyPdfViewerShell.classList.remove("is-expanded");
-      if (studyPdfModalBackdrop) studyPdfModalBackdrop.hidden = true;
-      if (studyPdfHomeParent) {
-        if (studyPdfHomeNextSibling && studyPdfHomeNextSibling.parentNode === studyPdfHomeParent) {
-          studyPdfHomeParent.insertBefore(studyPdfViewerShell, studyPdfHomeNextSibling);
-        } else {
-          studyPdfHomeParent.appendChild(studyPdfViewerShell);
-        }
-      }
+      restoreStudyPdfViewerHome();
       if (studyPdfExpandBtn) studyPdfExpandBtn.textContent = "Expand";
     }
   }
 
   function renderStudyPdfWithPdfJs(entry) {
-    if (!window.pdfjsLib || !studyPdfCanvas || !studyPdfCanvasWrap) return false;
-    try {
-      if (studyPdfJsRenderTask?.cancel) studyPdfJsRenderTask.cancel();
-      studyPdfCanvasWrap.hidden = false;
-      if (studyPdfIframe) studyPdfIframe.hidden = true;
-      if (studyPdfEmbed) studyPdfEmbed.hidden = true;
-      if (studyPdfFallback) studyPdfFallback.hidden = true;
-      const loadingTask = window.pdfjsLib.getDocument(entry.url);
-      loadingTask.promise
-        .then((pdf) => {
-          entry.page = Math.max(1, Math.min(pdf.numPages, Number(entry.page) || 1));
-          if (studyPdfPageInput) {
-            studyPdfPageInput.value = String(entry.page);
-            studyPdfPageInput.max = String(pdf.numPages);
-          }
-          return pdf.getPage(entry.page);
-        })
-        .then((page) => {
-          const scale = Math.max(0.5, Math.min(2.5, (Number(entry.zoom) || 100) / 100));
-          const viewport = page.getViewport({ scale });
-          const ctx = studyPdfCanvas.getContext("2d");
-          studyPdfCanvas.width = Math.floor(viewport.width);
-          studyPdfCanvas.height = Math.floor(viewport.height);
-          studyPdfJsRenderTask = page.render({ canvasContext: ctx, viewport });
-        })
-        .catch(() => {
-          if (studyPdfCanvasWrap) studyPdfCanvasWrap.hidden = true;
-          if (studyPdfFallback) studyPdfFallback.hidden = false;
-        });
-      return true;
-    } catch (_) {
-      return false;
+    if (!studyPdfCanvas || !studyPdfCanvasWrap || !entry?.url) return false;
+    const renderSeq = ++studyPdfJsRenderSeq;
+    studyPdfCanvasWrap.hidden = false;
+    if (studyPdfIframe) {
+      studyPdfIframe.hidden = true;
+      studyPdfIframe.removeAttribute("src");
     }
+    if (studyPdfEmbed) {
+      studyPdfEmbed.hidden = true;
+      studyPdfEmbed.removeAttribute("src");
+    }
+    if (studyPdfFallback) studyPdfFallback.hidden = true;
+
+    ensureStudyPdfJsLoaded()
+      .then((ok) => {
+        if (renderSeq !== studyPdfJsRenderSeq || getActiveStudyPdf()?.id !== entry.id) return;
+        if (!ok || !window.pdfjsLib) {
+          if (studyPdfCanvasWrap) studyPdfCanvasWrap.hidden = true;
+          studyPdfUseEmbedFallback = false;
+          if (studyPdfIframe) {
+            const viewerSrc = `${entry.url}#navpanes=0&page=${entry.page}&zoom=${entry.zoom}`;
+            studyPdfIframe.hidden = false;
+            studyPdfIframe.setAttribute("src", viewerSrc);
+          } else if (studyPdfFallback) {
+            studyPdfFallback.hidden = false;
+          }
+          return;
+        }
+        if (studyPdfJsRenderTask?.cancel) {
+          try { studyPdfJsRenderTask.cancel(); } catch (_) {}
+          studyPdfJsRenderTask = null;
+        }
+        const docPromise = entry.pdfDoc
+          ? Promise.resolve(entry.pdfDoc)
+          : window.pdfjsLib.getDocument(entry.url).promise.then((pdf) => {
+              entry.pdfDoc = pdf;
+              return pdf;
+            });
+        return docPromise
+          .then((pdf) => {
+            if (renderSeq !== studyPdfJsRenderSeq || getActiveStudyPdf()?.id !== entry.id) return;
+            entry.numPages = pdf.numPages;
+            entry.page = Math.max(1, Math.min(pdf.numPages, Number(entry.page) || 1));
+            if (studyPdfPageInput) {
+              studyPdfPageInput.value = String(entry.page);
+              studyPdfPageInput.max = String(pdf.numPages);
+            }
+            return pdf.getPage(entry.page);
+          })
+          .then((page) => {
+            if (!page || renderSeq !== studyPdfJsRenderSeq || getActiveStudyPdf()?.id !== entry.id) return;
+            const scale = Math.max(0.5, Math.min(2.5, (Number(entry.zoom) || 100) / 100));
+            const viewport = page.getViewport({ scale });
+            const ctx = studyPdfCanvas.getContext("2d");
+            studyPdfCanvas.width = Math.floor(viewport.width);
+            studyPdfCanvas.height = Math.floor(viewport.height);
+            if (studyPdfAnnotCanvas) {
+              studyPdfAnnotCanvas.width = studyPdfCanvas.width;
+              studyPdfAnnotCanvas.height = studyPdfCanvas.height;
+            }
+            const task = page.render({ canvasContext: ctx, viewport });
+            studyPdfJsRenderTask = task;
+            return task.promise.then(() => {
+              if (renderSeq !== studyPdfJsRenderSeq) return;
+              redrawStudyPdfAnnotations();
+            });
+          });
+      })
+      .catch((err) => {
+        if (err?.name === "RenderingCancelledException") return;
+        if (renderSeq !== studyPdfJsRenderSeq) return;
+        if (studyPdfCanvasWrap) studyPdfCanvasWrap.hidden = true;
+        if (studyPdfFallback) studyPdfFallback.hidden = false;
+      });
+    return true;
   }
 
   function attachStudyPdfFrameErrorHandlers(el, isIframe) {
@@ -22567,6 +23425,11 @@ window.addEventListener("DOMContentLoaded", () => {
     }
     if (studyPdfZoomLabel) studyPdfZoomLabel.textContent = `${active.zoom}%`;
     if (studyPdfOpenTabLink) studyPdfOpenTabLink.href = active.url;
+    syncStudyPdfMarkerUI();
+    syncBookShareUI();
+
+    // Always render via lazy-loaded PDF.js canvas so the highlighter overlay sits cleanly above the page
+    if (renderStudyPdfWithPdfJs(active)) return;
 
     const viewerSrc = `${active.url}#navpanes=0&page=${active.page}&zoom=${active.zoom}`;
     const pdfDisabled = navigator.pdfViewerEnabled === false;
@@ -22655,6 +23518,10 @@ window.addEventListener("DOMContentLoaded", () => {
         name: String(file.name || "document.pdf"),
         size: Number(file.size) || 0,
         url,
+        fileBlob: file,
+        pdfDoc: null,
+        numPages: 0,
+        markersByPage: new Map(),
         page: 1,
         zoom: 100,
       });
@@ -23119,10 +23986,16 @@ window.addEventListener("DOMContentLoaded", () => {
   function closeStudyPeer(remoteUserId) {
     const entry = studyPeers.get(remoteUserId);
     if (entry) {
+      if (entry.iceRestartTimer) {
+        clearTimeout(entry.iceRestartTimer);
+        entry.iceRestartTimer = null;
+      }
       try {
         entry.pc.onicecandidate = null;
         entry.pc.ontrack = null;
         entry.pc.onnegotiationneeded = null;
+        entry.pc.onconnectionstatechange = null;
+        entry.pc.oniceconnectionstatechange = null;
         entry.pc.close();
       } catch (_) {}
       studyPeers.delete(remoteUserId);
@@ -23169,17 +24042,19 @@ window.addEventListener("DOMContentLoaded", () => {
 
   function ensureStudyPeer(remoteUserId, remoteSocketId = "") {
     const existing = studyPeers.get(remoteUserId);
-    if (existing) {
+    if (existing && existing.pc && existing.pc.signalingState !== "closed") {
       if (remoteSocketId) existing.socketId = remoteSocketId;
       return existing;
     }
     const pc = new RTCPeerConnection(RTC_CONFIG);
     const peer = {
       pc,
-      socketId: remoteSocketId || "",
+      socketId: remoteSocketId || studyRemoteStates.get(remoteUserId)?.socketId || "",
       makingOffer: false,
       ignoreOffer: false,
       pendingCandidates: [],
+      iceRestartTimer: null,
+      lastIceRestartAt: 0,
     };
     studyPeers.set(remoteUserId, peer);
 
@@ -23204,6 +24079,11 @@ window.addEventListener("DOMContentLoaded", () => {
       if (event.track) {
         const exists = remoteStream.getTracks().some((t) => t.id === event.track.id);
         if (!exists) remoteStream.addTrack(event.track);
+        event.track.onunmute = () => {
+          if (studyFocusView && !studyFocusView.hidden) {
+            syncStudyTileMediaElements();
+          }
+        };
         event.track.onended = () => {
           remoteStream.removeTrack(event.track);
           if (studyFocusView && !studyFocusView.hidden) {
@@ -23216,26 +24096,66 @@ window.addEventListener("DOMContentLoaded", () => {
       }
     };
 
-    pc.onconnectionstatechange = () => {
-      if (pc.connectionState === "failed" || pc.connectionState === "closed") {
-        if (studyPeers.get(remoteUserId)?.pc === pc) {
-          closeStudyPeer(remoteUserId);
-          if (studyFocusView && !studyFocusView.hidden) renderStudyGroupGrid();
+    const tryStudyIceRestart = () => {
+      if (studyPeers.get(remoteUserId)?.pc !== pc || pc.signalingState === "closed") return;
+      const now = Date.now();
+      if (peer.lastIceRestartAt && now - peer.lastIceRestartAt < 3000) return;
+      peer.lastIceRestartAt = now;
+      if (studyCamOn || studyMicOn) {
+        sendStudyOfferToPeer(remoteUserId, peer.socketId, { iceRestart: true });
+      }
+    };
+
+    pc.oniceconnectionstatechange = () => {
+      if (studyPeers.get(remoteUserId)?.pc !== pc) return;
+      const state = pc.iceConnectionState;
+      if (state === "connected" || state === "completed") {
+        if (peer.iceRestartTimer) {
+          clearTimeout(peer.iceRestartTimer);
+          peer.iceRestartTimer = null;
         }
+      } else if (state === "disconnected") {
+        if (!peer.iceRestartTimer) {
+          peer.iceRestartTimer = setTimeout(() => {
+            peer.iceRestartTimer = null;
+            if (
+              studyPeers.get(remoteUserId)?.pc === pc &&
+              (pc.iceConnectionState === "disconnected" || pc.iceConnectionState === "failed")
+            ) {
+              tryStudyIceRestart();
+            }
+          }, 2500);
+        }
+      } else if (state === "failed") {
+        if (peer.iceRestartTimer) {
+          clearTimeout(peer.iceRestartTimer);
+          peer.iceRestartTimer = null;
+        }
+        tryStudyIceRestart();
+      }
+    };
+
+    pc.onconnectionstatechange = () => {
+      if (studyPeers.get(remoteUserId)?.pc !== pc) return;
+      if (pc.connectionState === "failed") {
+        tryStudyIceRestart();
+      } else if (pc.connectionState === "closed") {
+        closeStudyPeer(remoteUserId);
+        if (studyFocusView && !studyFocusView.hidden) renderStudyGroupGrid();
       }
     };
 
     return peer;
   }
 
-  async function sendStudyOfferToPeer(remoteUserId, remoteSocketId = "") {
+  async function sendStudyOfferToPeer(remoteUserId, remoteSocketId = "", { iceRestart = false } = {}) {
     const roomCode = getStudyActiveRoomCode();
     if (!roomCode || !remoteUserId) return;
     const peer = ensureStudyPeer(remoteUserId, remoteSocketId);
     applyLocalTracksToStudyPeer(peer.pc);
     try {
       peer.makingOffer = true;
-      const offer = await peer.pc.createOffer();
+      const offer = await peer.pc.createOffer(iceRestart ? { iceRestart: true } : undefined);
       if (peer.pc.signalingState !== "stable") return;
       await peer.pc.setLocalDescription(offer);
       socket.emit("study-rtc-offer", {
@@ -23253,7 +24173,9 @@ window.addEventListener("DOMContentLoaded", () => {
   function syncStudyOutgoingTracksToPeers() {
     if (!studyCamOn && !studyMicOn) return;
     getStudyRoomPeerMembers().forEach((member) => {
-      sendStudyOfferToPeer(String(member.userId));
+      const uid = String(member.userId);
+      const sockId = studyPeers.get(uid)?.socketId || studyRemoteStates.get(uid)?.socketId || "";
+      sendStudyOfferToPeer(uid, sockId);
     });
   }
 
@@ -23429,7 +24351,7 @@ window.addEventListener("DOMContentLoaded", () => {
             cached.video._srcTrackId === liveVideoTracks[0].id
               ? cached.video.srcObject
               : new MediaStream([liveVideoTracks[0]]);
-          if (cached.video.srcObject !== videoOnlyStream) {
+          if (cached.video.srcObject !== videoOnlyStream || !cached.video.videoWidth) {
             cached.video.srcObject = videoOnlyStream;
             cached.video._srcTrackId = liveVideoTracks[0].id;
           }
@@ -24307,14 +25229,24 @@ window.addEventListener("DOMContentLoaded", () => {
     closeStudyRowMenuPortal();
     setStudyMoreMenuOpen(false);
     hideStudyActivityTooltip();
-    window.__jammingRoomHub?.setStudyOpen?.(false);
+    if (activeSharedBook) exitSharedBookMode({ emitStop: true });
+    if (activeRoomCode) {
+      navigateTo(getRoomRoutePath(activeRoomCode, "hub"));
+    } else {
+      window.__jammingRoomHub?.setStudyOpen?.(false);
+    }
   });
   studyFocusCloseBtn?.addEventListener("click", () => {
     setStudyFeaturesOpen(false);
     setStudyMoreMenuOpen(false);
     hideStudyActivityTooltip();
+    if (activeSharedBook) exitSharedBookMode({ emitStop: true });
     stopStudyMedia({ stopCam: true, stopMic: true, emitStop: true });
-    window.__jammingRoomHub?.setStudyOpen?.(false);
+    if (activeRoomCode) {
+      navigateTo(getRoomRoutePath(activeRoomCode, "hub"));
+    } else {
+      window.__jammingRoomHub?.setStudyOpen?.(false);
+    }
   });
 
   studyTabBtns.forEach((btn) => {
@@ -24557,6 +25489,17 @@ window.addEventListener("DOMContentLoaded", () => {
       studyPdfUseEmbedFallback = false;
       renderStudyPdfLibrary(true);
     } else if (action === "remove") {
+      if (activeSharedBook?.pdfId === id) {
+        exitSharedBookMode({ emitStop: true });
+      }
+      if (pendingOutgoingBookShare?.pdfId === id && activeRoomCode) {
+        socket.emit("book-share-cancel", {
+          roomCode: activeRoomCode,
+          requestId: pendingOutgoingBookShare.requestId,
+        });
+        pendingOutgoingBookShare = null;
+        syncBookShareUI();
+      }
       const [removed] = studyPdfItems.splice(idx, 1);
       revokeStudyPdfEntry(removed);
       if (studyActivePdfId === id) {
@@ -24566,24 +25509,38 @@ window.addEventListener("DOMContentLoaded", () => {
       renderStudyPdfLibrary(true);
     }
   });
+  const emitActiveBookSharePage = (pageNum) => {
+    if (activeSharedBook?.roomCode && activeSharedBook?.shareId) {
+      socket.emit("book-share-page", {
+        roomCode: activeSharedBook.roomCode,
+        shareId: activeSharedBook.shareId,
+        page: pageNum,
+      });
+    }
+  };
   studyPdfPrevPageBtn?.addEventListener("click", () => {
     const active = getActiveStudyPdf();
     if (!active) return;
     active.page = Math.max(1, (Number(active.page) || 1) - 1);
     updateStudyPdfViewerFrame(true);
+    emitActiveBookSharePage(active.page);
   });
   studyPdfNextPageBtn?.addEventListener("click", () => {
     const active = getActiveStudyPdf();
     if (!active) return;
-    active.page = Math.max(1, (Number(active.page) || 1) + 1);
+    const maxP = Number(active.numPages) || Infinity;
+    active.page = Math.min(maxP, Math.max(1, (Number(active.page) || 1) + 1));
     updateStudyPdfViewerFrame(true);
+    emitActiveBookSharePage(active.page);
   });
   studyPdfPageInput?.addEventListener("change", () => {
     const active = getActiveStudyPdf();
     if (!active) return;
-    const nextPage = Math.max(1, Math.floor(Number(studyPdfPageInput.value) || 1));
+    const maxP = Number(active.numPages) || Infinity;
+    const nextPage = Math.min(maxP, Math.max(1, Math.floor(Number(studyPdfPageInput.value) || 1)));
     active.page = nextPage;
     updateStudyPdfViewerFrame(true);
+    emitActiveBookSharePage(active.page);
   });
   studyPdfZoomOutBtn?.addEventListener("click", () => {
     const active = getActiveStudyPdf();
@@ -24598,10 +25555,439 @@ window.addEventListener("DOMContentLoaded", () => {
     updateStudyPdfViewerFrame(true);
   });
   studyPdfExpandBtn?.addEventListener("click", () => {
+    if (activeSharedBook) {
+      exitSharedBookMode({ emitStop: true });
+      return;
+    }
     setStudyPdfExpanded(!studyPdfExpanded);
   });
   studyPdfModalBackdrop?.addEventListener("click", () => {
+    if (activeSharedBook) {
+      exitSharedBookMode({ emitStop: true });
+      return;
+    }
     setStudyPdfExpanded(false);
+  });
+
+  // Marker / Highlighter Toolbar & Normalized Pointer Drawing
+  studyPdfMarkerBtn?.addEventListener("click", () => {
+    studyPdfMarkerOn = !studyPdfMarkerOn;
+    syncStudyPdfMarkerUI();
+  });
+  studyPdfMarkerTools?.addEventListener("click", (e) => {
+    const colorBtn = e.target.closest("[data-marker-color]");
+    if (!colorBtn) return;
+    studyPdfMarkerColor = colorBtn.dataset.markerColor || "#facc15";
+    syncStudyPdfMarkerUI();
+  });
+  studyPdfUndoBtn?.addEventListener("click", () => {
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    const list = getEntryPageMarkers(active, active.page);
+    if (!list.length) return;
+    const myId = currentUser?.userId || "";
+    let idx = -1;
+    if (activeSharedBook && myId) {
+      for (let i = list.length - 1; i >= 0; i--) {
+        if (list[i].userId === myId) {
+          idx = i;
+          break;
+        }
+      }
+    } else {
+      idx = list.length - 1;
+    }
+    if (idx === -1) return;
+    const [removed] = list.splice(idx, 1);
+    redrawStudyPdfAnnotations();
+    if (activeSharedBook?.roomCode && activeSharedBook?.shareId && removed?.strokeId) {
+      socket.emit("book-share-marker", {
+        roomCode: activeSharedBook.roomCode,
+        shareId: activeSharedBook.shareId,
+        type: "undo",
+        page: active.page,
+        strokeId: removed.strokeId,
+      });
+    }
+  });
+  studyPdfClearBtn?.addEventListener("click", () => {
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    const list = getEntryPageMarkers(active, active.page);
+    list.length = 0;
+    redrawStudyPdfAnnotations();
+    if (activeSharedBook?.roomCode && activeSharedBook?.shareId) {
+      socket.emit("book-share-marker", {
+        roomCode: activeSharedBook.roomCode,
+        shareId: activeSharedBook.shareId,
+        type: "clear",
+        page: active.page,
+      });
+    }
+  });
+
+  if (studyPdfAnnotCanvas) {
+    const getNormPoint = (e) => {
+      const rect = studyPdfAnnotCanvas.getBoundingClientRect();
+      if (!rect.width || !rect.height) return null;
+      return {
+        x: Math.max(0, Math.min(1, (e.clientX - rect.left) / rect.width)),
+        y: Math.max(0, Math.min(1, (e.clientY - rect.top) / rect.height)),
+      };
+    };
+    studyPdfAnnotCanvas.addEventListener("pointerdown", (e) => {
+      if (!studyPdfMarkerOn) return;
+      if (e.pointerType === "mouse" && e.button !== 0) return;
+      const pt = getNormPoint(e);
+      if (!pt) return;
+      e.preventDefault();
+      try { studyPdfAnnotCanvas.setPointerCapture(e.pointerId); } catch (_) {}
+      studyPdfActiveStroke = {
+        strokeId: `stk_${Date.now().toString(36)}_${Math.random().toString(36).slice(2, 7)}`,
+        userId: currentUser?.userId || "",
+        color: studyPdfMarkerColor,
+        widthRatio: 0.022,
+        points: [pt],
+        _pointerId: e.pointerId,
+      };
+      redrawStudyPdfAnnotations();
+    });
+    studyPdfAnnotCanvas.addEventListener("pointermove", (e) => {
+      if (!studyPdfActiveStroke || studyPdfActiveStroke._pointerId !== e.pointerId) return;
+      const pt = getNormPoint(e);
+      if (!pt) return;
+      e.preventDefault();
+      if (studyPdfActiveStroke.points.length < 1000) {
+        studyPdfActiveStroke.points.push(pt);
+        redrawStudyPdfAnnotations();
+      }
+    });
+    const finishStroke = (e) => {
+      if (!studyPdfActiveStroke || studyPdfActiveStroke._pointerId !== e.pointerId) return;
+      try {
+        if (studyPdfAnnotCanvas.hasPointerCapture(e.pointerId)) {
+          studyPdfAnnotCanvas.releasePointerCapture(e.pointerId);
+        }
+      } catch (_) {}
+      const finished = {
+        strokeId: studyPdfActiveStroke.strokeId,
+        userId: studyPdfActiveStroke.userId,
+        color: studyPdfActiveStroke.color,
+        widthRatio: studyPdfActiveStroke.widthRatio,
+        points: studyPdfActiveStroke.points,
+      };
+      studyPdfActiveStroke = null;
+      const active = getActiveStudyPdf();
+      if (active && finished.points.length > 0) {
+        getEntryPageMarkers(active, active.page).push(finished);
+        if (activeSharedBook?.roomCode && activeSharedBook?.shareId) {
+          socket.emit("book-share-marker", {
+            roomCode: activeSharedBook.roomCode,
+            shareId: activeSharedBook.shareId,
+            type: "stroke",
+            page: active.page,
+            stroke: finished,
+          });
+        }
+      }
+      redrawStudyPdfAnnotations();
+    };
+    studyPdfAnnotCanvas.addEventListener("pointerup", finishStroke);
+    studyPdfAnnotCanvas.addEventListener("pointercancel", finishStroke);
+  }
+
+  // Share PDF Button & Member Picker Popover
+  studyPdfShareBtn?.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (activeSharedBook) {
+      exitSharedBookMode({ emitStop: true });
+      return;
+    }
+    if (pendingOutgoingBookShare) {
+      if (activeRoomCode) {
+        socket.emit("book-share-cancel", {
+          roomCode: activeRoomCode,
+          requestId: pendingOutgoingBookShare.requestId,
+        });
+      }
+      pendingOutgoingBookShare = null;
+      syncBookShareUI();
+      return;
+    }
+    const active = getActiveStudyPdf();
+    if (!active) {
+      showGlobalToast("Open a PDF first to share it.", 2600);
+      return;
+    }
+    const others = (Array.isArray(currentRoomState?.participants) ? currentRoomState.participants : [])
+      .filter((p) => p?.userId && p.userId !== currentUser?.userId);
+    if (others.length === 0) {
+      showGlobalToast("No other member in the room to share with.", 3000);
+      return;
+    }
+    if (others.length === 1) {
+      sendBookShareRequestTo(others[0]);
+      return;
+    }
+    if (!studyPdfSharePopover) return;
+    if (!studyPdfSharePopover.hidden) {
+      closeBookSharePopover();
+      return;
+    }
+    studyPdfSharePopover.innerHTML = "";
+    others.forEach((member) => {
+      const item = document.createElement("button");
+      item.type = "button";
+      item.className = "study-pdf-share-member-btn";
+      const av = document.createElement("img");
+      av.className = "study-pdf-share-member-avatar";
+      av.src = resolveAssetSrc(member.profilePic, "img/dev.jpg");
+      av.alt = "";
+      const nm = document.createElement("span");
+      nm.textContent = member.fullName || "Jammer";
+      item.appendChild(av);
+      item.appendChild(nm);
+      item.addEventListener("click", (ev) => {
+        ev.stopPropagation();
+        sendBookShareRequestTo(member);
+      });
+      studyPdfSharePopover.appendChild(item);
+    });
+    if (studyPdfShareBtn) {
+      if (studyPdfSharePopover.parentNode !== document.body) {
+        document.body.appendChild(studyPdfSharePopover);
+      }
+      const rect = studyPdfShareBtn.getBoundingClientRect();
+      const rightOffset = Math.max(8, Math.round(window.innerWidth - rect.right));
+      const topOffset = Math.min(window.innerHeight - 16, Math.round(rect.bottom + 6));
+      studyPdfSharePopover.style.top = `${topOffset}px`;
+      studyPdfSharePopover.style.right = `${rightOffset}px`;
+    }
+    studyPdfSharePopover.hidden = false;
+  });
+
+  document.addEventListener("click", (e) => {
+    if (
+      studyPdfSharePopover &&
+      !studyPdfSharePopover.hidden &&
+      !studyPdfShareAnchor?.contains(e.target) &&
+      !studyPdfSharePopover.contains(e.target)
+    ) {
+      closeBookSharePopover();
+    }
+  });
+
+  bookShareReqAcceptBtn?.addEventListener("click", () => {
+    const req = incomingBookShareRequest;
+    if (!req) return;
+    hideBookShareRequestBanner();
+    socket.emit("book-share-respond", {
+      roomCode: req.roomCode,
+      requestId: req.requestId,
+      action: "accept",
+    });
+  });
+
+  bookShareReqDeclineBtn?.addEventListener("click", () => {
+    const req = incomingBookShareRequest;
+    if (!req) return;
+    hideBookShareRequestBanner();
+    socket.emit("book-share-respond", {
+      roomCode: req.roomCode,
+      requestId: req.requestId,
+      action: "decline",
+    });
+  });
+
+  // Socket.IO Shared Book Request / Transfer / Sync Listeners
+  socket.on("book-share-request-received", (payload = {}) => {
+    showBookShareRequestBanner(payload);
+  });
+
+  socket.on("book-share-request-cancelled", ({ roomCode, requestId } = {}) => {
+    if (roomCode && activeRoomCode && roomCode !== activeRoomCode) return;
+    if (!requestId || incomingBookShareRequest?.requestId === requestId) {
+      hideBookShareRequestBanner();
+    }
+  });
+
+  socket.on("book-share-declined", ({ roomCode, requestId, byName } = {}) => {
+    if (roomCode && activeRoomCode && roomCode !== activeRoomCode) return;
+    if (pendingOutgoingBookShare && (!requestId || pendingOutgoingBookShare.requestId === requestId)) {
+      pendingOutgoingBookShare = null;
+      syncBookShareUI();
+      showGlobalToast(`${byName || "Member"} declined the PDF share request.`, 3000);
+    }
+  });
+
+  socket.on("book-share-accepted", async ({ roomCode, requestId } = {}) => {
+    if (!pendingOutgoingBookShare || pendingOutgoingBookShare.requestId !== requestId) return;
+    if (roomCode && activeRoomCode && roomCode !== activeRoomCode) return;
+    const entry =
+      studyPdfItems.find((i) => i.id === pendingOutgoingBookShare.pdfId) || getActiveStudyPdf();
+    if (!entry) {
+      socket.emit("book-share-cancel", { roomCode: activeRoomCode, requestId });
+      pendingOutgoingBookShare = null;
+      syncBookShareUI();
+      showGlobalToast("PDF is no longer open.", 3000);
+      return;
+    }
+    try {
+      let blob = entry.fileBlob;
+      if (!blob && entry.url) {
+        const localResp = await fetch(entry.url);
+        blob = await localResp.blob();
+      }
+      if (!blob) throw new Error("PDF data unavailable.");
+      const bytes = await blob.arrayBuffer();
+      const resp = await fetch(`/api/rooms/${encodeURIComponent(activeRoomCode)}/shared-book`, {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/pdf",
+          "x-book-filename": encodeURIComponent(entry.name || "document.pdf"),
+        },
+        body: bytes,
+      });
+      const data = await resp.json().catch(() => ({}));
+      if (!resp.ok || !data?.shareId) {
+        throw new Error(data?.error || "Failed to upload shared PDF.");
+      }
+      socket.emit("book-share-ready", {
+        roomCode: activeRoomCode,
+        requestId,
+        shareId: data.shareId,
+      });
+    } catch (err) {
+      socket.emit("book-share-cancel", { roomCode: activeRoomCode, requestId });
+      pendingOutgoingBookShare = null;
+      syncBookShareUI();
+      showGlobalToast(err?.message || "Could not share PDF.", 3200);
+    }
+  });
+
+  socket.on("book-share-started", async (payload = {}) => {
+    const {
+      shareId,
+      roomCode,
+      bookName,
+      ownerId,
+      ownerName,
+      partnerId,
+      partnerName,
+      currentPage,
+      markers,
+    } = payload;
+    if (!shareId || !activeRoomCode || (roomCode && roomCode !== activeRoomCode)) return;
+    hideBookShareRequestBanner();
+    const isOwner = Boolean(currentUser?.userId && ownerId === currentUser.userId);
+    let entry = null;
+
+    if (isOwner) {
+      const targetId = pendingOutgoingBookShare?.pdfId || studyActivePdfId;
+      entry = studyPdfItems.find((i) => i.id === targetId) || getActiveStudyPdf();
+      pendingOutgoingBookShare = null;
+      if (!entry) return;
+      hydrateEntryMarkers(entry, markers);
+      entry.sharedId = shareId;
+      studyActivePdfId = entry.id;
+    } else {
+      try {
+        const resp = await fetch(
+          `/api/rooms/${encodeURIComponent(activeRoomCode)}/shared-book/${encodeURIComponent(shareId)}`,
+          { credentials: "same-origin" }
+        );
+        if (!resp.ok) throw new Error("Failed to load shared PDF.");
+        const pdfBlob = await resp.blob();
+        const url = URL.createObjectURL(pdfBlob);
+        const existingIdx = studyPdfItems.findIndex((i) => i.sharedId === shareId);
+        if (existingIdx >= 0) {
+          revokeStudyPdfEntry(studyPdfItems[existingIdx]);
+          studyPdfItems.splice(existingIdx, 1);
+        }
+        entry = {
+          id: `pdf_shared_${Date.now().toString(36)}`,
+          sharedId: shareId,
+          isSharedRemote: true,
+          name: String(bookName || "shared.pdf"),
+          size: pdfBlob.size || 0,
+          url,
+          fileBlob: pdfBlob,
+          pdfDoc: null,
+          numPages: 0,
+          markersByPage: new Map(),
+          page: Math.max(1, Number(currentPage) || 1),
+          zoom: 100,
+        };
+        hydrateEntryMarkers(entry, markers);
+        studyPdfItems.unshift(entry);
+        studyActivePdfId = entry.id;
+      } catch (err) {
+        showGlobalToast(err?.message || "Could not load shared PDF.", 3200);
+        socket.emit("book-share-stop", { roomCode: activeRoomCode, shareId });
+        return;
+      }
+      if (!isHubModeActive() || !window.__jammingRoomHub?.isStudyOpen?.()) {
+        await navigateTo(getRoomRoutePath(activeRoomCode, "study"));
+      }
+      switchStudyTab("books");
+    }
+
+    activeSharedBook = {
+      shareId,
+      roomCode: activeRoomCode,
+      ownerId,
+      ownerName: ownerName || "Partner",
+      partnerId,
+      partnerName: partnerName || "Partner",
+      bookName: bookName || entry.name,
+      pdfId: entry.id,
+      isOwner,
+    };
+    studyPdfUseEmbedFallback = false;
+    setStudyPdfSharedExpanded(true);
+    syncBookShareUI();
+    renderStudyPdfLibrary(true);
+  });
+
+  socket.on("book-share-page-updated", ({ roomCode, shareId, page, fromUserId } = {}) => {
+    if (!activeSharedBook || activeSharedBook.shareId !== shareId) return;
+    if (roomCode && activeRoomCode && roomCode !== activeRoomCode) return;
+    if (fromUserId && currentUser?.userId && fromUserId === currentUser.userId) return;
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    active.page = Math.max(1, Number(page) || 1);
+    updateStudyPdfViewerFrame(true);
+  });
+
+  socket.on("book-share-marker-updated", ({ roomCode, shareId, type, page, stroke, strokeId, fromUserId } = {}) => {
+    if (!activeSharedBook || activeSharedBook.shareId !== shareId) return;
+    if (roomCode && activeRoomCode && roomCode !== activeRoomCode) return;
+    if (fromUserId && currentUser?.userId && fromUserId === currentUser.userId) return;
+    const active = getActiveStudyPdf();
+    if (!active) return;
+    const pageNum = Math.max(1, Number(page) || 1);
+    const list = getEntryPageMarkers(active, pageNum);
+    if (type === "stroke" && stroke) {
+      if (!list.some((s) => s.strokeId === stroke.strokeId)) {
+        list.push(stroke);
+      }
+    } else if (type === "undo" && strokeId) {
+      const idx = list.findIndex((s) => s.strokeId === strokeId);
+      if (idx !== -1) list.splice(idx, 1);
+    } else if (type === "clear") {
+      list.length = 0;
+    }
+    if (active.page === pageNum) redrawStudyPdfAnnotations();
+  });
+
+  socket.on("book-share-stopped", ({ roomCode, shareId } = {}) => {
+    if (roomCode && activeRoomCode && roomCode !== activeRoomCode) return;
+    if (!activeSharedBook) return;
+    if (!shareId || activeSharedBook.shareId === shareId) {
+      exitSharedBookMode({ emitStop: false });
+      showGlobalToast("Shared PDF session ended.", 2500);
+    }
   });
   attachStudyPdfFrameErrorHandlers(studyPdfIframe, true);
   attachStudyPdfFrameErrorHandlers(studyPdfEmbed, false);
@@ -25104,12 +26490,16 @@ window.addEventListener("DOMContentLoaded", () => {
       totalDailySeconds: 0,
       sessionStartedAt: null,
       currentActivity: null,
+      socketId: "",
     };
-    studyRemoteStates.set(userId, { ...prev, camOn: Boolean(camOn), micOn: Boolean(micOn) });
+    const nextSocketId = fromSocketId || prev.socketId || "";
+    studyRemoteStates.set(userId, { ...prev, camOn: Boolean(camOn), micOn: Boolean(micOn), socketId: nextSocketId });
     if (!camOn && !micOn) {
-      closeStudyPeer(userId);
-    } else if ((studyCamOn || studyMicOn) && fromSocketId) {
-      sendStudyOfferToPeer(userId, fromSocketId);
+      if (!fromSocketId || !prev.socketId || fromSocketId === prev.socketId) {
+        closeStudyPeer(userId);
+      }
+    } else if (studyCamOn || studyMicOn) {
+      sendStudyOfferToPeer(userId, nextSocketId);
     }
     if (studyFocusView && !studyFocusView.hidden) {
       renderStudyGroupGrid();
@@ -25121,12 +26511,16 @@ window.addEventListener("DOMContentLoaded", () => {
     const roomCode = getStudyActiveRoomCode();
     if (!roomCode) return;
     const peer = ensureStudyPeer(from, fromSocketId);
+    if (fromSocketId) peer.socketId = fromSocketId;
     const myId = currentUser?.userId || "";
     const polite = myId < from;
     const offerCollision = peer.makingOffer || peer.pc.signalingState !== "stable";
     peer.ignoreOffer = !polite && offerCollision;
     if (peer.ignoreOffer) return;
     try {
+      if (offerCollision && peer.pc.signalingState === "have-local-offer") {
+        await peer.pc.setLocalDescription({ type: "rollback" });
+      }
       await peer.pc.setRemoteDescription(offer);
       while (peer.pendingCandidates.length > 0) {
         const cand = peer.pendingCandidates.shift();
@@ -25138,7 +26532,7 @@ window.addEventListener("DOMContentLoaded", () => {
       socket.emit("study-rtc-answer", {
         roomCode,
         toUserId: from,
-        toSocketId: fromSocketId || undefined,
+        toSocketId: peer.socketId || fromSocketId || undefined,
         answer: peer.pc.localDescription,
       });
     } catch (_) {}
@@ -25147,7 +26541,7 @@ window.addEventListener("DOMContentLoaded", () => {
   socket.on("study-rtc-answer", async ({ answer, from, fromSocketId } = {}) => {
     if (!answer || !from || from === currentUser?.userId) return;
     const peer = studyPeers.get(from);
-    if (!peer) return;
+    if (!peer || peer.pc.signalingState !== "have-local-offer") return;
     if (fromSocketId) peer.socketId = fromSocketId;
     try {
       await peer.pc.setRemoteDescription(answer);
@@ -25158,10 +26552,11 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
   });
 
-  socket.on("study-rtc-ice", async ({ candidate, from } = {}) => {
+  socket.on("study-rtc-ice", async ({ candidate, from, fromSocketId } = {}) => {
     if (!candidate || !from || from === currentUser?.userId) return;
     const peer = studyPeers.get(from);
     if (!peer || peer.ignoreOffer) return;
+    if (fromSocketId) peer.socketId = fromSocketId;
     try {
       if (peer.pc.remoteDescription && peer.pc.remoteDescription.type) {
         await peer.pc.addIceCandidate(candidate);
@@ -25171,8 +26566,11 @@ window.addEventListener("DOMContentLoaded", () => {
     } catch (_) {}
   });
 
-  socket.on("study-rtc-stop", ({ from } = {}) => {
+  socket.on("study-rtc-stop", ({ from, fromSocketId } = {}) => {
     if (!from || from === currentUser?.userId) return;
+    const peer = studyPeers.get(from);
+    const knownSocketId = peer?.socketId || studyRemoteStates.get(from)?.socketId || "";
+    if (fromSocketId && knownSocketId && fromSocketId !== knownSocketId) return;
     closeStudyPeer(from);
     const prev = studyRemoteStates.get(from);
     if (prev) {

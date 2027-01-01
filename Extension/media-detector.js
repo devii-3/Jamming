@@ -68,15 +68,43 @@
     return HOST_APP_MAP.some((entry) => entry.test.test(host));
   }
 
+  const discoveredShadowRoots = new Set();
+
+  function discoverShadowRootsInSubtree(node) {
+    if (!node || typeof node.querySelectorAll !== "function") {
+      if (node && node.shadowRoot && !discoveredShadowRoots.has(node.shadowRoot)) {
+        discoveredShadowRoots.add(node.shadowRoot);
+        observeShadowRoot(node.shadowRoot);
+        discoverShadowRootsInSubtree(node.shadowRoot);
+      }
+      return;
+    }
+    if (node.shadowRoot && !discoveredShadowRoots.has(node.shadowRoot)) {
+      discoveredShadowRoots.add(node.shadowRoot);
+      observeShadowRoot(node.shadowRoot);
+      discoverShadowRootsInSubtree(node.shadowRoot);
+    }
+    node.querySelectorAll("*").forEach((el) => {
+      if (el.shadowRoot && !discoveredShadowRoots.has(el.shadowRoot)) {
+        discoveredShadowRoots.add(el.shadowRoot);
+        observeShadowRoot(el.shadowRoot);
+        discoverShadowRootsInSubtree(el.shadowRoot);
+      }
+    });
+  }
+
   function collectMediaElements(root = document, out = []) {
     if (!root || typeof root.querySelectorAll !== "function") return out;
     root.querySelectorAll("audio, video").forEach((el) => out.push(el));
-    root.querySelectorAll("*").forEach((el) => {
-      if (el.shadowRoot) {
-        observeShadowRoot(el.shadowRoot);
-        collectMediaElements(el.shadowRoot, out);
+    if (root === document) {
+      for (const sr of Array.from(discoveredShadowRoots)) {
+        if (!sr?.host?.isConnected) {
+          discoveredShadowRoots.delete(sr);
+          continue;
+        }
+        sr.querySelectorAll("audio, video").forEach((el) => out.push(el));
       }
-    });
+    }
     return out;
   }
 
@@ -490,8 +518,17 @@
     let timer = null;
     try {
       new MutationObserver((mutations) => {
-        if (!mutations.some((m) => m.addedNodes?.length)) return;
-        if (timer) return;
+        let added = false;
+        for (const m of mutations) {
+          if (!m.addedNodes?.length) continue;
+          added = true;
+          for (const node of m.addedNodes) {
+            if (node.nodeType === 1) {
+              discoverShadowRootsInSubtree(node);
+            }
+          }
+        }
+        if (!added || timer) return;
         timer = setTimeout(() => {
           timer = null;
           scanMediaElements(root);
@@ -661,6 +698,7 @@
     }
   });
 
+  discoverShadowRootsInSubtree(document);
   scanMediaElements(document);
   ensureSyncLoop();
   if (isKnownMusicSite()) {

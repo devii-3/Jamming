@@ -305,6 +305,13 @@ function Invoke-MediaControlCommand {
             if ([double]::TryParse($secStr, [System.Globalization.NumberStyles]::Float, [System.Globalization.CultureInfo]::InvariantCulture, [ref]$secVal)) {
                 if ($secVal -lt 0) { $secVal = 0.0 }
                 $ticks = [int64][Math]::Round($secVal * 10000000.0)
+                try {
+                    $tl = $session.GetTimelineProperties()
+                    if ($null -ne $tl -and $null -ne $tl.StartTime) {
+                        $ticks = $ticks + $tl.StartTime.Ticks
+                    }
+                } catch {
+                }
                 $null = Invoke-WinRTAsync -WinRTOperation ($session.TryChangePlaybackPositionAsync($ticks)) -ResultType ([bool]) -TimeoutMs 2500
             }
         }

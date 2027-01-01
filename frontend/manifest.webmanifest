@@ -1,7 +1,7 @@
 {
   "id": "/",
-  "name": "Jamming",
-  "short_name": "Jamming",
+  "name": "Cliko",
+  "short_name": "Cliko",
   "description": "Watch videos, chat, and hang out together in real time.",
   "start_url": "/",
   "display": "standalone",

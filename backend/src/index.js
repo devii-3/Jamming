@@ -119,6 +119,9 @@
         transports: ["websocket", "polling"],
         pingTimeout: 60000,
         pingInterval: 25000,
+        connectionStateRecovery: {
+            maxDisconnectionDuration: 2 * 60 * 1000,
+        },
         });
 
         const imagekit = new ImageKit({
@@ -3205,6 +3208,7 @@
             ownedRoomCodes.forEach((roomCode) => {
             clearPendingRoomJoinRequestsForRoom(roomCode);
             roomStudyStates.delete(roomCode);
+            cleanupBookSharesForRoom(roomCode, "room-closed");
             io.to(roomCode).emit("room-closed", { roomCode });
             });
 
@@ -3927,6 +3931,236 @@
         // Shared live Study Focus states across all sockets (in-memory, never leaks room codes)
         const roomStudyStates = new Map();
 
+        // Temporary in-memory shared PDF books & request/session signaling (auto-cleaned on stop/leave/disconnect/TTL)
+        const SHARED_BOOK_TTL_MS = 2 * 60 * 60 * 1000;
+        const SHARED_BOOK_REQ_TTL_MS = 5 * 60 * 1000;
+        const SHARED_BOOK_MAX_BYTES = 25 * 1024 * 1024;
+        const MAX_SHARED_BOOK_STROKE_POINTS = 1000;
+        const MAX_SHARED_BOOK_STROKES_PER_PAGE = 400;
+        const sharedRoomBooks = new Map();
+        const roomBookShareSessions = new Map();
+
+        function getOrCreateRoomBookShareState(roomCode) {
+            let state = roomBookShareSessions.get(roomCode);
+            if (!state) {
+                state = { requests: new Map(), sessions: new Map() };
+                roomBookShareSessions.set(roomCode, state);
+            }
+            return state;
+        }
+
+        function serializeBookMarkersByPage(markersByPage) {
+            const out = {};
+            if (!markersByPage) return out;
+            for (const [page, list] of markersByPage.entries()) {
+                if (Array.isArray(list) && list.length > 0) {
+                    out[String(page)] = list;
+                }
+            }
+            return out;
+        }
+
+        function sanitizeSharedBookFileName(rawName) {
+            let clean = String(rawName || "document.pdf")
+                .replace(/[\u0000-\u001F\u007F]/g, " ")
+                .replace(/[\\/]+/g, "_")
+                .trim();
+            if (!clean) clean = "document.pdf";
+            return clean.slice(0, 120);
+        }
+
+        function sanitizeSharedBookStroke(rawStroke, authorUserId) {
+            if (!rawStroke || typeof rawStroke !== "object") return null;
+            const rawPoints = Array.isArray(rawStroke.points) ? rawStroke.points : [];
+            if (rawPoints.length < 1 || rawPoints.length > MAX_SHARED_BOOK_STROKE_POINTS) return null;
+            const points = [];
+            for (const pt of rawPoints) {
+                const x = Number(pt?.x);
+                const y = Number(pt?.y);
+                if (!Number.isFinite(x) || !Number.isFinite(y) || x < 0 || x > 1 || y < 0 || y > 1) {
+                    return null;
+                }
+                points.push({ x, y });
+            }
+            const widthRatio = Number(rawStroke.widthRatio);
+            if (!Number.isFinite(widthRatio) || widthRatio <= 0 || widthRatio > 0.2) return null;
+            const rawColor = typeof rawStroke.color === "string" ? rawStroke.color.trim() : "";
+            const color = /^#[0-9a-fA-F]{6}$/.test(rawColor) ? rawColor.toLowerCase() : "#facc15";
+            const strokeId =
+                typeof rawStroke.strokeId === "string" && rawStroke.strokeId.trim()
+                    ? rawStroke.strokeId.trim().slice(0, 64)
+                    : `stk_${crypto.randomUUID().slice(0, 12)}`;
+            return {
+                strokeId,
+                userId: authorUserId,
+                color,
+                widthRatio,
+                points,
+            };
+        }
+
+        async function emitBookEventToUserInRoom(roomCode, userId, eventName, payload) {
+            if (!roomCode || !userId) return;
+            try {
+                const roomSockets = await io.in(roomCode).fetchSockets();
+                for (const s of roomSockets) {
+                    if (s.data?.user?.userId === userId) {
+                        s.emit(eventName, payload);
+                    }
+                }
+            } catch (_) {}
+        }
+
+        function deleteSharedBookRecord(shareId) {
+            if (!shareId) return;
+            const book = sharedRoomBooks.get(shareId);
+            if (book) {
+                book.buffer = null;
+                if (book.markersByPage) book.markersByPage.clear();
+                if (book.acceptedUserIds) book.acceptedUserIds.clear();
+                sharedRoomBooks.delete(shareId);
+            }
+        }
+
+        function maybePruneRoomBookShareState(roomCode) {
+            const state = roomBookShareSessions.get(roomCode);
+            if (!state) return;
+            if (state.requests.size === 0 && state.sessions.size === 0) {
+                roomBookShareSessions.delete(roomCode);
+            }
+        }
+
+        function stopBookShareSession(roomCode, shareId, reason = "stopped", notifyUsers = true) {
+            if (!roomCode || !shareId) return;
+            const state = roomBookShareSessions.get(roomCode);
+            const session = state?.sessions?.get(shareId) || null;
+            const book = sharedRoomBooks.get(shareId) || null;
+            if (state) state.sessions.delete(shareId);
+            deleteSharedBookRecord(shareId);
+            maybePruneRoomBookShareState(roomCode);
+
+            if (notifyUsers) {
+                const ownerId = session?.ownerId || book?.ownerId || "";
+                const partnerId = session?.partnerId || book?.targetUserId || "";
+                const payload = { roomCode, shareId, reason };
+                if (ownerId) io.to(`user:${ownerId}`).emit("book-share-stopped", payload);
+                if (partnerId && partnerId !== ownerId) {
+                    io.to(`user:${partnerId}`).emit("book-share-stopped", payload);
+                }
+            }
+        }
+
+        function cancelBookShareRequest(roomCode, requestId, reason = "cancelled") {
+            if (!roomCode || !requestId) return;
+            const state = roomBookShareSessions.get(roomCode);
+            const reqEntry = state?.requests?.get(requestId);
+            if (!reqEntry) return;
+            state.requests.delete(requestId);
+            if (reqEntry.shareId) {
+                stopBookShareSession(roomCode, reqEntry.shareId, reason, true);
+            } else if (reqEntry.targetUserId) {
+                io.to(`user:${reqEntry.targetUserId}`).emit("book-share-request-cancelled", {
+                    roomCode,
+                    requestId,
+                    reason,
+                });
+            }
+            maybePruneRoomBookShareState(roomCode);
+        }
+
+        function cleanupBookSharesForUser(roomCode, userId, reason = "user-left") {
+            if (!roomCode || !userId) return;
+            const state = roomBookShareSessions.get(roomCode);
+            if (state) {
+                for (const [requestId, reqEntry] of Array.from(state.requests.entries())) {
+                    if (reqEntry.fromUserId === userId || reqEntry.targetUserId === userId) {
+                        state.requests.delete(requestId);
+                        if (reqEntry.shareId) {
+                            stopBookShareSession(roomCode, reqEntry.shareId, reason, true);
+                        } else if (reqEntry.fromUserId === userId && reqEntry.targetUserId) {
+                            io.to(`user:${reqEntry.targetUserId}`).emit("book-share-request-cancelled", {
+                                roomCode,
+                                requestId,
+                                reason,
+                            });
+                        } else if (reqEntry.targetUserId === userId && reqEntry.fromUserId) {
+                            io.to(`user:${reqEntry.fromUserId}`).emit("book-share-declined", {
+                                roomCode,
+                                requestId,
+                                byUserId: userId,
+                                reason,
+                            });
+                        }
+                    }
+                }
+                for (const [shareId, session] of Array.from(state.sessions.entries())) {
+                    if (session.ownerId === userId || session.partnerId === userId) {
+                        stopBookShareSession(roomCode, shareId, reason, true);
+                    }
+                }
+                maybePruneRoomBookShareState(roomCode);
+            }
+            for (const [shareId, book] of Array.from(sharedRoomBooks.entries())) {
+                if (
+                    book.roomCode === roomCode &&
+                    (book.ownerId === userId || book.targetUserId === userId)
+                ) {
+                    deleteSharedBookRecord(shareId);
+                }
+            }
+        }
+
+        function cleanupBookSharesForRoom(roomCode, reason = "room-closed") {
+            if (!roomCode) return;
+            const state = roomBookShareSessions.get(roomCode);
+            if (state) {
+                for (const [requestId, reqEntry] of Array.from(state.requests.entries())) {
+                    state.requests.delete(requestId);
+                    if (reqEntry.targetUserId) {
+                        io.to(`user:${reqEntry.targetUserId}`).emit("book-share-request-cancelled", {
+                            roomCode,
+                            requestId,
+                            reason,
+                        });
+                    }
+                }
+                for (const shareId of Array.from(state.sessions.keys())) {
+                    stopBookShareSession(roomCode, shareId, reason, true);
+                }
+                roomBookShareSessions.delete(roomCode);
+            }
+            for (const [shareId, book] of Array.from(sharedRoomBooks.entries())) {
+                if (book.roomCode === roomCode) {
+                    deleteSharedBookRecord(shareId);
+                }
+            }
+        }
+
+        const sharedBookCleanupInterval = setInterval(() => {
+            const now = Date.now();
+            for (const [roomCode, state] of Array.from(roomBookShareSessions.entries())) {
+                for (const [requestId, reqEntry] of Array.from(state.requests.entries())) {
+                    if (now - reqEntry.createdAt > SHARED_BOOK_REQ_TTL_MS) {
+                        cancelBookShareRequest(roomCode, requestId, "expired");
+                    }
+                }
+                for (const [shareId, session] of Array.from(state.sessions.entries())) {
+                    if (now - session.createdAt > SHARED_BOOK_TTL_MS) {
+                        stopBookShareSession(roomCode, shareId, "expired", true);
+                    }
+                }
+                maybePruneRoomBookShareState(roomCode);
+            }
+            for (const [shareId, book] of Array.from(sharedRoomBooks.entries())) {
+                if (now - book.createdAt > SHARED_BOOK_TTL_MS) {
+                    deleteSharedBookRecord(shareId);
+                }
+            }
+        }, 10 * 60 * 1000);
+        if (typeof sharedBookCleanupInterval.unref === "function") {
+            sharedBookCleanupInterval.unref();
+        }
+
         function removeUserFromRoomStudyStates(roomCode, userId) {
         if (!roomCode || !userId) return;
         const stateMap = roomStudyStates.get(roomCode);
@@ -4179,11 +4413,116 @@
             await Message.deleteMany({ roomCode });
             clearPendingRoomJoinRequestsForRoom(roomCode);
             roomStudyStates.delete(roomCode);
+            cleanupBookSharesForRoom(roomCode, "room-closed");
             io.to(roomCode).emit("room-closed", { roomCode });
             res.json({ deleted: true });
         } catch (err) {
             res.status(500).json({ error: err.message });
         }
+        });
+
+        // Temporary PDF upload & download strictly for accepted room book-sharing sessions
+        app.post(
+            "/api/rooms/:roomCode/shared-book",
+            requireSessionUser,
+            express.raw({ type: "application/pdf", limit: "25mb" }),
+            async (req, res) => {
+                try {
+                    const roomCode = String(req.params.roomCode || "").trim();
+                    const userId = req.authUserId;
+                    if (!roomCode) return res.status(400).json({ error: "Room code is required." });
+
+                    const room = await Room.findOne({ roomCode })
+                        .select("ownerId participants.userId")
+                        .lean();
+                    if (!room) return res.status(404).json({ error: "Room not found." });
+                    const isMember =
+                        room.ownerId === userId ||
+                        (Array.isArray(room.participants) &&
+                            room.participants.some((p) => p?.userId === userId));
+                    if (!isMember) {
+                        return res.status(403).json({ error: "Not a member of this room." });
+                    }
+
+                    const pdfBuffer = req.body;
+                    if (
+                        !Buffer.isBuffer(pdfBuffer) ||
+                        pdfBuffer.length < 5 ||
+                        pdfBuffer.length > SHARED_BOOK_MAX_BYTES
+                    ) {
+                        return res.status(400).json({ error: "Invalid PDF payload size." });
+                    }
+                    if (pdfBuffer.subarray(0, 5).toString("latin1") !== "%PDF-") {
+                        return res.status(400).json({ error: "Uploaded file is not a valid PDF." });
+                    }
+
+                    let rawName = String(req.headers["x-book-filename"] || "document.pdf");
+                    try {
+                        rawName = decodeURIComponent(rawName);
+                    } catch (_) {}
+                    const fileName = sanitizeSharedBookFileName(rawName);
+                    const shareId = `bsh_${crypto.randomUUID()}`;
+                    sharedRoomBooks.set(shareId, {
+                        shareId,
+                        roomCode,
+                        ownerId: userId,
+                        targetUserId: "",
+                        acceptedUserIds: new Set(),
+                        fileName,
+                        buffer: pdfBuffer,
+                        markersByPage: new Map(),
+                        currentPage: 1,
+                        createdAt: Date.now(),
+                    });
+                    return res.json({ ok: true, shareId });
+                } catch (err) {
+                    return res.status(500).json({ error: err.message });
+                }
+            }
+        );
+
+        app.get("/api/rooms/:roomCode/shared-book/:shareId", requireSessionUser, async (req, res) => {
+            try {
+                const roomCode = String(req.params.roomCode || "").trim();
+                const shareId = String(req.params.shareId || "").trim();
+                const userId = req.authUserId;
+                if (!roomCode || !shareId) {
+                    return res.status(400).json({ error: "Room code and shareId are required." });
+                }
+
+                const book = sharedRoomBooks.get(shareId);
+                if (!book || book.roomCode !== roomCode || !book.buffer) {
+                    return res.status(404).json({ error: "Shared PDF not found or expired." });
+                }
+                if (Date.now() - book.createdAt > SHARED_BOOK_TTL_MS) {
+                    stopBookShareSession(roomCode, shareId, "expired", true);
+                    return res.status(404).json({ error: "Shared PDF expired." });
+                }
+
+                const room = await Room.findOne({ roomCode })
+                    .select("ownerId participants.userId")
+                    .lean();
+                if (!room) {
+                    cleanupBookSharesForRoom(roomCode, "room-closed");
+                    return res.status(404).json({ error: "Room not found." });
+                }
+                const isMember =
+                    room.ownerId === userId ||
+                    (Array.isArray(room.participants) &&
+                        room.participants.some((p) => p?.userId === userId));
+                const isAuthorizedViewer =
+                    book.ownerId === userId || book.acceptedUserIds.has(userId);
+                if (!isMember || !isAuthorizedViewer) {
+                    return res.status(403).json({ error: "Not authorized to access this shared PDF." });
+                }
+
+                res.setHeader("Content-Type", "application/pdf");
+                res.setHeader("Cache-Control", "no-store");
+                res.setHeader("X-Content-Type-Options", "nosniff");
+                return res.send(book.buffer);
+            } catch (err) {
+                return res.status(500).json({ error: err.message });
+            }
         });
 
         // Direct join by secret 6-digit room code (rate limited against brute force)
@@ -4718,6 +5057,19 @@
         }
         }
 
+        const authorizedDmCallPairs = new Map();
+
+        function getDmCallPairKey(userIdA, userIdB) {
+        return [String(userIdA || "").trim(), String(userIdB || "").trim()].sort().join("::");
+        }
+
+        function clearAuthorizedDmCallPair(userIdA, userIdB) {
+        const a = String(userIdA || "").trim();
+        const b = String(userIdB || "").trim();
+        if (!a || !b) return;
+        authorizedDmCallPairs.delete(getDmCallPairKey(a, b));
+        }
+
         function isEitherUserBlocked(userA, userB) {
         if (!userA || !userB) return false;
         const aBlocked = Array.isArray(userA.blockedUsers) ? userA.blockedUsers : [];
@@ -5179,6 +5531,7 @@
             }
             ),
         ]);
+        clearAuthorizedDmCallPair(userId, targetId);
 
         if (wereFriends) {
             io.to(`user:${userId}`).emit("friend-removed", { userId, friendId: targetId });
@@ -6182,10 +6535,12 @@
             await Message.deleteMany({ roomCode });
             clearPendingRoomJoinRequestsForRoom(roomCode);
             roomStudyStates.delete(roomCode);
+            cleanupBookSharesForRoom(roomCode, "room-closed");
             } else {
             if (room.ownerId !== user.userId) {
                 revokeRoomAuthorization(roomCode, user.userId);
             }
+            cleanupBookSharesForUser(roomCode, user.userId, "user-left");
             removeUserFromRoomStudyStates(roomCode, user.userId);
             io.to(roomCode).emit("room-updated", room);
             }
@@ -6558,28 +6913,87 @@
         });
 
         const relayDmCallEvent = async (eventName, payload = {}) => {
-            const fromUserId = String(socket.data?.registeredUserId || "").trim();
+            const fromUserId = await resolveAuthenticatedSocketUserId(socket);
             const toUserId = typeof payload?.toUserId === "string" ? payload.toUserId.trim() : "";
             if (!fromUserId || !toUserId || fromUserId === toUserId || toUserId === "saved") return;
+
+            const pairKey = getDmCallPairKey(fromUserId, toUserId);
+            const emitRelayed = (fromMeta) => {
+            io.to(`user:${toUserId}`).emit(eventName, {
+                ...payload,
+                fromUserId,
+                fromName: fromMeta?.fullName || "Friend",
+                fromProfilePic: fromMeta?.profilePic || "img/dev.jpg",
+            });
+            };
+
+            const verifyAndCachePair = async () => {
             const [sender, recipient] = await Promise.all([
-            User.findOne({ userId: fromUserId }).lean().catch(() => null),
-            User.findOne({ userId: toUserId }).lean().catch(() => null),
+                User.findOne({ userId: fromUserId })
+                .select("userId fullName profilePic friends blockedUsers")
+                .lean()
+                .catch(() => null),
+                User.findOne({ userId: toUserId })
+                .select("userId fullName profilePic friends blockedUsers")
+                .lean()
+                .catch(() => null),
             ]);
             if (
-            !sender ||
-            !recipient ||
-            isEitherUserBlocked(sender, recipient) ||
-            !Array.isArray(sender.friends) ||
-            !sender.friends.includes(toUserId)
+                !sender ||
+                !recipient ||
+                isEitherUserBlocked(sender, recipient) ||
+                !Array.isArray(sender.friends) ||
+                !sender.friends.includes(toUserId)
             ) {
+                authorizedDmCallPairs.delete(pairKey);
+                return null;
+            }
+            const entry = {
+                users: {
+                [fromUserId]: {
+                    fullName: sender.fullName || "Friend",
+                    profilePic: sender.profilePic || "img/dev.jpg",
+                },
+                [toUserId]: {
+                    fullName: recipient.fullName || "Friend",
+                    profilePic: recipient.profilePic || "img/dev.jpg",
+                },
+                },
+                authorizedAt: Date.now(),
+            };
+            authorizedDmCallPairs.set(pairKey, entry);
+            return entry;
+            };
+
+            if (eventName === "dm-call-offer" || eventName === "dm-call-answer") {
+            const entry = await verifyAndCachePair();
+            if (!entry) return;
+            emitRelayed(entry.users[fromUserId]);
             return;
             }
-            io.to(`user:${toUserId}`).emit(eventName, {
-            ...payload,
-            fromUserId,
-            fromName: sender.fullName || "Friend",
-            fromProfilePic: sender.profilePic || "img/dev.jpg",
-            });
+
+            if (eventName === "dm-call-end" || eventName === "dm-call-decline") {
+            const cached = authorizedDmCallPairs.get(pairKey);
+            authorizedDmCallPairs.delete(pairKey);
+            if (cached) {
+                emitRelayed(cached.users?.[fromUserId]);
+                return;
+            }
+            const entry = await verifyAndCachePair();
+            authorizedDmCallPairs.delete(pairKey);
+            if (!entry) return;
+            emitRelayed(entry.users[fromUserId]);
+            return;
+            }
+
+            const cached = authorizedDmCallPairs.get(pairKey);
+            if (cached) {
+            emitRelayed(cached.users?.[fromUserId]);
+            return;
+            }
+            const entry = await verifyAndCachePair();
+            if (!entry) return;
+            emitRelayed(entry.users[fromUserId]);
         };
 
         socket.on("dm-call-offer", (payload = {}) => relayDmCallEvent("dm-call-offer", payload));
@@ -6832,7 +7246,9 @@
             socket.join(cleanCode);
             socket.data.roomCode = cleanCode;
             socket.data.user = verifiedUser;
-            socket.data.inCall = false;
+            const keepInCall = payload?.inCall === true;
+            socket.data.inCall = keepInCall;
+            if (!keepInCall) socket.data.callType = "";
             socket.data.isMicMuted = typeof isMicMuted === "boolean" ? isMicMuted : true;
 
             io.to(cleanCode).emit("room-updated", room);
@@ -6843,6 +7259,14 @@
                 socketId: socket.id,
                 isMicMuted: socket.data.isMicMuted,
             });
+            if (keepInCall) {
+                socket.to(cleanCode).emit("webrtc-call-start", {
+                from: verifiedUser.userId,
+                fromSocketId: socket.id,
+                user: verifiedUser,
+                callType: socket.data?.callType || "voice",
+                });
+            }
 
             const socketsInRoom = await io.in(cleanCode).fetchSockets();
             for (const s of socketsInRoom) {
@@ -6857,10 +7281,13 @@
             }
             for (const s of socketsInRoom) {
                 if (s.id === socket.id || !s.data?.inCall) continue;
+                const callerUserId = s.data?.user?.userId || s.data?.registeredUserId || "";
+                if (!callerUserId || callerUserId === verifiedUser.userId) continue;
                 socket.emit("webrtc-call-start", {
-                from: s.data?.user?.userId || "",
+                from: callerUserId,
                 fromSocketId: s.id,
                 user: s.data?.user || null,
+                callType: s.data?.callType || "voice",
                 });
             }
 
@@ -7416,6 +7843,7 @@
                     updatedAt: Date.now(),
                 };
                 stateMap.set(authUserId, entry);
+                socket.data.studyMediaActive = Boolean(entry.camOn || entry.micOn);
                 io.to(rawRoomId).emit("study-timer-update", { roomId: rawRoomId, ...entry });
                 io.to(rawRoomId).emit("study-media-state", {
                     roomId: rawRoomId,
@@ -8439,10 +8867,12 @@
             const callType = payload?.callType === "video" ? "video" : "voice";
             const wasInCall = socket.data.inCall === true;
             socket.data.inCall = true;
+            socket.data.callType = callType;
             socket.to(cleanCode).emit("webrtc-call-start", {
                 from: fromUserId,
                 fromSocketId: socket.id,
                 user: socket.data?.user || null,
+                callType,
             });
             if (!wasInCall) {
                 emitRoomCallRingIfIdle(cleanCode, fromUserId, callType);
@@ -8457,6 +8887,7 @@
             const callerName = String(socket.data?.user?.fullName || "Someone").trim() || "Someone";
             const callerAvatar = String(socket.data?.user?.profilePic || "img/dev.jpg");
             socket.data.inCall = true;
+            socket.data.callType = callType;
             socket.to(cleanCode).emit("room-call-ring", {
                 roomId: cleanCode,
                 callerId: fromUserId,
@@ -8483,8 +8914,8 @@
                 const roomSockets = io.sockets.adapter.rooms.get(cleanCode);
                 if (roomSockets && roomSockets.has(toSocketId)) {
                     io.to(toSocketId).emit(eventName, body);
+                    return;
                 }
-                return;
             }
             if (toUserId) {
                 const roomSockets = await io.in(cleanCode).fetchSockets();
@@ -8531,6 +8962,395 @@
             }).catch(() => {});
         });
 
+        // --- LIVE SHARED PDF BOOK REQUEST / ACCEPT / PAGE / MARKER SIGNALING ---
+        socket.on("book-share-request", async (payload = {}, ack) => {
+            try {
+                const rawRoom =
+                    typeof payload?.roomCode === "string" && payload.roomCode.trim()
+                        ? payload.roomCode.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                if (!rawRoom || !socket.rooms.has(rawRoom)) {
+                    return ack?.({ ok: false, error: "Join the room first." });
+                }
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) {
+                    return ack?.({ ok: false, error: "Authentication required." });
+                }
+                const targetUserId =
+                    typeof payload?.targetUserId === "string" ? payload.targetUserId.trim() : "";
+                if (!targetUserId || targetUserId === authUserId) {
+                    return ack?.({ ok: false, error: "Invalid recipient." });
+                }
+
+                const roomSockets = await io.in(rawRoom).fetchSockets();
+                const targetSocket = roomSockets.find(
+                    (s) => s.data?.user?.userId === targetUserId
+                );
+                if (!targetSocket) {
+                    return ack?.({ ok: false, error: "That member is not in the room right now." });
+                }
+
+                const state = getOrCreateRoomBookShareState(rawRoom);
+                // Replace any prior pending request from this sharer in this room
+                for (const [oldId, oldReq] of Array.from(state.requests.entries())) {
+                    if (oldReq.fromUserId === authUserId && oldReq.status === "pending") {
+                        cancelBookShareRequest(rawRoom, oldId, "replaced");
+                    }
+                }
+
+                const requestId = `brq_${crypto.randomUUID()}`;
+                const fromName = String(socket.data?.user?.fullName || "Jammer").trim() || "Jammer";
+                const fromAvatar = String(socket.data?.user?.profilePic || "img/dev.jpg");
+                const targetName =
+                    String(targetSocket.data?.user?.fullName || "Jammer").trim() || "Jammer";
+                const bookName = sanitizeSharedBookFileName(payload?.bookName || "document.pdf");
+                const fileSize = Math.max(0, Math.min(SHARED_BOOK_MAX_BYTES, Number(payload?.fileSize) || 0));
+
+                state.requests.set(requestId, {
+                    requestId,
+                    roomCode: rawRoom,
+                    fromUserId: authUserId,
+                    fromName,
+                    fromAvatar,
+                    targetUserId,
+                    targetName,
+                    bookName,
+                    fileSize,
+                    status: "pending",
+                    shareId: "",
+                    createdAt: Date.now(),
+                });
+
+                await emitBookEventToUserInRoom(rawRoom, targetUserId, "book-share-request-received", {
+                    requestId,
+                    roomCode: rawRoom,
+                    fromUserId: authUserId,
+                    fromName,
+                    fromAvatar,
+                    bookName,
+                    fileSize,
+                });
+
+                return ack?.({ ok: true, requestId });
+            } catch (err) {
+                return ack?.({ ok: false, error: err.message });
+            }
+        });
+
+        socket.on("book-share-cancel", async (payload = {}, ack) => {
+            try {
+                const rawRoom =
+                    typeof payload?.roomCode === "string" && payload.roomCode.trim()
+                        ? payload.roomCode.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                const requestId =
+                    typeof payload?.requestId === "string" ? payload.requestId.trim() : "";
+                if (!rawRoom || !requestId || !socket.rooms.has(rawRoom)) {
+                    return ack?.({ ok: false });
+                }
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                const state = roomBookShareSessions.get(rawRoom);
+                const reqEntry = state?.requests?.get(requestId);
+                if (!authUserId || !reqEntry || reqEntry.fromUserId !== authUserId) {
+                    return ack?.({ ok: false });
+                }
+                cancelBookShareRequest(rawRoom, requestId, "cancelled");
+                return ack?.({ ok: true });
+            } catch (err) {
+                return ack?.({ ok: false, error: err.message });
+            }
+        });
+
+        socket.on("book-share-respond", async (payload = {}, ack) => {
+            try {
+                const rawRoom =
+                    typeof payload?.roomCode === "string" && payload.roomCode.trim()
+                        ? payload.roomCode.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                const requestId =
+                    typeof payload?.requestId === "string" ? payload.requestId.trim() : "";
+                const action = payload?.action === "accept" ? "accept" : "decline";
+                if (!rawRoom || !requestId || !socket.rooms.has(rawRoom)) {
+                    return ack?.({ ok: false, error: "Invalid room or request." });
+                }
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                const state = roomBookShareSessions.get(rawRoom);
+                const reqEntry = state?.requests?.get(requestId);
+                if (
+                    !authUserId ||
+                    !reqEntry ||
+                    reqEntry.targetUserId !== authUserId ||
+                    reqEntry.status !== "pending"
+                ) {
+                    return ack?.({ ok: false, error: "Request is no longer active." });
+                }
+
+                const byName = String(socket.data?.user?.fullName || "Jammer").trim() || "Jammer";
+                if (action === "decline") {
+                    state.requests.delete(requestId);
+                    await emitBookEventToUserInRoom(rawRoom, reqEntry.fromUserId, "book-share-declined", {
+                        roomCode: rawRoom,
+                        requestId,
+                        byUserId: authUserId,
+                        byName,
+                    });
+                    maybePruneRoomBookShareState(rawRoom);
+                    return ack?.({ ok: true });
+                }
+
+                // Stop any existing share session involving either user before starting the new one
+                for (const [oldShareId, oldSession] of Array.from(state.sessions.entries())) {
+                    if (
+                        oldSession.ownerId === reqEntry.fromUserId ||
+                        oldSession.partnerId === reqEntry.fromUserId ||
+                        oldSession.ownerId === authUserId ||
+                        oldSession.partnerId === authUserId
+                    ) {
+                        stopBookShareSession(rawRoom, oldShareId, "replaced", true);
+                    }
+                }
+                reqEntry.status = "accepted";
+                reqEntry.targetName = byName;
+                reqEntry.createdAt = Date.now();
+                await emitBookEventToUserInRoom(rawRoom, reqEntry.fromUserId, "book-share-accepted", {
+                    roomCode: rawRoom,
+                    requestId,
+                    byUserId: authUserId,
+                    byName,
+                });
+                return ack?.({ ok: true });
+            } catch (err) {
+                return ack?.({ ok: false, error: err.message });
+            }
+        });
+
+        socket.on("book-share-ready", async (payload = {}, ack) => {
+            try {
+                const rawRoom =
+                    typeof payload?.roomCode === "string" && payload.roomCode.trim()
+                        ? payload.roomCode.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                const requestId =
+                    typeof payload?.requestId === "string" ? payload.requestId.trim() : "";
+                const shareId =
+                    typeof payload?.shareId === "string" ? payload.shareId.trim() : "";
+                if (!rawRoom || !requestId || !shareId || !socket.rooms.has(rawRoom)) {
+                    return ack?.({ ok: false, error: "Invalid share payload." });
+                }
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                const state = roomBookShareSessions.get(rawRoom);
+                const reqEntry = state?.requests?.get(requestId);
+                const book = sharedRoomBooks.get(shareId);
+                if (
+                    !authUserId ||
+                    !reqEntry ||
+                    reqEntry.fromUserId !== authUserId ||
+                    reqEntry.status !== "accepted" ||
+                    !book ||
+                    book.roomCode !== rawRoom ||
+                    book.ownerId !== authUserId
+                ) {
+                    return ack?.({ ok: false, error: "Share session is not ready." });
+                }
+
+                book.targetUserId = reqEntry.targetUserId;
+                book.acceptedUserIds.add(reqEntry.targetUserId);
+                state.requests.delete(requestId);
+
+                const session = {
+                    shareId,
+                    requestId,
+                    roomCode: rawRoom,
+                    ownerId: reqEntry.fromUserId,
+                    ownerName: reqEntry.fromName,
+                    partnerId: reqEntry.targetUserId,
+                    partnerName: reqEntry.targetName,
+                    bookName: reqEntry.bookName || book.fileName,
+                    currentPage: book.currentPage || 1,
+                    createdAt: Date.now(),
+                };
+                state.sessions.set(shareId, session);
+
+                const startPayload = {
+                    shareId,
+                    roomCode: rawRoom,
+                    bookName: session.bookName,
+                    ownerId: session.ownerId,
+                    ownerName: session.ownerName,
+                    partnerId: session.partnerId,
+                    partnerName: session.partnerName,
+                    currentPage: session.currentPage,
+                    markers: serializeBookMarkersByPage(book.markersByPage),
+                };
+                await emitBookEventToUserInRoom(rawRoom, session.ownerId, "book-share-started", startPayload);
+                await emitBookEventToUserInRoom(rawRoom, session.partnerId, "book-share-started", startPayload);
+                return ack?.({ ok: true, shareId });
+            } catch (err) {
+                return ack?.({ ok: false, error: err.message });
+            }
+        });
+
+        socket.on("book-share-page", async (payload = {}) => {
+            try {
+                const rawRoom =
+                    typeof payload?.roomCode === "string" && payload.roomCode.trim()
+                        ? payload.roomCode.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                const shareId =
+                    typeof payload?.shareId === "string" ? payload.shareId.trim() : "";
+                if (!rawRoom || !shareId || !socket.rooms.has(rawRoom)) return;
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                const state = roomBookShareSessions.get(rawRoom);
+                const session = state?.sessions?.get(shareId);
+                const book = sharedRoomBooks.get(shareId);
+                if (!authUserId || !session || !book) return;
+                if (session.ownerId !== authUserId && session.partnerId !== authUserId) return;
+
+                const page = Math.max(1, Math.floor(Number(payload?.page) || 1));
+                book.currentPage = page;
+                session.currentPage = page;
+                const otherUserId =
+                    session.ownerId === authUserId ? session.partnerId : session.ownerId;
+                await emitBookEventToUserInRoom(rawRoom, otherUserId, "book-share-page-updated", {
+                    roomCode: rawRoom,
+                    shareId,
+                    page,
+                    fromUserId: authUserId,
+                });
+            } catch (_) {}
+        });
+
+        socket.on("book-share-marker", async (payload = {}) => {
+            try {
+                const rawRoom =
+                    typeof payload?.roomCode === "string" && payload.roomCode.trim()
+                        ? payload.roomCode.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                const shareId =
+                    typeof payload?.shareId === "string" ? payload.shareId.trim() : "";
+                const type = typeof payload?.type === "string" ? payload.type.trim() : "";
+                if (!rawRoom || !shareId || !socket.rooms.has(rawRoom)) return;
+                if (type !== "stroke" && type !== "undo" && type !== "clear") return;
+
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                const state = roomBookShareSessions.get(rawRoom);
+                const session = state?.sessions?.get(shareId);
+                const book = sharedRoomBooks.get(shareId);
+                if (!authUserId || !session || !book) return;
+                if (session.ownerId !== authUserId && session.partnerId !== authUserId) return;
+
+                const pageNum = Math.max(1, Math.floor(Number(payload?.page) || 1));
+                const otherUserId =
+                    session.ownerId === authUserId ? session.partnerId : session.ownerId;
+
+                if (type === "stroke") {
+                    const cleanStroke = sanitizeSharedBookStroke(payload?.stroke, authUserId);
+                    if (!cleanStroke) return;
+                    let list = book.markersByPage.get(pageNum);
+                    if (!list) {
+                        list = [];
+                        book.markersByPage.set(pageNum, list);
+                    }
+                    if (list.length >= MAX_SHARED_BOOK_STROKES_PER_PAGE) list.shift();
+                    list.push(cleanStroke);
+                    await emitBookEventToUserInRoom(rawRoom, otherUserId, "book-share-marker-updated", {
+                        roomCode: rawRoom,
+                        shareId,
+                        type: "stroke",
+                        page: pageNum,
+                        stroke: cleanStroke,
+                        fromUserId: authUserId,
+                    });
+                } else if (type === "undo") {
+                    const list = book.markersByPage.get(pageNum);
+                    let removedId = "";
+                    if (Array.isArray(list) && list.length > 0) {
+                        const targetStrokeId =
+                            typeof payload?.strokeId === "string" ? payload.strokeId.trim() : "";
+                        let idx = -1;
+                        if (targetStrokeId) {
+                            idx = list.findIndex(
+                                (s) => s.strokeId === targetStrokeId && s.userId === authUserId
+                            );
+                        }
+                        if (idx === -1) {
+                            for (let i = list.length - 1; i >= 0; i--) {
+                                if (list[i].userId === authUserId) {
+                                    idx = i;
+                                    break;
+                                }
+                            }
+                        }
+                        if (idx !== -1) {
+                            const [removed] = list.splice(idx, 1);
+                            removedId = removed?.strokeId || "";
+                        }
+                    }
+                    if (removedId) {
+                        await emitBookEventToUserInRoom(rawRoom, otherUserId, "book-share-marker-updated", {
+                            roomCode: rawRoom,
+                            shareId,
+                            type: "undo",
+                            page: pageNum,
+                            strokeId: removedId,
+                            fromUserId: authUserId,
+                        });
+                    }
+                } else if (type === "clear") {
+                    book.markersByPage.delete(pageNum);
+                    await emitBookEventToUserInRoom(rawRoom, otherUserId, "book-share-marker-updated", {
+                        roomCode: rawRoom,
+                        shareId,
+                        type: "clear",
+                        page: pageNum,
+                        fromUserId: authUserId,
+                    });
+                }
+            } catch (_) {}
+        });
+
+        socket.on("book-share-stop", async (payload = {}) => {
+            try {
+                const rawRoom =
+                    typeof payload?.roomCode === "string" && payload.roomCode.trim()
+                        ? payload.roomCode.trim()
+                        : typeof socket.data?.roomCode === "string"
+                        ? socket.data.roomCode.trim()
+                        : "";
+                const shareId =
+                    typeof payload?.shareId === "string" ? payload.shareId.trim() : "";
+                if (!rawRoom || !socket.rooms.has(rawRoom)) return;
+                const authUserId = await resolveAuthenticatedSocketUserId(socket);
+                if (!authUserId) return;
+                const state = roomBookShareSessions.get(rawRoom);
+                if (!state) return;
+                if (shareId) {
+                    const session = state.sessions.get(shareId);
+                    if (session && (session.ownerId === authUserId || session.partnerId === authUserId)) {
+                        stopBookShareSession(rawRoom, shareId, "stopped", true);
+                    }
+                } else {
+                    for (const [sid, session] of Array.from(state.sessions.entries())) {
+                        if (session.ownerId === authUserId || session.partnerId === authUserId) {
+                            stopBookShareSession(rawRoom, sid, "stopped", true);
+                        }
+                    }
+                }
+            } catch (_) {}
+        });
+
         // --- ISOLATED STUDY FOCUS WEBRTC SIGNALING (strictly separate from Call drawer) ---
         socket.on("study-rtc-offer", (payload = {}) => {
             const cleanCode = getAuthorizedRoomCode(payload);
@@ -8569,6 +9389,7 @@
             const cleanCode = getAuthorizedRoomCode(payload);
             if (!cleanCode) return;
             const fromUserId = socket.data?.user?.userId || socket.data?.registeredUserId || "";
+            socket.data.studyMediaActive = false;
             socket.to(cleanCode).emit("study-rtc-stop", {
                 roomCode: cleanCode,
                 from: fromUserId,
@@ -8586,6 +9407,7 @@
             );
             if (!isTargeted) {
                 socket.data.inCall = false;
+                socket.data.callType = "";
                 emitRoomCallEndIfEmpty(cleanCode, fromUserId);
             }
             emitWebRtcSignal(cleanCode, "webrtc-call-end", payload, {
@@ -8653,11 +9475,21 @@
             clearPendingDisconnect(cleanCode, authUser.userId);
             socket.to(cleanCode).emit("user-stop-typing", { senderId: authUser.userId });
             socket.data.inCall = false;
+            socket.data.callType = "";
             socket.to(cleanCode).emit("webrtc-call-end", {
                 from: authUser.userId,
                 fromSocketId: socket.id,
                 reason: "left",
             });
+            if (socket.data.studyMediaActive === true) {
+                socket.data.studyMediaActive = false;
+                socket.to(cleanCode).emit("study-rtc-stop", {
+                    roomCode: cleanCode,
+                    from: authUser.userId,
+                    fromSocketId: socket.id,
+                });
+            }
+            cleanupBookSharesForUser(cleanCode, authUser.userId, "user-left");
             await emitRoomCallEndIfEmpty(cleanCode, authUser.userId);
             await socket.leave(cleanCode);
             socket.data.roomCode = null;
@@ -8674,9 +9506,68 @@
             await unregisterSocketUser(socket);
             const { roomCode, user } = socket.data || {};
             if (roomCode && user?.userId) {
+                const wasInCall = socket.data?.inCall === true;
+                const hadStudyMedia = socket.data?.studyMediaActive === true;
                 socket.to(roomCode).emit("user-stop-typing", { senderId: user.userId });
                 socket.data.inCall = false;
+                socket.data.callType = "";
+                socket.data.studyMediaActive = false;
                 socket.data.roomCode = null;
+
+                // Immediately notify peers so they tear down this dead socket's WebRTC connection
+                // and rebuild cleanly on a reconnected socket instead of keeping a frozen/blank frame.
+                if (wasInCall) {
+                    io.to(roomCode).emit("webrtc-call-end", {
+                        from: user.userId,
+                        fromSocketId: socket.id,
+                        reason: "left",
+                    });
+                    emitRoomCallEndIfEmpty(roomCode, user.userId);
+                }
+                if (hadStudyMedia) {
+                    io.to(roomCode).emit("study-rtc-stop", {
+                        roomCode,
+                        from: user.userId,
+                        fromSocketId: socket.id,
+                    });
+                    const stateMap = roomStudyStates.get(roomCode);
+                    const prevStudy = stateMap?.get(user.userId);
+                    if (prevStudy && (prevStudy.camOn || prevStudy.micOn)) {
+                        io.in(roomCode).fetchSockets().then((socketsInRoom) => {
+                            const otherStudyActive = socketsInRoom.some(
+                                (s) =>
+                                    s.id !== socket.id &&
+                                    s.data?.user?.userId === user.userId &&
+                                    s.data?.studyMediaActive === true
+                            );
+                            if (!otherStudyActive) {
+                                const updated = {
+                                    ...prevStudy,
+                                    camOn: false,
+                                    micOn: false,
+                                    updatedAt: Date.now(),
+                                };
+                                stateMap.set(user.userId, updated);
+                                io.to(roomCode).emit("study-media-state", {
+                                    roomId: roomCode,
+                                    userId: user.userId,
+                                    camOn: false,
+                                    micOn: false,
+                                    fromSocketId: socket.id,
+                                });
+                            }
+                        }).catch(() => {});
+                    }
+                }
+
+                io.in(roomCode).fetchSockets().then((socketsInRoom) => {
+                    const hasOtherSocketForUser = socketsInRoom.some(
+                        (s) => s.id !== socket.id && s.data?.user?.userId === user.userId
+                    );
+                    if (!hasOtherSocketForUser) {
+                        cleanupBookSharesForUser(roomCode, user.userId, "disconnected");
+                    }
+                }).catch(() => {});
 
                 const key = `${roomCode}:${user.userId}`;
                 clearPendingDisconnect(roomCode, user.userId);

@@ -1,5 +1,6 @@
-const STATIC_CACHE = "cliko-static-v1";
+const STATIC_CACHE = "cliko-static-v2";
 const STATIC_PREFIXES = ["/css/", "/js/", "/img/", "/fonts/"];
+const NETWORK_FIRST_PREFIXES = ["/js/", "/css/"];
 
 self.addEventListener("install", () => {
   self.skipWaiting();
@@ -27,9 +28,24 @@ self.addEventListener("fetch", (event) => {
   const isStaticAsset = STATIC_PREFIXES.some((prefix) => url.pathname.startsWith(prefix));
   if (!isStaticAsset) return;
 
+  const isNetworkFirst = NETWORK_FIRST_PREFIXES.some((prefix) =>
+    url.pathname.startsWith(prefix)
+  );
+
   event.respondWith(
-    caches.open(STATIC_CACHE).then((cache) =>
-      cache.match(req).then((cached) => {
+    caches.open(STATIC_CACHE).then((cache) => {
+      if (isNetworkFirst) {
+        return fetch(req)
+          .then((res) => {
+            if (res && res.ok && res.type === "basic") {
+              cache.put(req, res.clone()).catch(() => {});
+            }
+            return res;
+          })
+          .catch(() => cache.match(req));
+      }
+
+      return cache.match(req).then((cached) => {
         const networkFetch = fetch(req)
           .then((res) => {
             if (res && res.ok && res.type === "basic") {
@@ -40,7 +56,7 @@ self.addEventListener("fetch", (event) => {
           .catch(() => cached);
 
         return cached || networkFetch;
-      })
-    )
+      });
+    })
   );
 });

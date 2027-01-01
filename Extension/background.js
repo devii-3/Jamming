@@ -619,10 +619,11 @@ async function notifyJammingTabs(msg, targetJammingTabId = null) {
     } catch {}
     return;
   }
-  const tabs = await queryTabs({ url: JAMMING_TAB_PATTERNS });
+  const tabs = await queryTabs({});
+  const jammingTabs = tabs.filter((tab) => tab?.id && isJammingAppUrl(tab.url));
   await Promise.all(
-    tabs.map((tab) =>
-      tab?.id ? chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 }).catch(() => {}) : Promise.resolve()
+    jammingTabs.map((tab) =>
+      chrome.tabs.sendMessage(tab.id, msg, { frameId: 0 }).catch(() => {})
     )
   );
 }
@@ -796,8 +797,23 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     return;
   }
 
+  if (msg.type === "JAMMING_SET_ISOLATION") {
+    const senderTabId = sender?.tab?.id;
+    if (typeof senderTabId !== "number" || !isJammingAppUrl(sender?.tab?.url)) return;
+    const isolated = msg.isolated !== false;
+    enqueueSyncTask(async () => {
+      try {
+        await chrome.tabs.sendMessage(senderTabId, {
+          type: "JAMMING_SET_ISOLATION",
+          isolated,
+        });
+      } catch {}
+    });
+    return;
+  }
+
   if (msg.type === "JAMMING_RESET_SYNC_TARGET") {
-    if (!isJammingTabUrl(sender?.tab?.url)) return;
+    if (!isJammingAppUrl(sender?.tab?.url)) return;
     enqueueSyncTask(async () => {
       await setSyncedTarget(null, null);
     });
@@ -805,7 +821,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "JAMMING_OPEN_EXTERNAL_TAB") {
-    if (!isJammingTabUrl(sender?.tab?.url)) {
+    if (!isJammingAppUrl(sender?.tab?.url)) {
       sendResponse?.({ ok: false });
       return;
     }
@@ -838,7 +854,7 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
     if (typeof senderTabId !== "number") return;
 
     enqueueSyncTask(async () => {
-      const isSenderJammingTab = isJammingTabUrl(sender.tab?.url);
+      const isSenderJammingTab = isJammingAppUrl(sender.tab?.url);
       const isJammingSubframe = isSenderJammingTab && senderFrameId > 0;
       if (isSenderJammingTab && !isJammingSubframe) {
         return;
@@ -890,10 +906,10 @@ chrome.runtime.onMessage.addListener((msg, sender, sendResponse) => {
   }
 
   if (msg.type === "JAMMING_REMOTE_COMMAND") {
-    if (!isJammingTabUrl(sender?.tab?.url)) return;
+    if (!isJammingAppUrl(sender?.tab?.url)) return;
     enqueueSyncTask(async () => {
       const senderJammingTabId =
-        sender?.tab?.id && isJammingTabUrl(sender.tab?.url) ? sender.tab.id : null;
+        sender?.tab?.id && isJammingAppUrl(sender.tab?.url) ? sender.tab.id : null;
       const target = await getSyncedTarget();
       const targetTabId =
         typeof target.tabId === "number" ? target.tabId : senderJammingTabId;
